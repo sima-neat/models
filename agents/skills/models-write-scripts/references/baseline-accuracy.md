@@ -7,12 +7,13 @@ Every baseline is `scripts/baseline_accuracy.py`, and its `reference_metrics` en
 An ONNX model that declares `accuracy` needs this script before `model.yaml` records a score,
 so the GPU run can produce the first `reference-metrics.yaml` for review.
 
-Run the source model on the host as a [separate reference](../../../rules.md#benchmark).
-Follow `accuracy.py` as closely as possible: import its sample draw, preprocessing,
-postprocessing and scoring, and the model class's host steps, rather than copying them.
-If the host cannot run a Neat kernel, use the closest available host operation and
-explain the difference. Shared steps make the two runs comparable, not bit-identical:
-a host operation standing in for a Neat kernel may round differently. See the [baseline](../../../../skills/sima-benchmark-model/references/accuracy.md#baseline).
+Run the original FP32 model on the host as a [separate reference](../../../rules.md#benchmark).
+Follow the DevKit prediction as closely as possible: import the sample draw and scoring from
+`accuracy.py` and the CPU steps from the model class, rather than copying them. Where the
+DevKit uses Neat's preprocessing or BoxDecode, use their generic host versions in
+`tools/model_report/preproc.py` and `boxdecode.py`. The model's script chooses the
+parameters, taking them from its inference class where it has them. The two runs are comparable,
+not bit-identical: a host version may round differently, so explain each difference. See the [baseline](../../../../skills/sima-benchmark-model/references/accuracy.md#baseline).
 
 For a native decoder, reproduce its selection rules before tuning accuracy. For example,
 YOLO26 uses the highest-scoring class per cell, the inference class's threshold and top K,
@@ -40,6 +41,12 @@ such as FP32 for Whisper or BF16 for a generative checkpoint published in BF16. 
 same `--dataset`, `--output` and `--validate-only` and writes the same two files. Record the
 precision and the device type that ran it in `conditions`; one run on one device does not
 establish the score on other GPUs.
+
+An LLM or VLM baseline pins its checkpoint's repository and revision and calls `run` from
+[`genai_reference.py`](../../../../tools/model_report/genai_reference.py), which reads the sample
+counts and image size from `model.yaml` and scores the same questions as `genai_accuracy.py`.
+It also takes `--checkpoint` for a local copy of the pinned revision. Follow the
+[GenAI baseline](../../../../docs/local-accuracy-development.md#genai-baseline) steps.
 
 When migrating a model's baseline, read its `--help` and docstring first. Preserve its dataset
 arguments, dependencies, sample count and any prepared inputs such as prompt embeddings. Check
@@ -82,7 +89,7 @@ Name a multi-step image loader inside `predict`, as
 - For a speech baseline with the same `transcribe` interface, pass the reference transcriber to
   `accuracy.predict()`. This preserves prompt selection, recording order and timing.
   [The speech tests](../../../../tests/test_speech_models.py) check the shared path.
-- Keep software equivalents of native operations in the baseline. For example, SegFormer
+- Keep a stand-in that only one model needs in its baseline script. For example, SegFormer
   interpolates logits to 1280×720 and selects the class there. Then it calls the same
   label alignment as `accuracy.py`. Resizing directly to label dimensions changes the score.
 
@@ -90,6 +97,8 @@ Name a multi-step image loader inside `predict`, as
 
 - Pushes do not run the baseline. After moving a helper in `accuracy.py` or `inference.py`,
   check its imports and run the baseline locally or through [manual GPU evaluation](../../../references/ci-flow.md#reference-accuracy).
+- No stage fingerprint includes `preproc.py`, `boxdecode.py` or another host scorer. After
+  changing one, find every baseline that imports it and rerun those references by hand.
 - A change to its methodology changes the published reference. Keep methodology and results
   unchanged unless the change is about them, and state the new result in the pull request.
 - A changed `model.yaml` score comes from a reviewed `reference-metrics.yaml`, never from an
@@ -103,6 +112,15 @@ Keep graph names, transformations and model settings with the recipe. Share an i
 scoring loop in `tools/model_report/` when several models can use it without branching
 on model IDs. For example, each ImageNet model passes its own preprocessing function
 to `imagenet_baseline.score`. Only the host scripts import these helpers.
+
+```python
+# Bad, in tools/model_report/boxdecode.py: the shared decoder knows a model.
+if model_id == "yolo26n":
+    top_k = 300
+
+# Good, in the model's baseline_accuracy.py: pass the settings of the inference class.
+top_k, score_threshold = Yolo26n.TOP_K, Yolo26n.SCORE_THRESHOLD
+```
 
 Keep the graph’s batch size unless it accepts a dynamic batch. Before using larger
 batches, check the last partial batch, compare predictions and metrics on the same

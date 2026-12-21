@@ -51,8 +51,9 @@ depends on.
   compile input recompiles and then remeasures the model. Before moving code between files,
   list every stage that imports it, because `calibration.py` can feed a conversion check,
   the compile, and a benchmark.
-- The performance runner uses the first accuracy dataset of an ONNX profile that scores
-  accuracy. Its name and digest affect timing. A new accuracy sample limit or metric does not.
+- PyNeat performance reads its input from the profile's first accuracy dataset, for Whisper's
+  deployment folders as for ONNX builds. That dataset's name and digest are therefore a
+  performance input. A new sample limit or metric is not. MoLE performance takes no dataset.
 - Editing `inference.py` reruns, for every build of the model, each benchmark
   stage whose script imports it directly or through a sibling, and no conversion
   or compile. Before a push, compare every build's fingerprints with the base and report
@@ -75,7 +76,8 @@ compiler pin, the Core runtime target, and `FINGERPRINT_VERSION` in `conversion.
 Other inputs affect subsets of models. `FIDELITY_TOOLING` recompiles each model that
 declares `numerical_fidelity`, `FRAME_TOOLING`, the benchmark frame in
 `tools/model_inputs/frame.py`, remeasures the performance of each model PyNeat measures,
-`LLIMA_PERFORMANCE_TOOLING` that of each model MoLE measures, `SPEECH_PERFORMANCE_TOOLING`, the
+`LLIMA_PERFORMANCE_TOOLING` that of each model MoLE measures, `LLIMA_ACCURACY_TOOLING` the accuracy
+of each model MoLE measures, `SPEECH_PERFORMANCE_TOOLING`, the
 shared speech timing and recording reader, that of each model with the task
 `automatic_speech_recognition`, and `SPEECH_ACCURACY_TOOLING`, the recording reader, the
 transcription loop and the transcript scorer, remeasures the accuracy of each model whose accuracy
@@ -245,7 +247,8 @@ later or never. Apply them while you write.
   without `model_registry` imports, YAML configuration, registry credentials, or downloads. They
   take verified local paths: `--mpk`, or `--deployment` for a build packaged as a deployment
   folder, `--dataset`, `--output`, and `--resources` when the model declares supporting files.
-  `accuracy.py` also takes `--limit`, the size of the seeded sample to score. `model_report` needs
+  `accuracy.py` also takes `--limit`, the size of the seeded sample to score, or for an LLM or
+  VLM one `--limit <dataset name>=<count>` per dataset that sets `samples`. `model_report` needs
   only the Python standard library, and `model_inputs` only what PyNeat's environment has, so a
   customer copies both to a DevKit beside the model folder.
 - **Compose separately packaged models only in the example.** When a customer
@@ -262,7 +265,9 @@ later or never. Apply them while you write.
   in the class ([one inference pipeline](references/architecture.md#one-inference-pipeline)).
   Expose one synchronous `infer` per logical input. Keep the example to one
   input and put iteration in the caller. Keep sequence state in task methods
-  such as `transcribe`. Use the same defaults for both benchmarks.
+  such as `transcribe`. Use the same defaults for both benchmarks. `infer` returns the final
+  prediction. It uses Neat's preprocessing and BoxDecode where they support the model, and the
+  CPU for the steps they do not.
   Keep dataset selection and scoring in `accuracy.py`, which scores the public predictions before any display filter,
   timing in the benchmark scripts, and display filters in the application. Keep
   a second prediction path out of the benchmark scripts: `accuracy.py` may
@@ -270,6 +275,11 @@ later or never. Apply them while you write.
   operations, but never rebuilds `ModelOptions` or a graph, copies a decoder or
   adds a model method for it ([scheduling](skills/models-write-scripts/references/accuracy.md#scheduling)). A migration changes no
   conversion, surgery, calibration or compile input.
+- **Time the whole prediction.** `performance.py` times what `infer` does, from the input in
+  memory to the final prediction. An image model starts from a 1280x720 RGB frame, and one
+  sample is one whole frame with all its windows and their merge. Use `Model.benchmark` only
+  when Neat runs every one of those steps. Otherwise time the prediction with its CPU work
+  ([what to time](skills/models-write-scripts/references/performance.md#what-to-time)).
 - **Validate what the model owns.** Check customer inputs, package contents and model-specific
   results that could silently corrupt predictions. Rely on a documented runtime guarantee
   when it covers the same case. Keep a check if removing it would hide or delay a failure
@@ -280,22 +290,25 @@ later or never. Apply them while you write.
   and the steps it replaces, as Nemotron 320 ms's names its shared windowing, frontend
   and decoding.
   Before changing or removing a helper in `accuracy.py` or `inference.py`, check
-  whether a baseline script imports it. Move processing only the reference needs
-  into the baseline script, and keep its methodology and results unchanged unless
-  the change is about them. A person reviews `baseline_accuracy.py`'s
+  whether a baseline script imports it. Keep the baseline's methodology and results
+  unchanged unless the change is about them. A person reviews `baseline_accuracy.py`'s
   `reference.json` and `reference-metrics.yaml` before the entry enters `model.yaml`
   with `origin: baseline`. That entry is an ONNX model's only reference score, for the
   model browser and the 8% check; a published score never stands in for it. Published
   scores may stay as diagnostics of conversion, surgery or runtime differences.
   `tests/tests.yaml` takes its expected values from the build's DevKit reports instead.
-  Reuse dataset and scoring functions from `accuracy.py`. Match preprocessing
-  and decoding as closely as practical with existing host operations. Document
-  native substitutions. A difference between pipelines cannot by itself
-  establish quantization loss.
+  Reuse dataset and scoring functions from `accuracy.py`. Approximate Neat's preprocessing
+  and BoxDecode with the generic host versions in `tools/model_report/preproc.py` and
+  `boxdecode.py`, with parameters the model's script chooses, and document what differs. A
+  difference between pipelines cannot by itself establish quantization loss. No stage
+  fingerprint includes these host files, so no push reruns a baseline. After changing one,
+  rerun the reference of every model that imports it
+  ([reference accuracy](references/ci-flow.md#reference-accuracy)).
 - **Check the selected input before timing.** For image and feature models with
   `inference.py`, run `infer()` once on the selected frame or
   feature sample. For tracking, check the prompt and the next frame. For synthesis,
-  run one sentence with a packaged voice. Release runners before timing. A failed prediction stops the stage
+  run one sentence with a packaged voice. Close the class's runners before a benchmark that
+  builds its own. A failed prediction stops the stage
   even if saved report tests are disabled. Keep specialized overlap inside the
   timed benchmark. Speech recognition uses the shared transcription warm-up
   and starts each recording from fresh state.
@@ -318,7 +331,7 @@ later or never. Apply them while you write.
 - **Benchmark code that chooses nothing about the measurement is written once, in a new module
   under `tools/model_inputs`.** List the module in its stage's tooling list in
   `fingerprints.py`, because no fingerprint reads it until then, and `images.py` and `frame.py`
-  are inputs to the stages that use them. Keep model-specific preprocessing and decoding
+  are inputs to the stages that use them. Keep the preprocessing and decoding a DevKit runs
   in the model folder. Keep the loop that runs the model and sends predictions to the scorer
   in `accuracy.py`, so a reader can follow the evaluation in one file.
   Each `accuracy.py` builds the population its protocol scores and draws from it with
@@ -327,7 +340,18 @@ later or never. Apply them while you write.
   change that remeasures every model, because an edit to `accuracy.py` or `performance.py`
   reruns that model's stage.
 - **A task whose models must compare measures through one shared module per stage.** Speech
-  recognition is that task today. Every model with the task `automatic_speech_recognition`
+  recognition and LLM and VLM performance and accuracy are those tasks today. The
+  `performance.py` of every LLM and VLM that MoLE measures parses its arguments and calls
+  `measure` from `tools/model_report/generation_benchmark.py`, and every ordinary or every
+  speculative one holds the same code, which `tests/test_llima_benchmark.py` checks. A model
+  script never imports a shared module's `main`. The `accuracy.py` of every LLM
+  and VLM that MoLE scores holds the same code: it parses its arguments and passes the datasets
+  `model.yaml` declares to `evaluate` in `tools/model_report/genai_accuracy.py`, which holds the
+  seeded question selection, the prompts, and the scorer of each dataset. A model declares the
+  same pin for a dataset as every other model that scores it, and its `samples` answers a
+  subset or a superset of every other model's questions, so scores share the smaller set.
+  `tests/test_genai_accuracy.py` fails a model whose script, pin, or questions break this.
+  Every model with the task `automatic_speech_recognition`
   times its recordings with `measure_transcription` and writes its report with `report` from
   `tools/model_report/speech_performance.py`, runs its accuracy recordings with
   `transcribe_recordings` from `speech_accuracy.py`, and scores them with `error_rates` from

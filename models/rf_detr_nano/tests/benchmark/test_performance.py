@@ -16,7 +16,7 @@ DETECTOR = "RfDetrNano"
 
 
 class Clock:
-    """Seconds that advance by one with each decoder output, so the timed spans are exact."""
+    """Seconds that advance by one with each decoder output and one with its boxes, so the timed spans are exact."""
 
     def __init__(self) -> None:
         self.seconds = 0.0
@@ -57,12 +57,7 @@ class FakeRunner:
         self.input_closed = False
         self.pushed = self.pulled = 0
 
-    def tick(self) -> None:
-        if self.name == "decoder":
-            self.pipeline.clock.seconds += 1
-
     def run(self, inputs: list[Any], timeout_ms: int) -> list[Any]:
-        self.tick()
         return list(inputs)
 
     def push(self, inputs: list[Any]) -> bool:
@@ -89,7 +84,8 @@ class FakeRunner:
             if self.pulled == self.stall_after:
                 return None
             self.pulled += 1
-            self.tick()
+            if self.name == "decoder":
+                self.pipeline.clock.seconds += 1
             tensors = self.frames.popleft()
             self.changed.notify_all()
             return SimpleNamespace(tensors=tensors)
@@ -108,6 +104,35 @@ class FakeModel:
         return runner
 
 
+class FakeDetector:
+    """The class's operations. A frame takes two seconds: one in the decoder and one to decode its boxes."""
+
+    def __init__(self, pipeline: SimpleNamespace) -> None:
+        self.clock = pipeline.clock
+        self.backbone, self.decoder = FakeModel("backbone", pipeline), FakeModel("decoder", pipeline)
+        self.decoded: list[tuple[int, int]] = []
+
+    def __enter__(self) -> FakeDetector:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        pass
+
+    def frame_tensor(self, frame: np.ndarray) -> np.ndarray:
+        return frame
+
+    def decoder_inputs(self, outputs: list[Any]) -> list[Any]:
+        return outputs
+
+    def detections(self, outputs: list[Any], width: int, height: int) -> None:
+        self.clock.seconds += 1
+        self.decoded.append((width, height))
+
+    def infer(self, frame: np.ndarray, *, timeout_ms: int) -> None:
+        self.clock.seconds += 1
+        self.detections([frame], frame.shape[1], frame.shape[0])
+
+
 @pytest.fixture
 def pipeline(load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """performance.py with PyNeat's runners, telemetry and the clock replaced, and short timed passes: two warm-up
@@ -116,7 +141,7 @@ def pipeline(load_script: Callable[[str], ModuleType], monkeypatch: pytest.Monke
     performance = load_script("performance")
     clock = Clock()
     state = SimpleNamespace(performance=performance, clock=clock, runners={}, stall_after=None)
-    state.models = {name: FakeModel(name, state) for name in ("backbone", "decoder")}
+    state.detector = FakeDetector(state)
     monkeypatch.setattr(
         performance,
         "pyneat",
@@ -130,9 +155,6 @@ def pipeline(load_script: Callable[[str], ModuleType], monkeypatch: pytest.Monke
     monkeypatch.setattr(performance, "MEASURED_FRAMES", 3)
     monkeypatch.setattr(performance, "MIN_DURATION_S", 4)
     monkeypatch.setattr(performance, "TIMEOUT_MS", 1_000)
-    # The CPU bridge between the components has its own inference tests; here it passes the backbone outputs on.
-    monkeypatch.setattr(getattr(performance, DETECTOR), "decoder_inputs", staticmethod(lambda outputs: outputs))
-    monkeypatch.setattr(getattr(performance, DETECTOR), "frame_tensor", staticmethod(lambda frame: frame))
     return state
 
 
@@ -158,16 +180,18 @@ def test_failed_prediction_stops_before_timing(
     performance.benchmark.assert_not_called()
 
 
-def test_timed_passes_exclude_warmup_and_drain_every_frame(pipeline: SimpleNamespace) -> None:
-    latencies, throughput = pipeline.performance.benchmark(pipeline.models, np.zeros((720, 1280, 3), np.uint8))
+def test_timed_passes_cover_box_decoding_exclude_warmup_and_drain_every_frame(pipeline: SimpleNamespace) -> None:
+    latencies, throughput = pipeline.performance.benchmark(pipeline.detector, np.zeros((720, 1280, 3), np.uint8))
 
-    # Two warm-up frames, then one second per frame until three frames and four seconds have passed.
-    assert latencies == [1.0] * 4
-    assert (throughput.frames, throughput.seconds) == (4, 4.0)
-    # Telemetry starts at the second decoder output of the throughput pass and stops with the measured span.
-    assert throughput.telemetry == (8.0, 12.0)
+    # Two warm-up frames, then two seconds per frame until three frames and four seconds have passed.
+    assert latencies == [2.0] * 3
+    assert (throughput.frames, throughput.seconds) == (3, 6.0)
+    # Telemetry starts at the second decoded frame of the throughput pass and stops with the measured span.
+    assert throughput.telemetry == (14.0, 20.0)
     backbone, decoder = pipeline.runners["backbone"], pipeline.runners["decoder"]
     assert backbone.pushed == backbone.pulled == decoder.pushed == decoder.pulled
+    # Five frames of the latency pass, then each frame of the throughput pass, in the 720p frame's pixels.
+    assert pipeline.detector.decoded == [(1280, 720)] * (5 + decoder.pulled)
 
 
 def test_stalled_decoder_fails_instead_of_reporting_a_rate(pipeline: SimpleNamespace) -> None:
@@ -176,7 +200,7 @@ def test_stalled_decoder_fails_instead_of_reporting_a_rate(pipeline: SimpleNames
 
     def benchmark() -> None:
         try:
-            pipeline.performance.benchmark(pipeline.models, np.zeros((720, 1280, 3), np.uint8))
+            pipeline.performance.benchmark(pipeline.detector, np.zeros((720, 1280, 3), np.uint8))
         except BaseException as error:
             failures.append(error)
 

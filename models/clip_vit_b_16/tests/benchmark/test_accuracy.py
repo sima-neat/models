@@ -185,8 +185,11 @@ def test_infer_scores_one_image_against_each_prompt(inference, package, pyneat) 
     assert not np.array_equal(first, second)
 
 
-def test_image_input_is_the_accuracy_transform(inference, load_script, package, pyneat) -> None:
+def test_the_cpu_crop_then_neats_normalization_is_the_calibration_transform(
+    inference, load_script, package, pyneat
+) -> None:
     pytest.importorskip("PIL")
+    preproc = pytest.importorskip("model_report.preproc")
     calibration = load_script("calibration")
     from PIL import Image
 
@@ -196,11 +199,11 @@ def test_image_input_is_the_accuracy_transform(inference, load_script, package, 
         with Image.open(io.BytesIO(buffer.getvalue())) as source:
             decoded = np.asarray(source.convert("RGB"))
 
-        prepared = inference.ClipVitB16.prepare_image(decoded)
-
-        np.testing.assert_array_equal(prepared, calibration.preprocess_image(buffer.getvalue()))
         (tensor,) = inference.ClipVitB16.image_inputs(decoded)
-        np.testing.assert_array_equal(tensor.array, prepared)
+
+        assert tensor.array.shape == (224, 224, 3) and tensor.array.dtype == np.uint8
+        normalized = preproc.normalize(tensor.array, inference.ClipVitB16.MEAN, inference.ClipVitB16.STD)
+        np.testing.assert_allclose(normalized, calibration.preprocess_image(buffer.getvalue()), rtol=0, atol=1e-6)
 
 
 def test_cli_prints_every_prompt_best_match_first(inference, package, pyneat, tmp_path, capsys) -> None:

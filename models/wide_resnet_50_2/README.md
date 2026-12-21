@@ -16,7 +16,7 @@ One 224×224×3 (height, width, channel) RGB image, normalized with the ImageNet
 
 Preprocessing:
 
-1. Resize with bilinear resampling so the shorter side is 232.
+1. Resize with antialiased bilinear resampling so the shorter side is 232.
 2. Crop the center 224×224.
 3. Divide by 255.
 4. Subtract (0.485, 0.456, 0.406) from the red, green, and blue channels.

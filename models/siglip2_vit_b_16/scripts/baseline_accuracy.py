@@ -9,9 +9,9 @@ From the repository root, with the conversion output in converted/:
 
 For CUDA, use onnxruntime-gpu in place of the CPU onnxruntime package.
 Use accuracy.py's image selection, text encoder check, 81 canonicalized prompt templates per class, class embeddings
-and ranking, and Siglip2VitB16's lowercasing tokenizer, token embedding table and Big Vision image preparation.
-Only the execution differs: ONNX Runtime runs the converted encoders, and the image encoder reads the NCHW layout of
-the HWC image the MPK reads. --validate-only scores the first selected image against the first class only.
+and ranking, and Siglip2VitB16's lowercasing tokenizer, token embedding table and Big Vision resize and crop on the
+CPU. ONNX Runtime runs the converted encoders, and the host normalizes the crop as Neat does on the DevKit, with the
+same mean and standard deviation. --validate-only scores the first selected image against the first class only.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ import numpy as np
 import onnxruntime as ort
 from calibration import CLASS_NAMES
 from inference import Siglip2VitB16
-from model_report import embedding_baseline, onnx_baseline
+from model_report import embedding_baseline, onnx_baseline, preproc
 from surgery import GRAPH_FILES, TOKEN_EMBEDDINGS_FILE, TOKENIZER_FILE
 
 
@@ -51,7 +51,8 @@ class OnnxSiglip2VitB16(Siglip2VitB16):
         return embeddings
 
     def encode_image(self, image: np.ndarray) -> np.ndarray:
-        pixels = self.prepare_image(image).transpose(2, 0, 1)[None]
+        pixels = preproc.normalize(self.prepare_image(image), self.MEAN, self.STD)
+        pixels = pixels.transpose(2, 0, 1)[None]
         (embedding,) = self.image_encoder.run(["image_embeds"], {"pixel_values": pixels})
 
         return self._normalized(embedding.reshape(-1), "image encoder")

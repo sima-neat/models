@@ -11,8 +11,8 @@ longer than the window, the sample of each dataset and the scorer are the ones a
 The Modalix deployment decodes greedily without timestamps or temperature fallback, so the gap to the DevKit's scores
 includes decoding as well as quantization, and model.yaml keeps these scores out of the accuracy gate.
 
-Each dataset is capped at the seeded sample of accuracy.samples in model.yaml, and a dataset with fewer recordings is
-scored whole: all 647 FLEURS recordings and 2,000 of the 2,939 LibriSpeech recordings.
+A dataset that declares samples in model.yaml is capped at that many seeded recordings, and one without is scored
+whole: all 647 FLEURS recordings and 2,000 of the 2,939 LibriSpeech recordings.
 
 Set fleurs and librispeech to the extracted fleurs-en-us-test and librispeech-val directories. From the repository
 root, in an environment with tools/model_report/requirements-genai-baseline.txt installed:
@@ -137,8 +137,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         if not directory.is_dir():
             parser.error(f"missing dataset directory: {directory}")
     args.pins = pins
-    # accuracy.py caps every dataset at accuracy.samples, which CI passes as --limit.
-    args.limits = {name: pins[name].get("samples", declaration.get("samples")) for name in args.datasets}
+    args.limits = {name: pins[name].get("samples") for name in args.datasets}
 
     if not args.validate_only:
         for filename in OUTPUTS:

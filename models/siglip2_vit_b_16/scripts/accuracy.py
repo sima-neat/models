@@ -149,7 +149,7 @@ TEXT_CHECK_SHA256 = "273bfe20216fb3c1ef681f453335b37b066f687744dec2893154384e3c1
 # scores 0.9999 or more and the w8a16 build, with INT8 weights, 0.995 or more. A missing, corrupt or mismatched text
 # encoder falls far below.
 MIN_TEXT_COSINE = 0.99
-# Images decode and preprocess on worker threads while the MPK runs. Pillow and NumPy release the GIL.
+# Images decode, resize and crop on worker threads while the MPK runs. Pillow and NumPy release the GIL.
 WORKERS = 4
 PREFETCH = 8
 # Images queued on the image encoder at once, so the next input transfers while the MLA runs the current one.

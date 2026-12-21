@@ -3,7 +3,6 @@ from __future__ import annotations
 import hashlib
 import json
 import random
-import sys
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
@@ -137,30 +136,52 @@ def test_5000_images_are_the_100_classes_of_the_published_scores(load_script: Ca
     assert {labels[name] for name in names} == set(random.Random(0).sample(range(1000), 100))
 
 
+def test_an_image_over_neats_limit_keeps_its_view(
+    load_script: Callable[[str], ModuleType], pyneat_runners: Callable, tmp_path: Path
+) -> None:
+    pytest.importorskip("cv2")
+    pil_image = pytest.importorskip("PIL.Image")
+    pyneat_runners(_embeddings)
+    inference = load_script("inference")
+    # The size of two val2012 images. Stripes 200 pixels wide move visibly when the view shifts.
+    columns = np.arange(4288) // 200 % 2 * 255
+    image = np.ascontiguousarray(np.broadcast_to(columns[None, :, None], (2848, 4288, 3)).astype(np.uint8))
+
+    embedder = inference.DinoResnet50(_package(tmp_path), max_frame_width=4096, max_frame_height=4096)
+    source = embedder.frame_tensor(image).array
+
+    assert max(source.shape) <= 4096
+    views = [
+        np.asarray(pil_image.fromarray(pixels).resize((224, 224), pil_image.Resampling.BILINEAR), np.float32)
+        for pixels in (source, image)
+    ]
+    assert np.abs(views[0] - views[1]).mean() < 0.5
+
+
 def test_queued_embeddings_match_synchronous_infer(
     load_script: Callable[[str], ModuleType], pyneat_runners: Callable, tmp_path: Path
 ) -> None:
+    pytest.importorskip("cv2")
     pytest.importorskip("PIL")
     runners = pyneat_runners(_embeddings)
-    accuracy, calibration, inference = load_script("accuracy"), load_script("calibration"), load_script("inference")
-    # Mixed geometry, shrinking and enlarging. Six images fill the queue of four and leave a partial tail.
-    sizes = [(375, 500), (900, 1400), (48, 32), (224, 224), (20, 260), (600, 90)]
-    names = _write_dataset(tmp_path, [_photo(*size) for size in sizes], [0] * len(sizes))
+    accuracy, inference = load_script("accuracy"), load_script("inference")
+    # Mixed geometry. Six images fill the queue of four and leave a partial tail.
+    images = [_photo(*size) for size in [(375, 500), (700, 1200), (48, 32), (224, 224), (20, 260), (600, 90)]]
+    names = _write_dataset(tmp_path, images, [0] * len(images))
 
     with inference.DinoResnet50(_package(tmp_path)) as model:
         embeddings, _ = accuracy.predict(model, tmp_path, names)
-        expected = [model.infer(inference._read_rgb(tmp_path / name)).class_embedding for name in names]
+        expected = [model.infer(image).class_embedding for image in images]
 
     np.testing.assert_array_equal(embeddings, np.stack(expected), strict=True)
-    prepared = [[calibration.preprocess_image((tmp_path / name).read_bytes())] for name in names]
-    for runner in runners:
-        np.testing.assert_array_equal(runner.inputs, prepared, strict=True)
+    for (pushed,), image in zip(runners[0].inputs, images, strict=True):
+        np.testing.assert_array_equal(pushed, image)
 
 
 def test_infer_finds_the_class_embedding_by_size_and_keeps_it(
     load_script: Callable[[str], ModuleType], pyneat_runners: Callable, tmp_path: Path
 ) -> None:
-    pytest.importorskip("PIL")
+    pytest.importorskip("cv2")
     class_embedding = np.arange(1, EMBEDDING_DIM + 1, dtype=np.float32).reshape(1, EMBEDDING_DIM)
     patches = np.full((1, PATCHES, EMBEDDING_DIM), 2, np.float32)
     # Patches first: the class embedding is told apart by its size.
@@ -180,24 +201,19 @@ def test_inference_cli_prints_the_embeddings_of_one_image(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    pil_image = pytest.importorskip("PIL.Image")
+    cv2 = pytest.importorskip("cv2")
     class_embedding = np.zeros((1, EMBEDDING_DIM), np.float32)
     class_embedding[0, :2] = (3, 4)
     runners = pyneat_runners(lambda image: [class_embedding, np.ones((1, PATCHES, EMBEDDING_DIM), np.float32)])
-    inference, calibration = load_script("inference"), load_script("calibration")
     package = _package(tmp_path)
-    # Wider than a 720p frame: the CLI needs no frame capacity.
-    image = tmp_path / "frame.jpg"
-    pil_image.fromarray(_photo(800, 1400)).save(image, quality=90)
+    # Larger than the class's default 1280x720: the CLI sizes the model for its image.
+    photo = _photo(800, 1400)
+    image = tmp_path / "frame.png"
+    assert cv2.imwrite(str(image), photo[..., ::-1])
 
-    assert inference.main(["--model-package-dir", str(package), "--input", str(image)]) == 0
+    assert load_script("inference").main(["--model-package-dir", str(package), "--input", str(image)]) == 0
 
-    # The CPU prepares the image as calibration does, and Neat neither resizes nor normalizes it again.
-    pyneat = sys.modules["pyneat"]
-    (_, options), _ = pyneat.Model.call_args
-    for step in (options.preprocess.resize, options.preprocess.color_convert, options.preprocess.normalize):
-        assert step.enable == pyneat.AutoFlag.Off
-    np.testing.assert_array_equal(runners[0].inputs, [[calibration.preprocess_image(image.read_bytes())]])
+    np.testing.assert_array_equal(runners[0].inputs, [[photo]])
     assert capsys.readouterr().out == (
         f"class_embedding=({EMBEDDING_DIM},) norm=5.000 patch_embeddings=({PATCHES}, {EMBEDDING_DIM})\n"
     )

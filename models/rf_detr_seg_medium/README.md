@@ -17,7 +17,7 @@ One 432×432×3 (height, width, channel) RGB image, normalized with the ImageNet
 
 Preprocessing:
 
-1. Stretch to 432×432 with Pillow's antialiased bilinear filter, without padding or cropping.
+1. Stretch to 432×432 with an antialiased bilinear filter, without padding or cropping.
 2. Divide by 255.
 3. Subtract (0.485, 0.456, 0.406) and divide by (0.229, 0.224, 0.225), per channel.
 

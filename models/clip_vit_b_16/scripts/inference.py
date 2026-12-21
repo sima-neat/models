@@ -42,9 +42,8 @@ class ClipVitB16:
     # The checkpoint's preprocessor_config.json: bicubic resize of the shorter side to 224, a centered 224x224 crop,
     # then CLIP's mean and standard deviation in RGB order.
     IMAGE_SIZE = 224
-    RESCALE = np.float32(1 / 255)
-    MEAN = np.asarray([0.48145466, 0.4578275, 0.40821073], np.float32)
-    STD = np.asarray([0.26862954, 0.26130258, 0.27577711], np.float32)
+    MEAN = (0.48145466, 0.4578275, 0.40821073)
+    STD = (0.26862954, 0.26130258, 0.27577711)
 
     CONTEXT_TOKENS = 77
     EMBEDDING_SIZE = 512
@@ -65,15 +64,24 @@ class ClipVitB16:
         self._tokenizer = self._load_tokenizer(text_assets / "tokenizer.json")
         self._token_table = self._load_token_table(text_assets / "token_embeddings.npy")
 
-        # The CPU prepares both inputs. Neat still quantizes and tessellates them.
-        options = pyneat.ModelOptions()
-        options.preprocess.kind = pyneat.InputKind.Tensor
-        options.preprocess.resize.enable = pyneat.AutoFlag.Off
-        options.preprocess.color_convert.enable = pyneat.AutoFlag.Off
-        options.preprocess.normalize.enable = pyneat.AutoFlag.Off
+        image_options = pyneat.ModelOptions()
+        image_options.preprocess.kind = pyneat.InputKind.Image
+        image_options.preprocess.input_max_width = self.IMAGE_SIZE
+        image_options.preprocess.input_max_height = self.IMAGE_SIZE
+        # Neat scales pixels to [0, 1] before it applies these.
+        image_options.preprocess.normalize.mean = list(self.MEAN)
+        image_options.preprocess.normalize.stddev = list(self.STD)
+        image_options.preprocess.normalize.has_explicit_stats = True
 
-        self.image_encoder = pyneat.Model(str(archives["image_encoder"]), options)
-        self.text_encoder = pyneat.Model(str(archives["text_encoder"]), options)
+        # The CPU looks up the token embeddings. Neat still quantizes and tessellates them.
+        text_options = pyneat.ModelOptions()
+        text_options.preprocess.kind = pyneat.InputKind.Tensor
+        text_options.preprocess.resize.enable = pyneat.AutoFlag.Off
+        text_options.preprocess.color_convert.enable = pyneat.AutoFlag.Off
+        text_options.preprocess.normalize.enable = pyneat.AutoFlag.Off
+
+        self.image_encoder = pyneat.Model(str(archives["image_encoder"]), image_options)
+        self.text_encoder = pyneat.Model(str(archives["text_encoder"]), text_options)
         self._image_runner: Any | None = None
         self._text_runner: Any | None = None
 
@@ -200,18 +208,20 @@ class ClipVitB16:
 
     @classmethod
     def image_inputs(cls, image: np.ndarray) -> list[Any]:
-        """Prepare one RGB image on the CPU, the input encode_image() gives the image encoder."""
-        return [pyneat.Tensor.from_numpy(cls.prepare_image(image), copy=True)]
+        """Crop one RGB image on the CPU, the input encode_image() gives the image encoder."""
+        cropped = cls.prepare_image(image)
+
+        return [pyneat.Tensor.from_numpy(cropped, copy=True, image_format=pyneat.PixelFormat.RGB)]
 
     @classmethod
     def prepare_image(cls, image: np.ndarray) -> np.ndarray:
-        """CLIP's preprocessing: bicubic resize of the shorter side to 224, center crop, CLIP normalization.
+        """CLIP's resize and crop: bicubic resize of the shorter side to 224, then a center crop. Neat normalizes it.
 
         Args:
             image: Nonempty HWC uint8 RGB image.
 
         Returns:
-            Owned float32 [224, 224, 3] HWC image.
+            Owned uint8 [224, 224, 3] RGB image.
         """
         # The checkpoint's processor resizes with Pillow, whose bicubic filter antialiases when it shrinks.
         if image.ndim != 3 or image.shape[2] != 3 or image.dtype != np.uint8 or not image.size:
@@ -227,7 +237,8 @@ class ClipVitB16:
         top = (resized.height - cls.IMAGE_SIZE) // 2
         cropped = resized.crop((left, top, left + cls.IMAGE_SIZE, top + cls.IMAGE_SIZE))
 
-        return (np.asarray(cropped, np.float32) * cls.RESCALE - cls.MEAN) / cls.STD
+        # A copy, because PyNeat rejects the read-only view of a Pillow image.
+        return np.array(cropped)
 
     @staticmethod
     def _find_mpks(model_package_dir: Path) -> dict[str, Path]:

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
-import importlib.util
-import random
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,6 +10,7 @@ from unittest.mock import MagicMock
 import numpy as np
 import pytest
 from model_registry.model_tests import measured_shortfalls
+from model_report import pipeline
 
 
 def test_performance_meets_its_expected_values(
@@ -44,116 +44,114 @@ def test_mla_stats_collected(performance: dict[str, Any]) -> None:
         assert stage_stats["stages"], component_id
 
 
+class _Saved(SimpleNamespace):
+    def save(self, path: Path) -> None:
+        Path(path).write_text(json.dumps(vars(self)), encoding="utf-8")
+
+
 @pytest.fixture
-def opencv(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A stand-in only where OpenCV is missing, so the shared frame reader never caches a mock."""
-    if importlib.util.find_spec("cv2") is None:
-        monkeypatch.setitem(sys.modules, "cv2", MagicMock())
-
-
-def test_performance_predicts_once_then_times_each_encoder(tmp_path, load_script, monkeypatch, opencv, capsys):
-    pyneat = MagicMock()
-    pyneat.BenchmarkOptions.side_effect = SimpleNamespace
-    monkeypatch.setitem(sys.modules, "pyneat", pyneat)
-    script = load_script("performance")
+def arguments(tmp_path: Path) -> list[str]:
+    """A one-image ImageNet split, and compile output with each MPK in its component folder."""
+    cv2 = pytest.importorskip("cv2")
     images = tmp_path / "imagenet/val2012"
     images.mkdir(parents=True)
-    for name in ("ILSVRC2012_val_00000003.JPEG", "ILSVRC2012_val_00000001.JPEG", "ILSVRC2012_val_00000002.JPEG"):
-        (images / name).touch()
-    # Compile output: each MPK in its component folder, the text assets beside the text encoder MPK, and
-    # license-only resources.
-    compiled = tmp_path / "compiled"
-    mpks = {}
+    assert cv2.imwrite(str(images / "ILSVRC2012_val_00000001.JPEG"), np.full((480, 640, 3), 200, np.uint8))
+    arguments = ["--dataset", f"imagenet-2012-val={tmp_path / 'imagenet'}", "--output", str(tmp_path / "report")]
     for role in ("image_encoder", "text_encoder"):
-        mpks[role] = compiled / role / f"clip_vit_b_16_w16a16_{role}_mpk.tar.gz"
-        mpks[role].parent.mkdir(parents=True)
-        mpks[role].write_bytes(role.encode())
-    (compiled / "text_encoder/tokenizer.json").touch()
-    resources = tmp_path / "resources"
-    (resources / "licenses").mkdir(parents=True)
-    events, staged_dirs = [], []
+        mpk = tmp_path / "compiled" / role / f"clip_vit_b_16_w16a16_{role}_mpk.tar.gz"
+        mpk.parent.mkdir(parents=True)
+        mpk.touch()
+        arguments += ["--mpk", f"{role}={mpk}"]
+    (tmp_path / "compiled/text_encoder/tokenizer.json").touch()
+    return arguments
 
-    class Model:
-        CONTEXT_TOKENS = 77
-        prepare_image = staticmethod(lambda image: events.append("transform"))
 
-        def __init__(self, model_package_dir):
-            package_path = Path(model_package_dir)
-            staged_dirs.append(package_path)
-            linked = {path.name: path.resolve() for path in package_path.iterdir()}
-            assert linked == {
-                "clip_vit_b_16_staged_image_encoder_mpk.tar.gz": mpks["image_encoder"].resolve(),
-                "clip_vit_b_16_staged_text_encoder_mpk.tar.gz": mpks["text_encoder"].resolve(),
-                "text_encoder": (compiled / "text_encoder").resolve(),
-            }
-            self.image_encoder, self.text_encoder = MagicMock(name="image_encoder"), MagicMock(name="text_encoder")
-            for fps, component in ((130.0, self.image_encoder), (460.0, self.text_encoder)):
-                # Core reads the archive while it measures, so the staged package must still exist.
-                component.benchmark.side_effect = lambda options, component=component, fps=fps: (
-                    events.append(("benchmark", component._mock_name, options, package_path.is_dir()))
-                    or SimpleNamespace(fps=fps, latency_ms=1000 / fps)
-                )
+@pytest.mark.parametrize("image_encoder", ["works", "fails"])
+def test_each_encoder_is_timed_alone_from_its_own_input_to_its_embedding(
+    tmp_path, load_script, monkeypatch, arguments, image_encoder
+):
+    fixture = Path(__file__).resolve().parents[4] / "tests/fixtures/core-benchmark-report.json"
+    core_report = json.loads(fixture.read_text(encoding="utf-8"))
+    events, frames, core_inputs = [], [], {}
+    pyneat = MagicMock(__version__="0.6.2", BenchmarkOptions=SimpleNamespace, BenchmarkReport=_Saved)
+    pyneat.build_info.return_value = {}
+    pyneat.Tensor.from_numpy.side_effect = lambda value, **kwargs: value
+    pyneat.TelemetryMonitor.return_value.start.side_effect = lambda: events.append("telemetry")
+    pyneat.TelemetryMonitor.return_value.stop.side_effect = lambda: _Saved(**core_report["telemetry"])
 
-        def __enter__(self):
-            return self
+    def model(path, options):
+        role = "text_encoder" if "text_encoder" in Path(path).name else "image_encoder"
 
-        def __exit__(self, *_):
-            events.append("close")
+        def benchmark(options):
+            # Core reads the archive while it measures.
+            assert Path(path).is_file()
+            events.append(f"benchmark {role}")
+            (core_inputs[role],) = options.inputs
+            return _Saved(**core_report)
 
-        def encode_text(self, prompts):
-            events.append(("encode", tuple(prompts)))
-            return "text embeddings"
+        component = MagicMock()
+        component.benchmark.side_effect = benchmark
+        component.execution_plan.return_value.to_json.return_value = json.dumps({"model": role})
+        return component
 
-        def infer(self, image, text_embeddings):
-            events.append(("infer", int(image[0, 0, 0]), text_embeddings))
+    pyneat.Model.side_effect = model
+    monkeypatch.setitem(sys.modules, "pyneat", pyneat)
+    monkeypatch.setattr(pipeline, "WARMUP_PREDICTIONS", 1)
+    monkeypatch.setattr(pipeline, "MIN_PREDICTIONS", 2)
+    monkeypatch.setattr(pipeline, "MIN_PASS_SECONDS", 0)
+    performance = load_script("performance")
 
-        def image_inputs(self, image):
-            return [f"image:{int(image[0, 0, 0])}"]
+    # test_accuracy.py covers what the class's methods do.
+    encoders = performance.ClipVitB16
+    embedding = np.eye(1, encoders.EMBEDDING_SIZE, dtype=np.float32)
 
-        def text_inputs(self, prompt):
-            return [f"text:{prompt}"]
+    def encode_image(self, image):
+        events.append("image")
+        frames.append(image)
+        if image_encoder == "fails":
+            raise RuntimeError("image encoder failed")
+        return embedding[0]
 
-    monkeypatch.setattr(script, "ClipVitB16", Model)
-    monkeypatch.setattr(script, "read_rgb", lambda path: np.full((375, 500, 3), int(path.stem[-1]), np.uint8))
-    reports = {}
-    saved_report = MagicMock()
-    monkeypatch.setattr(
-        script.model_report, "from_performance", lambda result, models, workload: SimpleNamespace(w=workload)
-    )
-    monkeypatch.setattr(
-        script.model_report, "from_component_performance", lambda value: reports.update(value) or saved_report
-    )
+    def encode_text(self, prompts):
+        assert prompts == [performance.TEXT_PROMPT]
+        events.append("text")
+        return embedding
 
-    output = tmp_path / "report"
-    script.main(
-        [
-            f"--mpk=image_encoder={mpks['image_encoder']}",
-            f"--mpk=text_encoder={mpks['text_encoder']}",
-            f"--dataset=imagenet-2012-val={tmp_path / 'imagenet'}",
-            f"--output={output}",
-            f"--resources={resources}",
-        ]
-    )
+    for name, stand_in in {
+        "_load_tokenizer": lambda self, path: None,
+        "_load_token_table": lambda self, path: None,
+        "text_inputs": lambda self, prompt: [prompt],
+        "encode_image": encode_image,
+        "encode_text": encode_text,
+        "close": lambda self: events.append("close"),
+    }.items():
+        monkeypatch.setattr(encoders, name, stand_in)
 
-    seeded = random.Random(0).choice(sorted(images.glob("*.JPEG")))
-    # One prediction on the measured image with the prompt prepared once, and closed runners before timing.
-    assert events[:3] == [
-        ("encode", ("a photo of a tench.",)),
-        ("infer", int(seeded.stem[-1]), "text embeddings"),
-        "close",
-    ]
-    (_, image_name, image_options, image_live), (_, text_name, text_options, text_live) = events[3:5]
-    assert image_live and text_live and not staged_dirs[0].exists()
-    assert (image_name, text_name) == ("image_encoder", "text_encoder")
-    assert image_options.inputs == [f"image:{int(seeded.stem[-1])}"]
-    assert text_options.inputs == ["text:a photo of a tench."]
-    # The CPU transform is timed on its own, after the encoders.
-    assert events[5:] == ["transform"] * script.TRANSFORM_RUNS
-    assert set(reports) == {"image_encoder", "text_encoder"}
-    assert reports["image_encoder"].w.startswith(f"imagenet-2012-val {seeded.name}, 500x375 RGB prepared on the CPU")
-    for report in reports.values():
-        assert report.w.count("Not timed:") == 1
-        assert report.w.rstrip(".").split("Not timed:")[1]
-    saved_report.save.assert_called_once_with(output)
-    printed = capsys.readouterr().out
-    assert "image_encoder: 130.0 inferences/s" in printed and "CPU transform:" in printed
+    if image_encoder == "fails":
+        with pytest.raises(RuntimeError, match="image encoder failed"):
+            performance.main(arguments)
+        assert events == ["text", "image", "close"] and not (tmp_path / "report").exists()
+        return
+
+    performance.main(arguments)
+
+    def timed(encoder: str) -> list[str]:
+        """The warm-up and the latency pass, the throughput pass under telemetry, then Core's MLA stats."""
+        return [encoder] * 3 + ["telemetry"] + [encoder] * 2 + ["close", f"benchmark {encoder}_encoder"]
+
+    assert events == ["text", "image", "close", *timed("image"), *timed("text"), "close"]
+    assert all(frame.shape == (720, 1280, 3) for frame in frames)
+    # Core profiles the image encoder on the input encode_image() gives it.
+    np.testing.assert_array_equal(core_inputs["image_encoder"], encoders.prepare_image(frames[0]))
+    assert core_inputs["text_encoder"] == performance.TEXT_PROMPT
+
+    report = json.loads((tmp_path / "report/model-report.json").read_text(encoding="utf-8"))
+    assert report["scope"] == "components" and set(report["components"]) == {"image_encoder", "text_encoder"}
+    for role, component in report["components"].items():
+        # The speed comes from the timed predictions. Core gives only the MLA stats.
+        assert component["metrics"]["throughput_fps"] != core_report["fps"]
+        assert component["mla_layer_stats"] == core_report["mla_layer_stats"]
+        assert component["mla_stage_stats"] == core_report["mla_stage_stats"]
+        assert component["execution_plan"] == {"model": role}
+    workload = report["components"]["image_encoder"]["workload"]
+    assert "imagenet-2012-val ILSVRC2012_val_00000001.JPEG in a 1280x720 RGB frame" in workload

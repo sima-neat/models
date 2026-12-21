@@ -1,7 +1,7 @@
 r"""Benchmark one compiled Depth Anything V2 Small MPK with Neat Core on an NYU Depth V2 image and save its report.
 
-The host scales the image to [0, 1], resizes it bicubically to 686x518 and applies ImageNet normalization, as
-accuracy.py does. Neat quantizes the prepared tensor inside the measured pipeline.
+Core times one seeded test image in a 1280x720 frame, from RGB pixels to relative inverse depth. Neat resizes and
+normalizes the frame inside the measurement.
 
 Set up the DevKit shell as in step 7 of docs/getting-started.md.
 Run from /media/nvme/neat-tests/depth_anything_v2_small.
@@ -27,7 +27,7 @@ import model_report
 import numpy as np
 import pyneat
 from inference import DepthAnythingV2Small
-from model_inputs.frame import read_rgb
+from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH, letterbox_to_720p, read_rgb
 from model_inputs.package import model_package
 
 IMAGES = "test"
@@ -51,30 +51,31 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 
 def load_inputs(dataset_dir: Path) -> tuple[Path, np.ndarray]:
-    """One test-split image, chosen with a fixed seed so every run measures the same input."""
+    """Choose a reproducible test image and letterbox it into a 720p frame."""
     images = sorted((dataset_dir / IMAGES).glob("rgb_*.jpg"))
     if not images:
         raise SystemExit(f"{dataset_dir} has no images under {IMAGES}/")
 
     image = random.Random(0).choice(images)
 
-    return image, read_rgb(image)
+    frame = letterbox_to_720p(read_rgb(image))
+
+    return image, frame
 
 
-def benchmark(model: DepthAnythingV2Small, image_rgb: np.ndarray, sample: str) -> model_report.Report:
-    """Measure the configured model on one prepared image after its runner has closed."""
+def benchmark(model: DepthAnythingV2Small, frame: np.ndarray, sample: str) -> model_report.Report:
+    """Measure the configured model on the frame after its runner has closed."""
     benchmark_options = pyneat.BenchmarkOptions()
     benchmark_options.num_samples = 1_000
     benchmark_options.min_duration_ms = 60_000
     benchmark_options.include_mla_layer_stats = True
     benchmark_options.include_mla_stage_stats = True
-    benchmark_options.inputs = [model.image_tensor(image_rgb)]
+    benchmark_options.inputs = [model.frame_tensor(frame)]
 
-    height, width = image_rgb.shape[:2]
     workload = (
-        f"{sample}, a {width}x{height} RGB image scaled to [0, 1], resized bicubically to 686x518 and "
-        "ImageNet-normalized on the host, then quantized by Neat. Not timed: the host resize and normalization, "
-        "and copying the inverse depth to NumPy and validating it."
+        f"{sample} in a {FRAME_WIDTH}x{FRAME_HEIGHT} RGB frame, Neat preprocessing (bicubic stretch to "
+        f"{model.GRID_WIDTH}x{model.GRID_HEIGHT}, ImageNet normalization), relative inverse depth. Not timed: CPU "
+        "image decoding and 720p letterboxing, copying the inverse depth to NumPy and validating it."
     )
 
     return model_report.from_performance(
@@ -84,14 +85,14 @@ def benchmark(model: DepthAnythingV2Small, image_rgb: np.ndarray, sample: str) -
 
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
-    image, image_rgb = load_inputs(args.dataset_dir)
+    image, frame = load_inputs(args.dataset_dir)
 
     with model_package("depth_anything_v2_small", {"model": args.mpk}) as model_package_dir:
         with DepthAnythingV2Small(model_package_dir) as model:
-            model.infer(image_rgb)
+            model.infer(frame)
 
         # The runner is closed. Core can benchmark the model while its package stays in place.
-        report = benchmark(model, image_rgb, f"{args.dataset_id} {image.relative_to(args.dataset_dir)}")
+        report = benchmark(model, frame, f"{args.dataset_id} {image.relative_to(args.dataset_dir)}")
 
     report.save(args.output)
 

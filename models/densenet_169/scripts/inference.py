@@ -24,16 +24,13 @@ class Densenet169:
     """Runs DenseNet-169 ImageNet classification on a Modalix DevKit.
 
     Attributes:
-        model: Configured pyneat.Model that takes the float32 224x224x3 image prepare_image() returns.
+        model: Configured pyneat.Model that normalizes and classifies the uint8 224x224x3 crop prepare_image() returns.
     """
 
-    # ImageNet evaluation preprocessing, as calibration.py applies it: bicubic resize of the shorter side to 256,
-    # a centered 224x224 crop, then ImageNet mean and standard deviation in RGB order.
+    # ImageNet evaluation preprocessing, as calibration.py applies it: bicubic resize of the shorter side to 256, then
+    # a centered 224x224 crop. Neat applies the ImageNet mean and standard deviation.
     SHORTEST_EDGE = 256
     CROP = 224
-    RESCALE = np.float32(1 / 255)
-    MEAN = np.asarray([0.485, 0.456, 0.406], np.float32)
-    STD = np.asarray([0.229, 0.224, 0.225], np.float32)
 
     NUM_CLASSES = 1000
     INFERENCE_TIMEOUT_MS = 120_000
@@ -46,12 +43,12 @@ class Densenet169:
         """
         mpk = self._find_mpk(Path(model_package_dir))
 
-        # The CPU resizes, crops and normalizes the image. Neat still quantizes and tessellates it.
         options = pyneat.ModelOptions()
-        options.preprocess.kind = pyneat.InputKind.Tensor
-        options.preprocess.resize.enable = pyneat.AutoFlag.Off
-        options.preprocess.color_convert.enable = pyneat.AutoFlag.Off
-        options.preprocess.normalize.enable = pyneat.AutoFlag.Off
+
+        options.preprocess.kind = pyneat.InputKind.Image
+        options.preprocess.input_max_width = self.CROP
+        options.preprocess.input_max_height = self.CROP
+        options.preprocess.preset = pyneat.NormalizePreset.ImageNet
 
         self.model = pyneat.Model(str(mpk), options)
         self._runner: Any | None = None
@@ -93,18 +90,20 @@ class Densenet169:
 
     @classmethod
     def image_inputs(cls, image: np.ndarray) -> list[Any]:
-        """Prepare one RGB image on the CPU, the input infer() gives the model."""
-        return [pyneat.Tensor.from_numpy(cls.prepare_image(image), copy=True)]
+        """Resize and crop one RGB image on the CPU, the input infer() gives the model."""
+        cropped = cls.prepare_image(image)
+
+        return [pyneat.Tensor.from_numpy(cropped, copy=True, image_format=pyneat.PixelFormat.RGB)]
 
     @classmethod
     def prepare_image(cls, image: np.ndarray) -> np.ndarray:
-        """ImageNet preprocessing: bicubic resize of the shorter side to 256, center crop to 224, normalization.
+        """Bicubic resize of the shorter side to 256, then a center crop to 224. Neat normalizes the result.
 
         Args:
             image: Nonempty HWC uint8 RGB image.
 
         Returns:
-            Owned C-contiguous float32 [224, 224, 3] HWC image.
+            Owned uint8 [224, 224, 3] RGB image.
         """
         # Pillow's bicubic filter antialiases when it shrinks, which OpenCV's does not.
         image = np.asarray(image)
@@ -126,7 +125,8 @@ class Densenet169:
         top = round((resized.height - cls.CROP) / 2)
         cropped = resized.crop((left, top, left + cls.CROP, top + cls.CROP))
 
-        return (np.asarray(cropped, np.float32) * cls.RESCALE - cls.MEAN) / cls.STD
+        # A copy, because PyNeat rejects the read-only view of a Pillow image.
+        return np.array(cropped)
 
     @classmethod
     def logits(cls, outputs: list[Any]) -> np.ndarray:

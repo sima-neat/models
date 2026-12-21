@@ -10,7 +10,6 @@ from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
 from typing import Any
-from unittest.mock import MagicMock
 
 import numpy as np
 import onnx
@@ -471,85 +470,28 @@ def test_build_holds_one_audited_mpk_that_follows_the_reference(
     assert all(metric["cosine_similarity"] >= floor for metric in fidelity["metrics"]), fidelity["metrics"]
 
 
-# tests.yaml skips performance: the published reports time a 720p frame through Neat's preprocessing, and
-# performance.py now times the CPU-prepared 224x224 input. A skipped stage skips its whole file, so the host
-# checks of inference.py and performance.py live here. tests/test_model_report.py runs performance.main itself.
-
-
-@pytest.fixture
-def pyneat(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
-    module = MagicMock()
-    monkeypatch.setitem(sys.modules, "pyneat", module)
-    return module
-
-
-def _photo(height: int, width: int) -> np.ndarray:
-    """A smooth gradient with texture, so the resize shows in every pixel."""
-    rows, columns = np.mgrid[0:height, 0:width]
-    red = (rows * 255 // max(height - 1, 1)).astype(np.uint8)
-    green = (columns * 255 // max(width - 1, 1)).astype(np.uint8)
-    blue = ((rows * 7 + columns * 13) % 256).astype(np.uint8)
-    return np.stack([red, green, blue], axis=-1)
-
-
-# A downscale, an upscale and an extreme aspect ratio.
-@pytest.mark.parametrize(("height", "width"), [(375, 500), (48, 32), (20, 260)])
-def test_prepare_image_matches_the_calibration_transform(
-    load_script: Callable[[str], ModuleType], pyneat: MagicMock, height: int, width: int
-) -> None:
-    inference = load_script("inference")
-    calibration = load_script("calibration")
-    encoded = io.BytesIO()
-    Image.fromarray(_photo(height, width)).save(encoded, format="JPEG", quality=90)
-    with Image.open(io.BytesIO(encoded.getvalue())) as source:
-        decoded = np.asarray(source.convert("RGB"))
-
-    prepared = inference.Dinov3VitHPlus16.prepare_image(decoded)
-
-    assert prepared.shape == (224, 224, 3) and prepared.dtype == np.float32
-    np.testing.assert_array_equal(prepared, calibration.preprocess_image(encoded.getvalue()))
+# tests.yaml skips performance until a report sets its expected values. A skipped stage skips its whole file, so the
+# host check of inference.py lives here. tests/test_model_report.py runs performance.py on its fixed scene.
 
 
 def test_inference_main_prints_the_class_embedding_found_by_size(
-    load_script: Callable[[str], ModuleType], pyneat: MagicMock, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    load_script: Callable[[str], ModuleType],
+    pyneat_runners: Callable,
+    build_mpk: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    inference = load_script("inference")
-    calibration = load_script("calibration")
-    package = tmp_path / "dinov3_vit_h_plus_16_w8a16"
-    package.mkdir()
-    archive = package / "dinov3_vit_h_plus_16_w8a16_mpk.tar.gz"
-    archive.touch()
-    image = tmp_path / "frame.jpg"
-    Image.fromarray(_photo(800, 1400)).save(image, quality=90)
+    cv2 = pytest.importorskip("cv2")
     class_vector = np.zeros((1, 1280), dtype=np.float32)
     class_vector[0, :2] = (3.0, 4.0)
-    t_cls, t_patch = MagicMock(), MagicMock()
-    t_cls.to_numpy.return_value = class_vector
-    t_patch.to_numpy.return_value = np.ones((1, 196, 1280), dtype=np.float32)
     # Patches first: the class embedding is told apart by size, not by output order.
-    pyneat.Model.return_value.build.return_value.run.return_value = [t_patch, t_cls]
+    runners = pyneat_runners(lambda image: [np.ones((1, 196, 1280), dtype=np.float32), class_vector])
+    # Larger than the class's default 1280x720: the CLI sizes the model for its image.
+    photo = np.random.default_rng(0).integers(0, 256, (800, 1400, 3), np.uint8)
+    image = tmp_path / "frame.png"
+    assert cv2.imwrite(str(image), photo[..., ::-1])
 
-    assert inference.main(["--model-package-dir", str(package), "--input", str(image)]) == 0
+    assert load_script("inference").main(["--model-package-dir", str(build_mpk.parent), "--input", str(image)]) == 0
 
+    np.testing.assert_array_equal(runners[0].inputs, [[photo]])
     assert capsys.readouterr().out == "class_embedding=(1280,) norm=5.000 patch_embeddings=(196, 1280)\n"
-    assert pyneat.Model.call_args.args[0] == str(archive)
-    # The CPU applies the calibration transform; Neat must not resize or normalize it again.
-    options = pyneat.Model.call_args.args[1]
-    assert (options.preprocess.resize.enable, options.preprocess.normalize.enable) == (pyneat.AutoFlag.Off,) * 2
-    (prepared,) = [call.args[0] for call in pyneat.Tensor.from_numpy.call_args_list]
-    np.testing.assert_array_equal(prepared, calibration.preprocess_image(image.read_bytes()))
-
-
-def test_performance_times_the_cpu_transform_apart_on_the_fixed_720p_scene(
-    load_script: Callable[[str], ModuleType], pyneat: MagicMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    performance = load_script("performance")
-    prepared: list[np.ndarray] = []
-    monkeypatch.setattr(performance.Dinov3VitHPlus16, "prepare_image", staticmethod(prepared.append))
-
-    scene = performance.scene()
-    performance.transform_ms(scene)
-
-    assert (scene.shape, scene.dtype) == ((720, 1280, 3), np.uint8)
-    np.testing.assert_array_equal(scene, performance.scene())
-    assert len(prepared) == performance.TRANSFORM_RUNS and all(image is scene for image in prepared)

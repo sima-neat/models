@@ -55,7 +55,7 @@ TEXT_PROBE_SHA256 = "0c2b26bbee9ee7587a0b39df3e2e354eef3b2a434c6f7d97bad7398a36d
 # w16a16 build scores 0.9998 or more and the w8a16 build, with INT8 weights, 0.9975 or more. A broken text encoder
 # scores far lower. Token rows shifted by one score 0.27 to 0.56.
 MIN_TEXT_COSINE = 0.99
-# Images decode and preprocess on worker threads while the MPK runs. Pillow and NumPy release the GIL.
+# Images decode, resize and crop on worker threads while the MPK runs. Pillow and NumPy release the GIL.
 WORKERS = 4
 PREFETCH = 8
 # Images queued on the image encoder at once, so the next input transfers while the MLA runs the current one.

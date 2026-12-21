@@ -7,7 +7,9 @@ From the repository root, with the conversion output in converted/:
     python models/vit_b_16/scripts/baseline_accuracy.py \
         --model-dir converted --dataset imagenet-2012-val=/path/to/imagenet-2012-val --output results
 
-Use the same images, preprocessing and class ranking as accuracy.py.
+It shares accuracy.py's images and class ranking. calibration.py's Pillow transform stands in for Neat's preprocessing:
+it rounds resized pixels to whole values and resizes the three images longer than 4096 pixels in one step, without
+halving them first.
 """
 
 from __future__ import annotations

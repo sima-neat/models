@@ -1,9 +1,9 @@
 r"""Benchmark EdgeTAM with Neat Core as it tracks one object through a video, and save its report.
 
 The timed unit is one tracked frame: Neat's preprocessing and the image encoder, the memory attention over the memory
-bank, the mask decoder, the mask choice and upsampling on the CPU, and the memory encoder. The input is the first frame
-of one seeded DAVIS 2017 val sequence, letterboxed into a 720p frame. Edgetam clicks an annotated object and tracks one
-frame, then the timed passes track repeats of that frame.
+bank, the mask decoder, the mask choice and upsampling on the CPU, the memory encoder, and resizing the mask to the
+frame on the CPU. The input is the first frame of one seeded DAVIS 2017 val sequence, letterboxed into a 720p frame.
+Edgetam clicks an annotated object and tracks one frame, then the timed passes track repeats of that frame.
 
 Latency runs one frame at a time and prints the image encoder's and the tracking's shares. In the throughput pass the
 image encoder works ahead on the next frames, while the other three components run in order, because each frame's
@@ -116,13 +116,18 @@ def measure_component(name: str, model: pyneat.Model, frame: pyneat.Tensor | Non
     )
 
 
+def track_encoded(model: Edgetam, encoded: list[pyneat.Tensor], state: TrackingState) -> np.ndarray:
+    """Finish one tracked frame as infer() does after the image encoder: its mask logits at the frame's size."""
+    return model.restore_masks(model.segment(encoded, state), FRAME_WIDTH, FRAME_HEIGHT)
+
+
 def measure_latency(
     model: Edgetam, state: TrackingState, encoder: pyneat.ModelRunner, frame: pyneat.Tensor
 ) -> tuple[list[float], dict[str, float]]:
     """Seconds per tracked frame with nothing else in flight, after the warm-up, and the mean milliseconds of the
     image encoder and of the tracking that follows it."""
     for _ in range(WARMUP_FRAMES):
-        model.segment(encoder.run([frame], timeout_ms=TIMEOUT_MS), state)
+        track_encoded(model, encoder.run([frame], timeout_ms=TIMEOUT_MS), state)
     seconds: list[float] = []
     encoding: list[float] = []
     ends = time.perf_counter() + MIN_DURATION_S
@@ -130,7 +135,7 @@ def measure_latency(
         started = time.perf_counter()
         encoded = encoder.run([frame], timeout_ms=TIMEOUT_MS)
         encoded_at = time.perf_counter()
-        model.segment(encoded, state)
+        track_encoded(model, encoded, state)
         # Return the image encoder's output buffers before the next frame.
         del encoded
         seconds.append(time.perf_counter() - started)
@@ -202,7 +207,7 @@ def measure_throughput(
         tracked, started = 0, 0.0
         # Core's pull returns no tensors both at end of stream and on a timeout; the count below tells them apart.
         while encoded := encoder.pull(TIMEOUT_MS).tensors:
-            model.segment(encoded, state)
+            track_encoded(model, encoded, state)
             # Return the image encoder's output buffers before the next pull.
             del encoded
             tracked += 1
@@ -249,10 +254,10 @@ def write_report(
             f"tracked frames after one click on an annotated object, on {frame_name} letterboxed to "
             f"{FRAME_WIDTH}x{FRAME_HEIGHT} RGB: Neat preprocessing stretched to {IMAGE_SIZE}x{IMAGE_SIZE}, image "
             f"encoder, memory attention over {MEMORY_SLOTS} memories and {OBJECT_POINTERS} object pointers, mask "
-            f"decoder, mask choice and upsampling on the CPU, and memory encoder; latency one frame at a time, "
-            f"throughput with the image encoder up to {QUEUE_DEPTH} frames ahead. "
-            "Not timed: CPU image decoding, 720p letterboxing, the first frame's click and resizing the mask "
-            "logits to the frame"
+            f"decoder, mask choice and upsampling on the CPU, memory encoder, and resizing the mask logits to the "
+            f"frame on the CPU; latency one frame at a time, throughput with the image encoder up to {QUEUE_DEPTH} "
+            "frames ahead. Not timed: CPU image decoding, 720p letterboxing, copying the frame into its tensor and "
+            "the first frame's click"
         ),
         telemetry=throughput.telemetry,
         components=components,

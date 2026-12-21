@@ -1,8 +1,8 @@
-r"""Benchmark one compiled LightStereo-S MPK with Neat Core on a Scene Flow test pair and save its report.
+r"""Benchmark one compiled LightStereo-S MPK on a Scene Flow test pair and save its report.
 
-The input is one pair of the Scene Flow finalpass test list, chosen with random.Random(0), its views read as RGB. The
-host joins the views side by side into one 540x1920 frame, scales it to [0, 1] and applies ImageNet normalization, as
-accuracy.py does. Neat quantizes the prepared tensor inside the measured pipeline.
+The input is one pair of the Scene Flow finalpass test list, chosen with random.Random(0), as two 1280x720 RGB views.
+One timed prediction is infer(): the CPU joins the views, Neat resizes and normalizes the joined frame, the model runs,
+and the disparity map is copied and checked.
 
 Set up the DevKit shell as in step 7 of docs/getting-started.md. Run from /media/nvme/neat-tests/lightstereo_s.
 
@@ -24,10 +24,10 @@ from pathlib import Path
 
 import model_report
 import numpy as np
-import pyneat
 from inference import LightstereoS
-from model_inputs.frame import read_rgb
+from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH, letterbox_to_720p, read_rgb
 from model_inputs.package import model_package
+from model_report.pipeline import benchmark_pipeline
 
 # Each line names a pair's left view, right view and left-view disparity, relative to the dataset directory.
 TEST_LIST = "sceneflow_finalpass_test.txt"
@@ -50,8 +50,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 
 def load_inputs(dataset_dir: Path) -> tuple[str, np.ndarray, np.ndarray]:
-    """One test pair's left view name and its left and right RGB views, chosen with a fixed seed so every run measures
-    the same input."""
+    """Choose a reproducible test pair. Returns the left view's name and both views as 720p RGB frames."""
     lines = (dataset_dir / TEST_LIST).read_text(encoding="utf-8").splitlines()
     pairs = [line.split()[:2] for line in lines if line.strip()]
     if not pairs:
@@ -59,27 +58,26 @@ def load_inputs(dataset_dir: Path) -> tuple[str, np.ndarray, np.ndarray]:
 
     left, right = random.Random(0).choice(pairs)
 
-    return left, read_rgb(dataset_dir / left), read_rgb(dataset_dir / right)
+    # Scene Flow views have the frame's aspect ratio, so they fill it and the views stay rectified.
+    left_rgb, right_rgb = (letterbox_to_720p(read_rgb(dataset_dir / view)) for view in (left, right))
+
+    return left, left_rgb, right_rgb
 
 
 def benchmark(model: LightstereoS, left_rgb: np.ndarray, right_rgb: np.ndarray, sample: str) -> model_report.Report:
-    """Measure the configured model on one prepared pair after its runner has closed."""
-    benchmark_options = pyneat.BenchmarkOptions()
-    benchmark_options.num_samples = 1_000
-    benchmark_options.min_duration_ms = 60_000
-    benchmark_options.include_mla_layer_stats = True
-    benchmark_options.include_mla_stage_stats = True
-    benchmark_options.inputs = [model.stereo_tensor(left_rgb, right_rgb)]
-
-    height, width = left_rgb.shape[:2]
+    """Time infer() on the pair, one complete disparity map at a time."""
     workload = (
-        f"{sample} and its right view, side by side in a {2 * width}x{height} RGB frame scaled to [0, 1] and "
-        "ImageNet-normalized on the host, then quantized by Neat. Not timed: joining and normalizing the views on the "
-        "host, and copying the disparity to NumPy and validating it."
+        f"{sample} and its right view as two {FRAME_WIDTH}x{FRAME_HEIGHT} RGB views, joined side by side on the CPU, "
+        f"Neat preprocessing (stretch to {2 * model.GRID_WIDTH}x{model.GRID_HEIGHT}, ImageNet normalization), and the "
+        "disparity copied to NumPy and validated. Not timed: CPU image decoding and scaling to 720p."
     )
 
-    return model_report.from_performance(
-        model.model.benchmark(benchmark_options), {"model": model.model}, workload=workload
+    return benchmark_pipeline(
+        lambda: model.infer(left_rgb, right_rgb),
+        model.model,
+        close=model.close,
+        workload=workload,
+        inputs=[model.stereo_tensor(left_rgb, right_rgb)],
     )
 
 
@@ -89,10 +87,10 @@ def main(argv: list[str] | None = None) -> None:
 
     with model_package("lightstereo_s", {"model": args.mpk}) as model_package_dir:
         with LightstereoS(model_package_dir) as model:
+            # The class's output checks stop the stage before timing if the runner fails.
             model.infer(left_rgb, right_rgb)
 
-        # The runner is closed. Core can benchmark the model while its package stays in place.
-        report = benchmark(model, left_rgb, right_rgb, f"{args.dataset_id} pair {left_name}")
+            report = benchmark(model, left_rgb, right_rgb, f"{args.dataset_id} pair {left_name}")
 
     report.save(args.output)
 

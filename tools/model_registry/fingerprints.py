@@ -79,6 +79,12 @@ LLIMA_PERFORMANCE_TOOLING = (
     "scripts/install_mole_benchmark_runtime.sh",
     "scripts/stage_benchmark_inputs.sh",
 )
+# What the accuracy.py of a deployment that generates text shares: the MoLE scorer and the MoLE it installs.
+# Hashed only for those models, so a change there reruns their accuracy and no other model's.
+LLIMA_ACCURACY_TOOLING = (
+    "tools/model_report/genai_accuracy.py",
+    "scripts/install_mole_benchmark_runtime.sh",
+)
 # The 720p benchmark frame, which the performance.py of a model that PyNeat measures builds.
 FRAME_TOOLING = "tools/model_inputs/frame.py"
 ACCURACY_TOOLING = (
@@ -116,6 +122,9 @@ SPEECH_PERFORMANCE_TOOLING = (
 GENAI_TRANSCRIPTION_TOOLING = "tools/model_inputs/genai_transcription.py"
 # The adapter that times a speech model's standalone inference. Hashed only for the stage scripts that import it.
 SPEECH_TIMING_TOOLING = "tools/model_report/speech_timing.py"
+# The timing helper of a performance.py whose pipeline includes CPU work. Hashed only for the stage scripts that
+# import it.
+PIPELINE_TIMING_TOOLING = "tools/model_report/pipeline.py"
 # Readers of datasets only some speech models evaluate, by registry ID: hashed into the accuracy fingerprint of the
 # models that declare the dataset, so a reader change reruns only them. fleurs.py stays in the speech lists.
 DATASET_READER_TOOLING = {"librispeech": "tools/model_inputs/librispeech.py"}
@@ -300,7 +309,8 @@ def benchmark_fingerprint(
     the build of every component, the stage's declaration, the model's script, and the shared tooling. An
     accuracy declaration holds each dataset it evaluates with the metrics its datasets/<id>.yaml requires for
     the model's tasks, so changing another task's entry or another dataset's file keeps this fingerprint. The
-    performance runner uses the first dataset of a profile with accuracy, without the scoring requirements.
+    performance of a model PyNeat measures uses the first dataset of a profile with accuracy, without the scoring
+    requirements.
     """
     root = Path(repository).expanduser().resolve()
     model_id = str(model["id"])
@@ -322,16 +332,22 @@ def benchmark_fingerprint(
         required.append(PACKAGE_INPUT_TOOLING)
     if "model_report.speech_timing" in imports:
         required.append(SPEECH_TIMING_TOOLING)
+    if "model_report.pipeline" in imports:
+        required.append(PIPELINE_TIMING_TOOLING)
     native = model["components"][0]["interface"]["format"] == "huggingface"
     performance_input = None
     if stage == "performance":
-        # run_model_performance.sh unpacks only the first dataset returned for this profile.
-        if not native and build_profile_id in benchmarked_profiles(model, "accuracy"):
+        runner = benchmark_runner(model)
+        # run_model_performance.sh gives a model PyNeat measures, a speech deployment included, only the first
+        # dataset returned for this profile, and a model MoLE measures none.
+        if runner == "pyneat" and build_profile_id in benchmarked_profiles(model, "accuracy"):
             name, pin = next(iter(model["accuracy"]["datasets"].items()))
             performance_input = {"name": name, "sha256": pin["sha256"]}
-        required.extend(LLIMA_PERFORMANCE_TOOLING if benchmark_runner(model) == "mole" else [FRAME_TOOLING])
+        required.extend(LLIMA_PERFORMANCE_TOOLING if runner == "mole" else [FRAME_TOOLING])
         if recognizes_speech(model):
             required.extend(SPEECH_PERFORMANCE_TOOLING)
+    if stage == "accuracy" and benchmark_runner(model) == "mole":
+        required.extend(LLIMA_ACCURACY_TOOLING)
     if stage == "accuracy" and any(
         SPEECH_METRICS.intersection(dataset["required_metrics"]) for dataset in model[stage]["datasets"].values()
     ):

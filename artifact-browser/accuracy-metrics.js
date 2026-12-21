@@ -64,6 +64,11 @@ export const ACCURACY_METRIC_LABELS = {
   wer: "WER",
   wer_as_written: "WER as written",
   cer: "CER",
+  gsm8k_exact_match: "GSM8K exact match",
+  realworldqa_accuracy: "RealWorldQA accuracy",
+  ifeval_prompt_strict_accuracy: "IFEval prompt-level strict accuracy",
+  ocrbench_accuracy: "OCRBench score",
+  mmstar_accuracy: "MMStar accuracy",
 };
 
 // Accuracy metrics with non-default units, directions or display settings; matches metrics.json.

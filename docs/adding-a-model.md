@@ -105,7 +105,7 @@ selection and the transfer to the decoder.
 | File | What it owns |
 | --- | --- |
 | `inference.py` | The class loads the components and releases their runners. Its `infer()` method prepares the input, runs one step and returns the decoded result. Keep file handling and display filters in the example outside the class. |
-| `performance.py` | Measure the configured model. When running components concurrently, reuse the class's intermediate operations. Name any work outside the timed interval in `workload`. |
+| `performance.py` | Time one [complete result](benchmarking.md#what-one-sample-covers) from the frame to the final predictions. Measure the configured model with Core when it covers that path. Otherwise time the class's own operations. Name any work outside the timed interval in `workload`. |
 | `accuracy.py` | Score the predictions the class's `infer()` returns, with its defaults. It may prefetch samples or queue them on the class's configured components ([schedule predictions](local-accuracy-development.md#schedule-predictions)). Map predictions to the evaluator's format and score them before any display filter. |
 
 Give the constructor one directory, `model_package_dir`. It holds one unzipped
@@ -447,7 +447,9 @@ review its `reference-metrics.yaml`, and copy the entry into
 ([baseline](local-accuracy-development.md#baseline)). Scores the source model's authors
 published may stay beside it, with the dataset, conditions, and pinned page of each,
 as diagnostics; they never gate an ONNX model or appear on the model page. Record only
-numbers the page prints for these weights.
+numbers the page prints for these weights. An LLM or VLM records the
+[BF16 baseline](local-accuracy-development.md#genai-baseline) of its original checkpoint
+the same way.
 
 Follow [Accuracy and fidelity](local-accuracy-development.md) for the fidelity
 and accuracy scripts, and [DevKit performance](benchmarking.md#the-performance-script)
@@ -472,7 +474,7 @@ separate request. See [on-demand builds](#on-demand-builds).
 | compile (ONNX) | the model and profile IDs, the target, each component's ID and the source identity and layout, each component's `parameters`, the model's pinned `resources`, the profile's calibration pin, the `numerical_fidelity` section, compile/surgery code, the Model Compiler version, the ONNX opset `deps/manifest.json` sets, `scripts/run_model_compilation.sh`, the shared model loader, the shared compile helpers (`tools/model_utils/compile.py`), the shared image listing (`tools/model_inputs/images.py`), the MLA stage simulation (`tools/model_registry/mla_stage_simulation.py`), and, for a model that declares `numerical_fidelity`, the fidelity measurement (`tools/model_utils/fidelity.py`) |
 | compile (LLiMa) | checkpoint content hashes, the target, component graph `parameters`, and the pinned Model Compiler identity including its build revision |
 | performance | each component's compile run (plus its MPK digest for ONNX), the `performance` declaration, the first accuracy dataset's name and digest for ONNX profiles that use it, the optional `benchmark_baseline` and its compile fingerprint, `performance.py` and its requirements, imported model scripts such as `inference.py`, `calibration.py` and the stage’s helpers, shared benchmark tooling and runner scripts, including `scripts/unpack_benchmark_datasets.sh`, the shared benchmark frame (`tools/model_inputs/frame.py`) for a model that PyNeat measures, the shared speech measurement (`SPEECH_PERFORMANCE_TOOLING`) for a model with the task `automatic_speech_recognition`, and the Core/MoLE runtime pins |
-| accuracy | the compile run and MPK digest of every component, each `accuracy` dataset's name, pin, and the metrics its `datasets/<id>.yaml` requires for the model's tasks, `accuracy.samples`, `accuracy.py` and `requirements-accuracy.txt`, imported model scripts such as `inference.py`, `calibration.py` and the stage’s helpers, the shared benchmark tooling, `scripts/run_model_accuracy.sh`, `scripts/unpack_benchmark_datasets.sh`, `scripts/cache_accuracy_dataset.sh`, `scripts/install_dataset_registry.sh`, `tools/model_registry/runtime_files.py` (verified supporting-file inputs), the shared sample draw (`tools/model_inputs/subset.py`), the shared speech reader, loop and scorer (`SPEECH_ACCURACY_TOOLING`) when a dataset requires `wer`, `wer_as_written` or `cer`, and the DevKit runtime pin |
+| accuracy | each component's compile run (plus its MPK digest for ONNX), each `accuracy` dataset's name, pin, `samples`, and the metrics its `datasets/<id>.yaml` requires for the model's tasks, `accuracy.py` and `requirements-accuracy.txt`, imported model scripts such as `inference.py`, `calibration.py` and the stage’s helpers, the shared benchmark tooling, `scripts/run_model_accuracy.sh`, `scripts/unpack_benchmark_datasets.sh`, `scripts/cache_accuracy_dataset.sh`, `scripts/install_dataset_registry.sh`, `tools/model_registry/runtime_files.py` (verified supporting-file inputs), the shared sample draw (`tools/model_inputs/subset.py`), the shared speech reader, loop and scorer (`SPEECH_ACCURACY_TOOLING`) when a dataset requires `wer`, `wer_as_written` or `cer`, the MoLE scorer and installer (`LLIMA_ACCURACY_TOOLING`) for a model that MoLE measures, and the DevKit runtime pin |
 
 Each file under `scripts/` belongs to the stages that run it:
 
@@ -522,7 +524,7 @@ them for the models it builds, and for every other model when CI next builds it.
 | a model's `inference.py` | only the benchmark stages of that model that import `inference` |
 | a model's `performance.py`, its requirements, or `performance` declaration, including `scope` | that model's performance stages |
 | a profile's `benchmark_baseline` | that profile's performance; no compilation |
-| `accuracy.py`, its requirements, `accuracy.samples`, the `accuracy` datasets, or one of their pins | that model's accuracy stages. Changing the first dataset or its digest also reruns performance for ONNX profiles that use it. |
+| `accuracy.py`, its requirements, the `accuracy` datasets, or one of their pins or `samples` | that model's accuracy stages. Changing the first dataset or its digest also reruns performance for ONNX profiles that use it. |
 | a task's entry in `datasets/<id>.yaml` | the accuracy stages of models with that task that evaluate the dataset |
 | `accuracy.build_profiles` | performance for each ONNX profile that gains or loses its dataset input. Newly selected accuracy profiles run if they lack a matching result. |
 | a new `datasets/` file or an entry for a task no such model has | nothing |
@@ -531,11 +533,14 @@ them for the models it builds, and for every other model when CI next builds it.
 | `scripts/run_model_accuracy.sh`, `scripts/cache_accuracy_dataset.sh`, `scripts/install_dataset_registry.sh` or `tools/model_registry/runtime_files.py` (verified supporting-file inputs) | every accuracy stage |
 | the shared sample draw `tools/model_inputs/subset.py` | every accuracy stage |
 | the Core runtime target, the benchmarking workflow, `tools/model_registry/neat_core.py`, `tools/model_report/__init__.py`, `schemas/model-report.schema.json`, or `report_publication.py` | every performance and accuracy stage |
-| the MoLE revision (`llima.install_target`) or `LLIMA_PERFORMANCE_TOOLING` in `fingerprints.py` | native LLM/VLM performance stages |
+| the MoLE revision (`llima.install_target`) | native LLM/VLM performance and accuracy stages |
+| `LLIMA_PERFORMANCE_TOOLING` in `fingerprints.py` | native LLM/VLM performance stages |
+| `LLIMA_ACCURACY_TOOLING` in `fingerprints.py`: `tools/model_report/genai_accuracy.py` or `scripts/install_mole_benchmark_runtime.sh` | native LLM/VLM accuracy stages |
 | the shared speech accuracy code: `speech_accuracy.py`, `speech_error_rates.py`, `speech_transcript.py`, `english_normalizer.py` or `english_spelling.json` under `tools/model_report/`, or `tools/model_inputs/fleurs.py` (`SPEECH_ACCURACY_TOOLING` in `fingerprints.py`) | the accuracy stages of models whose accuracy datasets require `wer`, `wer_as_written` or `cer` |
 | the shared speech performance code: `speech_performance.py` or `speech_transcript.py` under `tools/model_report/`, or `tools/model_inputs/fleurs.py` (`SPEECH_PERFORMANCE_TOOLING` in `fingerprints.py`) | the performance stages of models with the task `automatic_speech_recognition` |
 | a dataset reader that only some speech models use: `tools/model_inputs/librispeech.py` (`DATASET_READER_TOOLING` in `fingerprints.py`) | the accuracy stages of models whose accuracy datasets include `librispeech` |
 | the GenAI server client `tools/model_inputs/genai_transcription.py` (`GENAI_TRANSCRIPTION_TOOLING` in `fingerprints.py`) | the performance and accuracy stages of models with the task `automatic_speech_recognition` packaged as a deployment folder, such as the Whisper models |
+| the serial timing helper `tools/model_report/pipeline.py` (`PIPELINE_TIMING_TOOLING`) | only stages whose scripts import it |
 | the speech timing adapter `tools/model_report/speech_timing.py` (`SPEECH_TIMING_TOOLING` in `fingerprints.py`) | the performance and accuracy stages of models whose stage scripts import it, such as Parakeet TDT 0.6B v3 |
 | a source, a component's `parameters`, the profile's calibration, or `numerical_fidelity` | that model's affected builds, then their benchmarks |
 | an ONNX compile script or other ONNX compile input | that model's affected builds, then their benchmarks |
@@ -722,9 +727,10 @@ A build's primary accuracy metric must stay within 8% of its
 example, mAP may fall by up to 8%, while a depth error may rise by up to 8%.
 The check uses the first reference metric that `expected` names.
 
-For ONNX, record the matched FP32 baseline for each dataset. Until it is
-recorded, CI skips the reference comparison. Only other model formats can fall
-back to the authors' score for the evaluated split. The check ignores entries
+Record the matched [baseline](local-accuracy-development.md#baseline) for each
+dataset: FP32 for an ONNX model, BF16 for an LLM or VLM. Until an ONNX model has
+one, CI skips the reference comparison. Only other model formats can fall back to
+the authors' score for the evaluated split. The check ignores entries
 with `accuracy_gate: false`. These require a `note` explaining the protocol
 difference and code owner approval. The model page still shows measured baselines.
 
@@ -911,4 +917,12 @@ README and hero changes remain outside compile identities.
 Enable LLM/VLM performance with `performance: {}` and a `scripts/performance.py`
 entry point. Speculative profiles also declare an ordinary `benchmark_baseline`.
 See [LLiMa performance](benchmarking.md#llima-text-and-image-performance).
-Omit stages that are not implemented.
+Enable accuracy with an `accuracy` block that declares each dataset with the same pin as
+the other LLMs and VLMs that score it, and a `scripts/accuracy.py` copied from
+another LLM or VLM, which passes the datasets to `evaluate` in
+`tools/model_report/genai_accuracy.py`. Each dataset sets its own `samples`, which may
+differ from another model's when the smaller subset falls inside the larger one
+([LLMs and VLMs](local-accuracy-development.md#llms-and-vlms)). Add a
+`scripts/baseline_accuracy.py` that scores the original checkpoint in BF16
+([GenAI baseline](local-accuracy-development.md#genai-baseline)). A speculative profile
+declares no accuracy. Omit stages that are not implemented.

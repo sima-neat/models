@@ -496,8 +496,8 @@ accuracy:
 
 | Field | Meaning |
 | --- | --- |
-| `datasets` | Dataset Registry pins; the stage resolves each on the DevKit and evaluates the model on all of them in one run. Each goes by its source ID, such as `imagenet-2012-val`. |
-| `samples` | Optional. A positive whole number. CI passes it to `accuracy.py` as `--limit`, and the script scores that many samples of each dataset. Every script draws them with `sample` from [`tools/model_inputs/subset.py`](../tools/model_inputs/subset.py), the same seeded draw for every model. A script whose evaluation protocol counts whole classes or pairs draws whole ones. DINO's `samples` is therefore a multiple of the 50 images in each ImageNet class, and `5000` scores 100 classes. Keep it no larger than the smallest dataset the model evaluates, because the script stops with an error when a dataset holds fewer. The speech models that score LibriSpeech beside FLEURS are the exception: they clamp it to each dataset's size, so FLEURS stays whole beside a capped LibriSpeech sample. Omitted, the script scores every sample its protocol scores, and CI fails an accuracy run that scores fewer. Set it when the full split would keep the benchmark job past its 45-minute limit, which `benchmark-job` in `tools/model_registry/cli.py` sets for a compiled model. Changing it measures accuracy again. |
+| `datasets` | Dataset Registry pins; the stage resolves each on the DevKit and evaluates the model on all of them in one run. Each goes by its source ID, such as `imagenet-2012-val`. A pin may add `samples`. |
+| `datasets[].samples` | Optional. A positive whole number: CI has the script score that many samples of the dataset, drawn with `sample` from [`tools/model_inputs/subset.py`](../tools/model_inputs/subset.py), the same seeded draw for every model. A script whose evaluation protocol counts whole classes or pairs draws whole ones. DINO's `samples` is therefore a multiple of the 50 images in each ImageNet class, and `5000` scores 100 classes. A PyNeat `accuracy.py` takes one `--limit` for all its datasets, so every dataset that sets `samples` sets the same one, which `model-registry validate` checks. Keep it no larger than the smallest dataset the model evaluates, because the script stops with an error when a dataset holds fewer. The speech models that score LibriSpeech beside FLEURS are the exception: they clamp `--limit` to each dataset's size, so FLEURS, which sets no `samples`, stays whole beside a capped LibriSpeech sample. An LLM or VLM gets `--limit <name>=<samples>` for each dataset, and a smaller `samples` answers a subset of the questions a larger one answers ([LLMs and VLMs](local-accuracy-development.md#llms-and-vlms)). Omitted, the script scores every sample its protocol scores, and CI fails an accuracy run that scores fewer. Set it when the full split would keep the benchmark job past its limit: 45 minutes for a compiled model, and 4 hours for each accuracy dataset of an LLM or VLM, as `benchmark-job` in `tools/model_registry/cli.py` sets. Changing it measures accuracy again. |
 | `build_profiles` | Optional; the profiles measured. Omitted, every profile is measured. |
 
 The metrics each dataset's result must hold come from
@@ -560,7 +560,9 @@ feeds the fingerprints.
 - `baseline`: what the source model scores on the package's own inputs,
   measured on a host by the model's `scripts/baseline_accuracy.py` from the
   verified conversion output, the pinned source graph, or for a deployment folder the
-  pinned checkpoint ([baseline](local-accuracy-development.md#baseline)).
+  pinned checkpoint ([baseline](local-accuracy-development.md#baseline)). An ONNX
+  model runs in FP32. An LLM or VLM runs its original checkpoint in BF16
+  ([GenAI baseline](local-accuracy-development.md#genai-baseline)).
   Copy it from a reviewed `reference-metrics.yaml`, never by hand. Each ONNX model
   that declares `accuracy` needs one per dataset, as its only reference score. Record the precision and protocol in `conditions`.
 - `published` (the default): scores the source model's authors published,

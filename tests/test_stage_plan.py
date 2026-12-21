@@ -21,6 +21,7 @@ from model_registry.fingerprints import (
     FRAME_TOOLING,
     PACKAGE_INPUT_TOOLING,
     PERFORMANCE_TOOLING,
+    PIPELINE_TIMING_TOOLING,
     benchmark_fingerprint,
     compile_fingerprint,
 )
@@ -473,6 +474,7 @@ def stage_repository(tmp_path: Path) -> Path:
         *COMPILE_TOOLING,
         FIDELITY_TOOLING,
         *PERFORMANCE_TOOLING,
+        PIPELINE_TIMING_TOOLING,
         FRAME_TOOLING,
         PACKAGE_INPUT_TOOLING,
         *ACCURACY_TOOLING,
@@ -784,7 +786,7 @@ def test_shared_dataset_unpack_change_measures_both_stages(stage_repository: Pat
 def _set_accuracy_samples(repository: Path, samples: int) -> None:
     model_yaml = repository / "models" / PLAN_MODEL / "model.yaml"
     model = yaml.safe_load(model_yaml.read_text(encoding="utf-8"))
-    model["accuracy"]["samples"] = samples
+    model["accuracy"]["datasets"][0]["samples"] = samples
     model_yaml.write_text(yaml.safe_dump(model, sort_keys=False), encoding="utf-8")
 
 

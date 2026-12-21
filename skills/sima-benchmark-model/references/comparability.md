@@ -9,8 +9,9 @@ same. The Models repository's published results fix each of these:
 | The runtime | The DevKit runs the platform version and Core package that `deps/manifest.json` pins. Component reports must share one runtime. | `runtime.pyneat` and `runtime.build` in the report |
 | The DevKit variant | Two boards at the same clock speed can have different throughput. | Compare `cat /proc/device-tree/model` and the memory size with the reference board. |
 | The MLA and CPU clocks | Throughput and power depend on both clocks, because the CPU feeds the MLA and runs postprocessing. Model outputs do not depend on them. | the two clock reads before the run, MLA 1 GHz and CPU 1.4 GHz |
-| The workload | Preprocessing, the frame, and decoder settings are part of the measurement. | the report's `workload` line |
-| The measurement settings | They size the latency pass and the throughput window. | `num_samples` 1000 and `min_duration_ms` 60000 in the script |
+| The workload | Preprocessing, the frame, decoding, and the steps after `Not timed` decide what one sample costs. | the report's `workload` line |
+| The timing method | Core can overlap predictions. `benchmark_pipeline` times one complete prediction at a time, including required CPU work. | Look for `One prediction at a time, without overlap` in the report's `workload`. Compare serial rates with serial rates. |
+| The measurement settings | They size the latency pass and the throughput window. | Check the sample count and minimum duration in `performance.py` or the shared timing helper it calls. |
 | The scope | A whole-model report, a component measured alone, and an independent component measure different things. | a per-component report sets `scope: components` and holds `metrics` under each component. A whole-model report has no `scope` field and holds the whole model's `metrics` at its top level; with several components it also holds each component's `metrics` measured alone under `components`, with Core's synthetic inputs on the whole model's route and without the CPU work between components. Compare a component's numbers only with another component measured alone. |
 | The telemetry source | An older Sentinel reports no DSP memory. | the presence of `ev74_memory_avg_mib` |
 | For accuracy, the prediction pipeline | Native decoding can select different classes from a Python decoder even at the same detection limit. | Compare preprocessing, ranking and thresholds in `accuracy.py` and any `inference.py` it imports at the measured revisions. |
@@ -28,9 +29,10 @@ the MLA.
 Core's benchmark runs warm-up inferences before each pass. Its latency pass
 pushes one input and waits for that result before it pushes the next. Its
 throughput pass pushes inputs on one thread while another thread pulls results,
-so several inferences are in flight at once. A loop that runs one input at a
-time therefore measures about `1000 / latency_avg_ms`, not `throughput_fps`. A
-loop that builds a new input for every inference, or feeds a model-sized tensor
+so several inferences are in flight at once. For a serial report, `throughput_fps` should
+be close to `1000 / latency_avg_ms` because both passes wait for each result.
+
+A loop that builds a new input for every inference, or feeds a model-sized tensor
 in place of the 720p frame, also measures different CPU work. Compare the
 model's performance script with the page, and report your own loop's number
 apart from it, named for what it measured.

@@ -8,7 +8,7 @@ Run from /media/nvme/neat-tests/dinov3_vit_s_plus_16 on a DevKit set up as in st
         --limit 5000 \
         --output results/accuracy
 
-It writes results/accuracy/model-report.json. --limit 5000 is accuracy.samples in model.yaml, which CI passes.
+It writes results/accuracy/model-report.json. --limit 5000 is the dataset's samples in model.yaml, which CI passes.
 
 The model returns embeddings, not classes. Each evaluated image takes the class its most similar other evaluated images
 vote for: leave-one-out k-NN on the class embeddings, with the 20 neighbours and the 0.07 temperature of DINO's k-NN
@@ -17,8 +17,9 @@ draws a seeded sample of whole classes and scores all their validation images. A
 validation images of 100 classes, which keeps a DevKit run short. Published k-NN scores cover all 1,000 classes and take
 their neighbours from the ImageNet train set, so this score is not comparable with them.
 
-Each image is decoded to RGB with Pillow, resized straight to 224x224 with an antialiased bilinear filter and
-ImageNet-normalized on the CPU, as calibration.py does, and scored on the embedding infer() returns.
+Each image is decoded to RGB with Pillow. Neat resizes it straight to 224x224 with an antialiased bilinear filter and
+normalizes it, and the script scores the embedding infer() returns. Neat's filter keeps fractions where Pillow rounds to
+whole pixel values. Images over 4096 pixels are first halved, because Neat takes no larger source.
 baseline_accuracy.py scores the FP32 ONNX with this script's evaluate().
 """
 
@@ -62,7 +63,7 @@ BLOCK = 250
 # The board's numpy has no optimized BLAS: one large matrix product there runs about four times slower than
 # einsum on tiles of this many images, which fit the CPU cache.
 TILE = 500
-# Images decode and resize on worker threads while the MPK runs.
+# Images decode on worker threads while Neat processes the queued ones.
 WORKERS = 4
 PREFETCH = 8
 # Overlap transfers with execution while retaining at most four submitted inputs.
@@ -198,10 +199,11 @@ def predict(model: Dinov3VitSPlus16, dataset: Path, names: Sequence[str]) -> tup
     The timed loop includes image loading, runner startup, inference and reading the embeddings.
     """
 
-    def load_inputs(name: str) -> list[Any]:
+    def load_tensor(name: str) -> Any:
         with Image.open(dataset / name) as source:
-            image = np.array(source.convert("RGB"), dtype=np.uint8)
-        return model.image_inputs(image)
+            image = np.asarray(source.convert("RGB"))
+
+        return model.frame_tensor(image)
 
     def collect() -> None:
         name, _ = in_flight[0]
@@ -209,7 +211,7 @@ def predict(model: Dinov3VitSPlus16, dataset: Path, names: Sequence[str]) -> tup
         if sample is None or not sample.tensors:
             raise RuntimeError(f"no result for {name} within {PULL_TIMEOUT_MS} ms")
 
-        # The runner has finished reading the image's inputs once their result arrives.
+        # The runner has finished reading the image's tensor once its result arrives.
         in_flight.popleft()
         embeddings.append(model.embeddings(sample.tensors).class_embedding)
 
@@ -228,17 +230,17 @@ def predict(model: Dinov3VitSPlus16, dataset: Path, names: Sequence[str]) -> tup
 
     started = time.monotonic()
     try:
-        with contextlib.closing(prefetched(load_inputs, names)) as prepared:
-            for name, inputs in zip(names, prepared, strict=True):
+        with contextlib.closing(prefetched(load_tensor, names)) as tensors:
+            for name, tensor in zip(names, tensors, strict=True):
                 if runner is None:
-                    runner = model.model.build(inputs, run_options=options)
+                    runner = model.model.build([tensor], run_options=options)
 
                 if len(in_flight) == QUEUE_DEPTH:
                     collect()
 
-                if not runner.push(inputs):
+                if not runner.push([tensor]):
                     raise RuntimeError(f"the runner rejected {name}")
-                in_flight.append((name, inputs))
+                in_flight.append((name, tensor))
 
         if runner is not None:
             runner.close_input()
@@ -330,7 +332,12 @@ def main(argv: list[str] | None = None) -> int:
 
     with (
         model_package("dinov3_vit_s_plus_16", {"model": mpk}) as model_package_dir,
-        Dinov3VitSPlus16(model_package_dir) as model,
+        # ImageNet images are up to 5005 pixels long, so size the buffers for the largest source Neat takes.
+        Dinov3VitSPlus16(
+            model_package_dir,
+            max_frame_width=Dinov3VitSPlus16.MAX_SOURCE_SIDE,
+            max_frame_height=Dinov3VitSPlus16.MAX_SOURCE_SIDE,
+        ) as model,
     ):
         embeddings, inference_seconds = predict(model, args.dataset_dir, names)
 

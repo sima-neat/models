@@ -7,8 +7,8 @@ the FP32 encoder in place of the compiled package, and the predictor and joiner 
 frontend, greedy decoding, recording selection, clock and scorer are the ones accuracy.py uses, so the scores differ
 from the DevKit's only by the BF16 encoder and the INT8 CPU graphs.
 
-Each dataset is capped at the seeded sample of accuracy.samples in model.yaml, and a dataset with fewer recordings
-is scored whole: all 647 FLEURS recordings and 2,000 of the 2,939 LibriSpeech recordings.
+A dataset that declares samples in model.yaml is capped at that many seeded recordings, and one without is scored
+whole: all 647 FLEURS recordings and 2,000 of the 2,939 LibriSpeech recordings.
 
 Set fleurs and librispeech to the extracted fleurs-en-us-test and librispeech-val directories. From the repository
 root, with convert.py's output in converted/:

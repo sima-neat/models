@@ -359,8 +359,9 @@ def test_cli_prints_the_mutual_matches_of_the_paired_extractors_keypoints(
     extractor_dir.mkdir()
     (extractor_dir / "superpoint_open_w8a8_mpk.tar.gz").touch()
     images = [tmp_path / "a.png", tmp_path / "b.png"]
-    for path, value in zip(images, (20, 70), strict=True):
-        assert cv2.imwrite(str(path), np.full((10, 12, 3), value, np.uint8))
+    # A landscape and a portrait image, so neither one's size covers both.
+    for path, value, size in zip(images, (20, 70), ((800, 1600), (1500, 700)), strict=True):
+        assert cv2.imwrite(str(path), np.full((*size, 3), value, np.uint8))
     # SuperPoint finds 512 keypoints at (20, 20) in image A and at (70, 70) in image B.
     results = []
     for value in (20, 70):
@@ -387,6 +388,7 @@ def test_cli_prints_the_mutual_matches_of_the_paired_extractors_keypoints(
     assert capsys.readouterr().out == "matches=2\n"
     options = pyneat.Model.call_args_list[0].args[1]
     assert (options.top_k, options.superpoint.profile) == (512, pyneat.SuperPointProfile.LightGlueV1)
+    assert (options.preprocess.input_max_width, options.preprocess.input_max_height) == (1600, 1500)
     first, second = extractor.build.return_value.run.call_args_list
     assert first.args[0][0].mean() < second.args[0][0].mean()
     encoding_a, _, encoding_b, _ = matcher.build.return_value.run.call_args.args[0]

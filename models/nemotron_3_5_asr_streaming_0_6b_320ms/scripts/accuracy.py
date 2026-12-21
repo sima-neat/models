@@ -12,7 +12,7 @@ docs/getting-started.md.
         --limit 1000 \
         --output results/accuracy
 
-It writes results/accuracy/model-report.json. --limit 1000 is accuracy.samples in model.yaml, which CI passes.
+It writes results/accuracy/model-report.json. --limit 1000 is LibriSpeech's samples in model.yaml, which CI passes.
 
 Each recording of a split is transcribed in filename order with the en-US prompt, from fresh encoder states, and scored
 against the dataset's own transcriptions with model_report.speech_error_rates: word and character error rates with the

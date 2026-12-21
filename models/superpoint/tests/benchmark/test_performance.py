@@ -23,11 +23,10 @@ def test_performance_records_the_execution_plan_the_browser_draws(performance: d
     assert plan["nodes"] and plan["edges"]
 
 
-def test_execution_plan_takes_the_prepared_grayscale_tensor(performance: dict[str, Any]) -> None:
+def test_execution_plan_takes_the_full_size_grayscale_frame(performance: dict[str, Any]) -> None:
     (component,) = performance["components"].values()
     (frame,) = component["execution_plan"]["edges"][0]["tensors"]
-    assert frame["shape"] == [1, 480, 640, 1]
-    assert frame["dtype"] == "float32"
+    assert [size for size in frame["shape"] if size != 1] == [720, 1280]
 
 
 def test_mla_stats_collected(performance: dict[str, Any]) -> None:
@@ -38,39 +37,36 @@ def test_mla_stats_collected(performance: dict[str, Any]) -> None:
     assert stage_stats["stages"], "Core returned no MLA stage latency"
 
 
-def test_performance_checks_the_same_grayscale_input_before_timing(load_script, tmp_path, monkeypatch):
+def test_performance_times_whole_predictions_on_the_frame_it_checked(load_script, tmp_path, monkeypatch):
     cv2 = pytest.importorskip("cv2")
-    pyneat = MagicMock()
-    monkeypatch.setitem(sys.modules, "pyneat", pyneat)
+    monkeypatch.setitem(sys.modules, "pyneat", MagicMock())
     script = load_script("performance")
     mpk = tmp_path / "selected.tar.gz"
     mpk.touch()
     image = tmp_path / "val" / "v_scene" / "1.ppm"
     image.parent.mkdir(parents=True)
     assert cv2.imwrite(str(image), np.full((24, 32, 3), [255, 100, 5], np.uint8))
-    model = pyneat.Model.return_value
-    runner = model.build.return_value
-    decoded = MagicMock()
-    decoded.keypoints.to_numpy.return_value = np.empty((0, 2), np.float32)
-    decoded.scores.to_numpy.return_value = np.empty(0, np.float32)
-    decoded.descriptors.to_numpy.return_value = np.empty((0, 256), np.float32)
-    pyneat.decode_superpoint.return_value = [decoded]
-    pyneat.Tensor.from_numpy.side_effect = lambda array, *, copy: np.array(array, copy=copy)
+    extractor = MagicMock()
+    extractor.__enter__.return_value = extractor
+    monkeypatch.setattr(script, "Superpoint", MagicMock(return_value=extractor))
     report = MagicMock()
-    monkeypatch.setattr(script.model_report, "from_performance", report)
 
-    def check_inputs(options):
-        # One prediction runs first, and the benchmark times the same prepared grayscale tensor.
-        runner.run.assert_called_once()
-        (checked,) = runner.run.call_args.args[0]
-        (timed,) = options.inputs
-        np.testing.assert_array_equal(checked, timed, strict=True)
-        assert timed.shape == (480, 640, 1) and timed.dtype == np.float32
+    def benchmark_pipeline(predict, model, *, close, workload, inputs):
+        ((checked,), _) = extractor.infer.call_args
+        assert checked.shape == (720, 1280, 3)
+        extractor.__exit__.assert_not_called()
 
-    model.benchmark.side_effect = check_inputs
+        assert predict() is extractor.infer.return_value
+
+        assert extractor.infer.call_count == 2 and extractor.infer.call_args.args[0] is checked
+        assert (model, close) == (extractor.model, extractor.close)
+        assert inputs == [extractor.frame_tensor.return_value]
+        assert "v_scene/1.ppm" in workload
+        assert workload.endswith("Not timed: CPU image decoding and 720p letterboxing.")
+        return report
+
+    monkeypatch.setattr(script, "benchmark_pipeline", benchmark_pipeline)
 
     script.main(["--mpk", str(mpk), "--dataset", f"hpatches-val={tmp_path}", "--output", str(tmp_path)])
 
-    model.benchmark.assert_called_once()
-    workload = report.call_args.kwargs["workload"]
-    assert "v_scene/1.ppm" in workload and "weighted RGB to grayscale" in workload.split("Not timed:")[1]
+    report.save.assert_called_once_with(tmp_path)

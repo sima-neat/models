@@ -5,6 +5,7 @@ from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
@@ -47,7 +48,7 @@ def script(load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyP
     monkeypatch.setitem(sys.modules, "models.superpoint.scripts.inference", None)
     monkeypatch.setitem(sys.modules, "cv2", None)
     script = load_script("performance")
-    monkeypatch.setattr(script.pyneat.Tensor, "from_numpy", lambda array, **options: array)
+    monkeypatch.setattr(sys.modules["pyneat"].Tensor, "from_numpy", lambda array, **options: array)
     return script
 
 
@@ -57,53 +58,60 @@ def _arguments(tmp_path: Path, dataset: str) -> list[str]:
     return ["--mpk", str(mpk), "--dataset", f"{dataset}={tmp_path}", "--output", "out"]
 
 
-def test_one_prediction_before_benchmarking_the_seeded_usable_pair(
+def test_whole_predictions_are_timed_on_the_seeded_usable_pair(
     tmp_path: Path, script: ModuleType, monkeypatch: pytest.MonkeyPatch, load_script
 ) -> None:
     _write_val(tmp_path / "yfcc100m-keypoints-val", COUNTS)
     arguments = _arguments(tmp_path, "yfcc100m-keypoints-val")
     # Seed 0 picks pair 1, 2 among the three usable pairs. Image 4 has only 300 points.
     expected = load_script("calibration").matcher_inputs(_image(1), _image(2))
-    model = script.pyneat.Model.return_value
+    model = sys.modules["pyneat"].Model.return_value
     runner = model.build.return_value
     runner.run.return_value = [SimpleNamespace(to_numpy=lambda copy: np.zeros((512, 512), np.float32))]
-    saved = []
+    report = MagicMock()
 
-    def benchmark(options):
-        # One prediction runs first, and the benchmark times the same prepared pair.
+    def benchmark_pipeline(predict, timed_model, *, close, workload, inputs):
+        # One prediction runs first, on the runner the timed predictions keep using.
         runner.run.assert_called_once()
-        for tensors in (runner.run.call_args.args[0], options.inputs):
-            for array, value in zip(tensors, expected.values(), strict=True):
-                np.testing.assert_array_equal(array, value)
-        return "measured"
+        runner.close.assert_not_called()
 
-    def report(measured, models, workload):
-        saved.append((measured, models, workload))
-        return SimpleNamespace(save=saved.append)
+        matches = predict()
 
-    model.benchmark.side_effect = benchmark
-    monkeypatch.setattr(script.model_report, "from_performance", report)
+        assert matches.indices.shape == (0, 2) and runner.run.call_count == 2
+        model.build.assert_called_once()
+        for tensors in (*(call.args[0] for call in runner.run.call_args_list), inputs):
+            for given, wanted in zip(tensors, expected.values(), strict=True):
+                np.testing.assert_array_equal(given, wanted)
+
+        assert timed_model is model
+        assert workload.startswith("yfcc100m-keypoints-val pair s/1.jpg and s/2.jpg")
+        assert "Not timed: SuperPoint, whose stored" in workload
+        close()
+        runner.close.assert_called_once()
+        return report
+
+    monkeypatch.setattr(script, "benchmark_pipeline", benchmark_pipeline)
 
     script.main(arguments)
 
-    model.benchmark.assert_called_once()
-    (measured, models, workload), output = saved
-    assert (measured, models, output) == ("measured", {"model": model}, Path("out"))
-    assert workload.startswith("yfcc100m-keypoints-val pair s/1.jpg and s/2.jpg")
-    assert workload.endswith("Not timed: SuperPoint, CPU keypoint encoding and mutual-match extraction.")
+    report.save.assert_called_once_with(Path("out"))
 
 
-def test_failed_prediction_stops_before_timing(tmp_path: Path, script: ModuleType) -> None:
+def test_failed_prediction_stops_before_timing(
+    tmp_path: Path, script: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
     _write_val(tmp_path, COUNTS)
     arguments = _arguments(tmp_path, "yfcc100m-keypoints-val")
-    model = script.pyneat.Model.return_value
+    model = sys.modules["pyneat"].Model.return_value
     runner = model.build.return_value
     runner.run.side_effect = TimeoutError("matcher timeout")
+
+    monkeypatch.setattr(script, "benchmark_pipeline", MagicMock())
 
     with pytest.raises(TimeoutError, match="matcher timeout"):
         script.main(arguments)
 
-    model.benchmark.assert_not_called()
+    script.benchmark_pipeline.assert_not_called()
 
 
 def test_performance_meets_its_expected_values(

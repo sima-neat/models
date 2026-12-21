@@ -130,9 +130,12 @@ where each test runs.
 
 ### Check Python formatting
 
-Before compiling or measuring, stage any new Python files and run both Ruff
-checks. If your pull request targets another branch, replace `origin/develop`
-with its remote branch, such as `origin/main`.
+On a feature branch push, the orchestrator runs both Ruff checks before
+catalog validation and build planning. Manual runs and pushes to `develop`,
+`main`, `release-*` and `integration/*` skip this step. Pull requests also
+check formatting against their target branch.
+
+Stage new Python files before running these checks locally.
 
 ```bash
 .venv/bin/python -m ruff check .
@@ -415,17 +418,16 @@ Keep the inference script beside the benchmark scripts that import it.
 
 The performance stage runs the model's `scripts/performance.py`
 once per benchmarked build profile, with every component's MPK, and measures
-the configured pipeline. Most image models use a 1280×720 frame and include
-Neat preprocessing in the measurement. ResNet-50, SuperPoint and YOLO-World S prepare
-tensors on the CPU before timing. See [Benchmark input](benchmarking.md#benchmark-input)
-for what the measurement covers.
+the configured pipeline. See [what one sample
+covers](benchmarking.md#what-one-sample-covers), and read the report's `workload` for
+what this script timed.
 
 Complete the DevKit setup in [DevKit performance](benchmarking.md#set-up-a-devkit)
 once. Then copy the exact compiled MPKs, the model folder,
 `tools/model_report`, and `tools/model_inputs` to the DevKit, extract the model's accuracy dataset as
 for [accuracy](local-accuracy-development.md#run-it-on-a-devkit), and install
 the model's performance dependencies in a temporary directory. ResNet-50
-uses Pillow to resize and crop the input before timing.
+uses Pillow to resize and crop the input.
 
 ```bash
 site=$(mktemp -d)

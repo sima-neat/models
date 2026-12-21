@@ -9,11 +9,11 @@ Run from /media/nvme/neat-tests/lightstereo_s on a DevKit set up as in step 8 of
 
 It writes results/accuracy/model-report.json. Add --limit 100 for a quick trial on a seeded subset.
 
-Each pair the test list names runs through the MPK as one side-by-side frame, prepared as OpenStereo's evaluation
-prepares it and as the FP32 baseline gets it: both views read as RGB, scaled to [0, 1] and ImageNet-normalized, the left
-view beside the right one. The MPK pads each view to 544x960 itself, as OpenStereo's RightTopPad does, and infer()
-returns the 540x960 left view's disparity. It is scored against the pair's true disparity with OpenStereo's per-image
-metrics (stereo/evaluation/metric_per_image.py):
+Each pair the test list names runs through the MPK as one side-by-side RGB frame, the left view beside the right one.
+Neat scales the pixels to [0, 1] and applies ImageNet normalization, as OpenStereo's evaluation does. The views are
+960x540, the size the model takes, so Neat's resize keeps every pixel. The MPK pads each view to 544x960 itself, as
+OpenStereo's RightTopPad does, and infer() returns the 540x960 left view's disparity. It is scored against the pair's
+true disparity with OpenStereo's per-image metrics (stereo/evaluation/metric_per_image.py):
 
 - a pixel counts when its true disparity is above 0 and under 192, the config's EVALUATOR MAX_DISP;
 - EPE is the mean absolute disparity error over a pair's counted pixels, in pixels;
@@ -57,7 +57,7 @@ TEST_LIST = "sceneflow_finalpass_test.txt"
 SPLIT = "test"
 # D1 counts a pixel whose error exceeds both D1_PIXELS and D1_FRACTION of its true disparity.
 D1_PIXELS, D1_FRACTION = 3.0, 0.05
-# Pairs decode and normalize on worker threads while the model runs; Pillow and NumPy release the GIL for most of it.
+# Pairs decode on worker threads while the model runs.
 WORKERS = 4
 PREFETCH = 8
 # Overlap transfers with execution while retaining at most four submitted inputs.

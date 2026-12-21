@@ -131,22 +131,21 @@ class RfDetrNano:
                 self._decoder_runner = self.decoder.build(decoder_inputs)
 
             decoder_outputs = self._decoder_runner.run(decoder_inputs, timeout_ms=timeout_ms)
-            if len(decoder_outputs) != 2:
-                raise RuntimeError(f"RF-DETR Nano decoder expected 2 outputs, got {len(decoder_outputs)}")
+
+            return self.detections(decoder_outputs, width, height)
         except BaseException:
             # A failed run can leave a runner unusable, so the next call builds both again.
             self.close()
             raise
 
-        dets, labels = decoder_outputs
-        return self.decode_boxes(
-            dets.to_numpy(copy=False),
-            labels.to_numpy(copy=False),
-            width,
-            height,
-            top_k=self.top_k,
-            score_threshold=self.score_threshold,
-        )
+    def detections(self, outputs: list[Any], width: int, height: int) -> np.ndarray:
+        """Decode one frame's decoder outputs into the boxes infer() returns, with this model's limits."""
+        if len(outputs) != 2:
+            raise RuntimeError(f"RF-DETR Nano decoder expected 2 outputs, got {len(outputs)}")
+
+        dets, labels = (output.to_numpy(copy=False) for output in outputs)
+
+        return self.decode_boxes(dets, labels, width, height, top_k=self.top_k, score_threshold=self.score_threshold)
 
     @classmethod
     def decoder_inputs(cls, outputs: list[Any]) -> list[Any]:

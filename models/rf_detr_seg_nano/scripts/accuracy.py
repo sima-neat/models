@@ -10,14 +10,14 @@ Set up the DevKit as in step 8 of docs/getting-started.md, then run from /media/
         --limit 2000 \
         --output results/accuracy
 
---limit 2000 is model.yaml's accuracy.samples, which CI passes. It writes results/accuracy/model-report.json.
+--limit 2000 is the dataset's samples in model.yaml, which CI passes. It writes results/accuracy/model-report.json.
 
 Evaluation protocol, after RF-DETR's COCO evaluation (https://github.com/roboflow/rf-detr) and the COCO detection
 evaluation (https://cocodataset.org/#detection-eval):
 
 - Split: COCO 2017 val, one image per sample, drawn by `subset.sample` when `--limit` is set.
-- Transforms: decode to RGB with Pillow ignoring EXIF orientation, as the annotations do. The class stretches each
-  image to 312x312 with Pillow's antialiased bilinear resampling and applies ImageNet normalization on the CPU.
+- Transforms: decode to RGB with Pillow ignoring EXIF orientation, as the annotations do. Neat stretches each
+  image to 312x312 with an antialiased bilinear filter and applies ImageNet normalization.
 - Decoding: the class's `infer()` path. The CPU passes the backbone's 100 best proposals to the decoder, and
   `decode` keeps the 100 best sigmoid box-class pairs with boxes in source pixels and masks resized bilinearly to
   the source image and thresholded at logit 0.

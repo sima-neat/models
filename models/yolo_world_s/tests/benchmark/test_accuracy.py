@@ -332,58 +332,25 @@ def test_queued_predictions_match_infer(load_script, inference, package, tmp_pat
             np.testing.assert_array_equal(queued_tensor, sync_tensor, strict=True)
 
 
-def test_baseline_decode_keeps_the_best_class_of_each_cell_without_an_extra_sigmoid(load_script) -> None:
-    baseline = load_script("baseline_accuracy")
-    heads = [np.zeros(shape, np.float32) for shape in baseline.OUTPUT_SHAPES]
-    # Stride-8 cell at row 20, column 30. Uniform edge bins put each edge 7.5 cells from its center.
-    heads[3][0, 7, 20, 30] = 0.75
-    heads[3][0, 9, 20, 30] = 0.5
+def test_baseline_encodes_each_prompt_in_the_graph_layout() -> None:
+    from model_report.yolo_detection_baseline import encode_prompts
 
-    rows = baseline.decode(heads, 640, 640)
-
-    np.testing.assert_allclose(rows, [[184, 104, 304, 224, 0.75, 7]], rtol=1e-6)
-
-
-def test_baseline_decode_maps_letterbox_pixels_to_the_source_image(load_script) -> None:
-    baseline = load_script("baseline_accuracy")
-    heads = [np.zeros(shape, np.float32) for shape in baseline.OUTPUT_SHAPES]
-    heads[3][0, 0, 40, 40] = 0.75
-
-    # 1280x640 letterboxes at half scale with 160 rows of padding above.
-    (row,) = baseline.decode(heads, 1280, 640)
-
-    np.testing.assert_allclose(row[:4], [(324 - 60) * 2, (324 - 60 - 160) * 2, (324 + 60) * 2, (324 + 60 - 160) * 2])
-
-
-def test_baseline_nms_suppresses_overlaps_within_a_class_only(load_script) -> None:
-    baseline = load_script("baseline_accuracy")
-    corners = np.array([[0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [50, 50, 60, 60]], np.float64)
-
-    kept = baseline.class_nms(corners, np.array([0.9, 0.8, 0.7, 0.6]), np.array([0, 0, 1, 0]))
-
-    np.testing.assert_array_equal(kept, [0, 2, 3])
-
-
-def test_baseline_encodes_each_prompt_in_the_graph_layout(load_script, tmp_path, monkeypatch) -> None:
-    baseline = load_script("baseline_accuracy")
-    np.save(tmp_path / baseline.TOKEN_TABLE_FILE, np.zeros((2, 512), np.float32))
     lookup = np.arange(2 * 77 * 512, dtype=np.float32).reshape(2, 1, 77, 512)
     selectors = np.zeros((2, 1, 96, 1), np.float32)
     selectors[:, 0, 5, 0] = 1
-    monkeypatch.setattr(baseline, "tokenize", lambda names, tokenizer, table: (lookup[: len(names)], selectors))
-
     feeds = []
 
     def run(outputs, feed):
         feeds.append(feed)
         return [np.full((1, 512), 1.01 / np.sqrt(512), np.float32)]
 
-    vectors, mask = baseline.encode_prompts(SimpleNamespace(run=run), tmp_path, ["cat", "dog"])
+    prompts = encode_prompts(SimpleNamespace(run=run), lookup, selectors, 80)
 
     assert [feed["token_embeddings"].shape for feed in feeds] == [(1, 512, 1, 77)] * 2
     np.testing.assert_array_equal(feeds[1]["token_embeddings"][0, :, 0, 3], lookup[1, 0, 3])
-    assert np.flatnonzero(feeds[0]["eos_selector"].reshape(-1)).tolist() == [5]
     assert feeds[0]["eos_selector"].shape == (1, 1, 1, 96)
+    assert np.flatnonzero(feeds[0]["eos_selector"]).tolist() == [5]
+    vectors = prompts["text_embeddings"]
     np.testing.assert_allclose(np.linalg.norm(vectors[0, :2], axis=1), 1, rtol=1e-6)
     assert not vectors[0, 2:].any()
-    np.testing.assert_array_equal(mask[0], [1, 1] + [0] * 78)
+    np.testing.assert_array_equal(prompts["prompt_mask"][0], [1, 1] + [0] * 78)

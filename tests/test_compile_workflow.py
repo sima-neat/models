@@ -309,7 +309,8 @@ def test_catalog_taxonomy_is_validated_before_compiler_selection() -> None:
     compiler = next(index for index, item in enumerate(select["steps"]) if item.get("id") == "compiler")
 
     assert select["steps"][validation]["run"] == "model-registry validate-models --repository ."
-    assert validation < compiler
+    ruff = step_index(select, "Check Python formatting and lint on feature branches")
+    assert ruff < validation < compiler
 
 
 def test_model_compiler_is_resolved_before_requesting_a_runner() -> None:

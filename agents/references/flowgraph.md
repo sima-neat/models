@@ -118,6 +118,6 @@ How does an input become a result in rf_detr_nano?
 - `Top 300 proposals` keeps the 300 highest `proposal_scores`, ties to the lower index, and
   gathers those rows of `proposal_boxes`.
 - `backbone_features` reaches the decoder without a host step.
-- Timing ends at the decoder outputs, before the CPU turns them into boxes and scores.
+- Timing runs from the 720p frame to the boxes and scores, including both CPU steps.
 - No Neat decoder runs. The application turns `dets` and `labels` into boxes with the README's
   Postprocessing.

@@ -15,11 +15,11 @@ One 1024×1024×3 (height, width, channel) RGB window with values from 0 to 1.
 
 Preprocessing:
 
-1. Cut 1024×1024 windows every 824 pixels along each side, so neighbors overlap by 200.
+1. Cut 1024×1024 windows every 824 pixels in each direction.
 2. Move a side's last window back to end at the image edge.
 3. A side up to 1024 gets one window.
-4. Resize each window with bilinear resampling so the longer side is 1024.
-5. Center it on a 1024×1024 gray (114, 114, 114) frame.
+4. Center each window on a gray (114, 114, 114) square of its longer side.
+5. Resize the square to 1024×1024 with bilinear resampling.
 6. Divide by 255.
 
 ## Outputs
@@ -30,7 +30,9 @@ Preprocessing:
 | `class_logit_0` to `class_logit_2` | same | 15 class logits |
 | `angle_0` to `angle_2` | same | box angle in radians |
 
-Postprocessing, steps 1 to 7 for each window and step 8 for the whole image:
+Postprocessing:
+
+[BoxDecode](https://developer.sima.ai/software/reference/boxdecode_decode_types) with decode type `YoloV26Obb` runs steps 1 to 7 per window with `top_k=300` and `score_threshold=0.01`:
 
 1. The cell in column c and row r has its center at (c + 0.5, r + 0.5).
 2. The box is left + right wide and top + bottom high.
@@ -38,8 +40,9 @@ Postprocessing, steps 1 to 7 for each window and step 8 for the whole image:
 4. Multiply center, width, and height by the stride.
 5. Apply a sigmoid to the class logits to get class scores.
 6. Keep the 300 cells with the highest class score, then the 300 best cell-class pairs among them that score above 0.01.
-7. Remove the padding, divide by the resize scale, and add the window's offset.
-8. Per class, drop every box whose probabilistic IoU with a higher-scoring box from any window is at least 0.3.
+7. Divide by the resize scale.
+8. Subtract the square's padding and add the window's offset.
+9. Per class, drop every box whose probabilistic IoU with a higher-scoring box from any window is at least 0.3.
 
 Classes 0 to 14: plane, ship, storage-tank, baseball-diamond, tennis-court, basketball-court, ground-track-field, harbor, bridge, large-vehicle, small-vehicle, helicopter, roundabout, soccer-ball-field, swimming-pool.
 

@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import json
+import sys
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -18,12 +19,29 @@ def test_accuracy_meets_its_expected_values(accuracy: dict[str, Any], model_dir:
     assert accuracy["datasets"]["coco-2017-val"]["evaluated_samples"] == 5000
 
 
-# Host checks of inference.py live here beside the accuracy checks, as YOLO26n keeps them.
+# Host checks for what the DevKit run cannot show: masks placed on the image, the queued loop matching infer(), the
+# baseline's stand-in for BoxDecode, and the standalone command a customer runs on one image.
+
+
+def decoded_for(frame: np.ndarray) -> list[np.ndarray]:
+    """Native boxes and masks that depend on the frame: as many as its first red value, inset by 2 and 4 pixels."""
+    height, width = frame.shape[:2]
+    count = int(frame[0, 0, 0])
+    boxes = np.array([[2, 4, width - 2, height - 4, count / 1024, 79]] * count, np.float32).reshape(count, 6)
+    masks = np.zeros((count, 160, 160), np.uint8)
+    masks[:, :, :80] = 255
+
+    return [boxes, masks]
 
 
 @pytest.fixture
 def inference(pyneat_runners: Callable, load_script: Callable[[str], ModuleType]) -> ModuleType:
+    """inference.py on the shared host runners, whose two outputs pass through Neat's segmentation decode."""
     pytest.importorskip("cv2")
+    pyneat_runners(decoded_for)
+    sys.modules["pyneat"].decode_segmentation.side_effect = lambda outputs, clamp_to, strict: [
+        SimpleNamespace(boxes=outputs[0], masks=outputs[1])
+    ]
     return load_script("inference")
 
 
@@ -34,18 +52,17 @@ def accuracy_script(
     module = load_script("accuracy")
     # Uncompressed RLEs stand in for faster_coco_eval's compressed ones.
     monkeypatch.setattr(module.mask_util, "frPyObjects", lambda rles, height, width: rles)
-    # Threads stand in for the spawned decoder processes, which cannot see the PyNeat stand-in.
+    # Threads stand in for the spawned mask processes, which cannot see the PyNeat stand-in.
     monkeypatch.setattr(module, "ProcessPoolExecutor", lambda workers, mp_context: ThreadPoolExecutor(workers))
     return module
 
 
 @pytest.fixture
 def model_package_dir(tmp_path: Path) -> Path:
-    """An extracted single-build package as the download ZIP lays it out."""
+    """An unzipped single-build download."""
     package = tmp_path / "yolo26n_seg_w16a16"
     package.mkdir()
     (package / "yolo26n_seg_w16a16_mpk.tar.gz").touch()
-    (package / "licenses").mkdir()
     return package
 
 
@@ -67,36 +84,6 @@ def coco_images(tmp_path: Path) -> Callable[..., list[dict]]:
     return write
 
 
-def _board_outputs(inference: ModuleType) -> list[np.ndarray]:
-    outputs = [np.zeros(shape, np.float32) for shape in inference.OUTPUT_SHAPES]
-    for logits in outputs[3:6]:
-        logits[:] = -20.0
-    return outputs
-
-
-def _one_detection(inference: ModuleType, logit: float = 3.0) -> list[np.ndarray]:
-    """Head outputs with one class-2 detection at the stride-16 anchor in row 15, column 20, centre (20.5, 15.5) cells.
-
-    Its box is (312, 216, 376, 312) in the 640x640 input, and its mask is positive everywhere inside it.
-    """
-    outputs = _board_outputs(inference)
-    # Distances are left, top, right, bottom, in cells.
-    outputs[1][0, 15, 20] = [1, 2, 3, 4]
-    outputs[4][0, 15, 20, 2] = logit
-    outputs[7][0, 15, 20, 0] = 1.0
-    outputs[9][..., 0] = 1.0
-    return outputs
-
-
-def _outputs_for(inference: ModuleType, prepared: np.ndarray) -> list[np.ndarray]:
-    """The device's outputs: nothing for a black image, else one detection scored by its centre pixel."""
-    value = float(prepared[320, 320, 0])
-    if value == 0:
-        return _board_outputs(inference)
-
-    return _one_detection(inference, logit=value * 16 - 2)
-
-
 def _rle_image(rle: dict) -> np.ndarray:
     """Expand an uncompressed column-major COCO RLE, background first."""
     height, width = rle["size"]
@@ -104,102 +91,73 @@ def _rle_image(rle: dict) -> np.ndarray:
     return values.reshape(width, height).T
 
 
-def _full_mask(mask: Any, height: int, width: int) -> np.ndarray:
-    image = np.zeros((height, width), bool)
-    rows, columns = mask.pixels.shape
-    image[mask.top : mask.top + rows, mask.left : mask.left + columns] = mask.pixels
-    return image
+def test_restored_masks_undo_the_letterbox_inside_each_box(inference: ModuleType) -> None:
+    # A 1280x722 image fills 640x361 input pixels below 139 rows of padding, so one mask cell spans 8 image pixels.
+    width, height = 1280, 722
+    columns, rows = np.meshgrid(np.arange(160) + 0.5, np.arange(160) + 0.5)
+    # Half probability falls on image column 400 in the first mask and on image row 200 in the second.
+    ramps = np.stack([127.5 + 8 * (columns - 400 / 8), 127.5 + 8 * (rows - (200 / 2 + 139) / 4)])
+    ramps = np.concatenate([ramps, np.full((2, 160, 160), 255)]).clip(0, 255).astype(np.uint8)
+    boxes = np.array(
+        [[300, 100, 500, 110, 0.9, 0], [10, 150, 20, 250, 0.8, 0], [0, 0, width, height, 0.7, 0], [9, 5, 9, 8, 0.6, 0]],
+        np.float32,
+    )
+
+    first, second, whole, empty = inference.Yolo26nSeg.restore_masks(boxes, ramps, width, height)
+
+    assert (first.shape, second.shape, empty.shape) == ((10, 200), (100, 10), (3, 0))
+    assert {mask.dtype for mask in (first, second, whole, empty)} == {np.dtype(bool)}
+    np.testing.assert_allclose(first.sum(axis=1), 100, atol=1)
+    assert first[:, -1].all() and not first[:, 0].any()
+    np.testing.assert_allclose(second.sum(axis=0), 50, atol=1)
+    assert whole.shape == (height, width) and whole.all()
 
 
-def test_decode_selects_pairs_and_maps_boxes_like_ultralytics(inference: ModuleType) -> None:
-    outputs = _board_outputs(inference)
-    # Stride 16, row 3, column 5: the anchor centre is (5.5, 3.5) cells. Distances are left, top, right, bottom.
-    outputs[1][0, 3, 5] = [1, 2, 3, 4]
-    outputs[4][0, 3, 5, [2, 7]] = [3.0, 0.0]
+def test_baseline_decodes_heads_as_the_native_decoder_does(inference: ModuleType) -> None:
+    pytest.importorskip("onnxruntime")
+    pytest.importorskip("faster_coco_eval")
+    from model_report import boxdecode, yolo_instance_baseline
 
-    segmentations = inference.Yolo26nSeg.decode(outputs, 640, 640)
+    heads = [np.zeros((1, channels, size, size), np.float32) for channels in (4, 80, 32) for size in (80, 40, 20)]
+    prototypes = np.zeros((1, 32, 160, 160), np.float32)
+    prototypes[0, 5] = 1.0
+    for logits in heads[3:6]:
+        logits[:] = -20.0
+    # Stride 16, row 15, column 20: distances of 1, 2, 3 and 4 cells around (20.5, 15.5) give (312, 216, 376, 312).
+    heads[1][0, :, 15, 20] = [1, 2, 3, 4]
+    # Both classes pass the threshold, and the cell keeps only the better one.
+    heads[4][0, [2, 7], 15, 20] = [3.0, 2.0]
+    heads[7][0, 5, 15, 20] = 1.0
+    selection = boxdecode.Selection(300, 0.001)
 
-    expected_box = [(5.5 - 1) * 16, (3.5 - 2) * 16, (5.5 + 3) * 16, (3.5 + 4) * 16]
-    np.testing.assert_allclose(segmentations.boxes, [expected_box, expected_box])
-    np.testing.assert_allclose(segmentations.scores, [1 / (1 + np.exp(-3.0)), 0.5], rtol=1e-6)
-    assert segmentations.class_ids.tolist() == [2, 7]
-    assert len(segmentations.masks) == 2
+    boxes, masks = yolo_instance_baseline.decode_yolo26_segmentation(
+        [*heads, prototypes], (8, 16, 32), selection, 640, 480
+    )
 
-
-def test_decode_keeps_at_most_the_top_300_pairs(inference: ModuleType) -> None:
-    outputs = _board_outputs(inference)
-    outputs[3][0, :5, :, 0] = 2.0
-
-    segmentations = inference.Yolo26nSeg.decode(outputs, 640, 640)
-
-    assert len(segmentations.boxes) == len(segmentations.masks) == 300
-
-
-def test_mask_resize_follows_torch_bilinear_without_corner_alignment(inference: ModuleType) -> None:
-    lower, upper, weight = inference._resize_sources(426, 333)
-
-    position = np.clip((np.arange(333) + 0.5) * 426 / 333 - 0.5, 0, 425)
-    np.testing.assert_allclose((1 - weight) * lower + weight * upper, position, atol=1e-4)
-
-
-def test_crop_bounds_round_and_wrap_like_slices_below_fifty_masks_and_use_exact_bounds_above(
-    inference: ModuleType,
-) -> None:
-    boxes = np.array([[10.4, 10.6, 100.5, 639.7], [-0.6, -0.4, 700.0, 50.2]])
-
-    # Rounded slice ends: -0.6 rounds to -1, which a slice reads as 639.
-    np.testing.assert_array_equal(inference._crop_bounds(boxes), [[10, 11, 100, 640], [639, 0, 640, 50]])
-    many = np.repeat(boxes, 25, axis=0)
-    np.testing.assert_array_equal(inference._crop_bounds(many)[[0, -1]], [[11, 11, 101, 640], [0, 0, 640, 51]])
-
-
-def test_masks_cover_the_image_pixels_their_box_covers(inference: ModuleType) -> None:
-    proto = np.ones((160, 160, 32), np.float32)
-    # The second box lies entirely in the top padding of a 640x427 image's letterbox.
-    boxes = np.array([[0.0, 0.0, 640.0, 640.0], [0.0, 0.0, 640.0, 50.0]])
-
-    whole, padding = inference._instance_masks(proto, boxes, np.ones((2, 32)), 640, 427)
-
-    assert (whole.left, whole.top, whole.pixels.shape) == (0, 0, (427, 640))
-    assert whole.pixels.all() and not whole.pixels.flags.writeable
-    assert padding.pixels.shape == (0, 0) and padding.pixels.dtype == np.bool_
-
-
-def test_prepare_image_matches_the_calibration_letterbox(inference: ModuleType, load_script: Callable) -> None:
-    cv2 = pytest.importorskip("cv2")
-    calibration = load_script("calibration")
-    rng = np.random.default_rng(0)
-    for height, width in ((375, 500), (17, 900)):
-        image = rng.integers(0, 256, (height, width, 3), np.uint8)
-        ok, encoded = cv2.imencode(".png", image[:, :, ::-1])
-        assert ok
-
-        prepared = inference.Yolo26nSeg.prepare_image(image)
-
-        np.testing.assert_array_equal(prepared, calibration.preprocess_image(encoded.tobytes()))
-        assert prepared.shape == (640, 640, 3) and prepared.dtype == np.float32
+    np.testing.assert_allclose(boxes, [[312, 136, 376, 232, 1 / (1 + np.exp(-3)), 2]], rtol=1e-6)
+    expected = np.zeros((1, 160, 160), np.uint8)
+    expected[0, 54:78, 78:94] = int(255 / (1 + np.exp(-1)))
+    np.testing.assert_array_equal(masks, expected, strict=True)
 
 
 def test_cli_prints_detections_above_the_display_score(
     inference: ModuleType,
-    pyneat_runners: Callable,
     model_package_dir: Path,
-    tmp_path: Path,
+    coco_images: Callable[..., list[dict]],
+    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    cv2 = pytest.importorskip("cv2")
-    image = tmp_path / "frame.png"
-    assert cv2.imwrite(str(image), np.zeros((640, 640, 3), np.uint8))
-    outputs = _one_detection(inference)
-    # A second detection at score sigmoid(-2), about 0.12, is returned but not printed.
-    outputs[3][0, 0, 0, 0] = -2.0
-    pyneat_runners(lambda prepared: outputs)
+    (record,) = coco_images((800, 1400, 3))
+    image = model_package_dir.parent / "val2017" / record["file_name"]
+    argv = ["--model-package-dir", str(model_package_dir), "--input", str(image)]
 
-    assert inference.main(["--model-package-dir", str(model_package_dir), "--input", str(image)]) == 0
+    assert inference.main(argv) == 0
+    assert capsys.readouterr().out == ""
 
-    assert capsys.readouterr().out.splitlines() == [
-        "class=2 score=0.953 box=[312.0, 216.0, 376.0, 312.0] mask_pixels=6144"
-    ]
+    monkeypatch.setattr(inference, "DISPLAY_SCORE", 0.002)
+    assert inference.main(argv) == 0
+    # The left half of the image, columns 2 to 700, over rows 4 to 796.
+    assert capsys.readouterr().out == "class=79 score=0.003 box=[2.0, 4.0, 1398.0, 796.0] mask_pixels=552816\n" * 3
 
 
 @pytest.mark.parametrize(("rows", "columns"), [((2, 6), (3, 8)), ((3, 7), (6, 9))])
@@ -220,41 +178,18 @@ def test_run_lengths_encode_column_major_with_background_first(
     assert accuracy_script.run_lengths(np.zeros((0, 0), bool), 0, 0, 7, 9) == [63]
 
 
-def test_coco_results_keep_detections_above_the_threshold_with_xywh_boxes_categories_and_masks(
-    inference: ModuleType, accuracy_script: ModuleType
-) -> None:
-    outputs = _one_detection(inference)
-    # sigmoid(-6.5) is just above the 0.001 score threshold and sigmoid(-6.95) just below it.
-    outputs[3][0, 0, 0, 5] = -6.5
-    outputs[5][0, 0, 0, 9] = -6.95
-    record = {"id": 42, "width": 640, "height": 480}
-    categories = np.arange(80) + 1
-
-    rows = accuracy_script.coco_results(outputs, record, categories)
-
-    expected = inference.Yolo26nSeg.decode(outputs, 640, 480)
-    assert [row["category_id"] for row in rows] == [3, 6]
-    assert {row["image_id"] for row in rows} == {42}
-    assert rows[0]["bbox"] == [312, 136, 64, 96]
-    assert rows[1]["score"] == pytest.approx(1 / (1 + np.exp(6.5)))
-    for row, mask in zip(rows, expected.masks, strict=True):
-        np.testing.assert_array_equal(_rle_image(row["segmentation"]), _full_mask(mask, 480, 640))
-
-
-def test_masks_and_boxes_include_images_without_detections_in_recall(
+def test_queued_coco_results_match_infer_and_score_images_without_detections(
     inference: ModuleType,
     accuracy_script: ModuleType,
-    pyneat_runners: Callable,
     coco_images: Callable[..., list[dict]],
     model_package_dir: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Mixed geometry, an empty prediction, a low score, and one image past the queue depth.
-    records = coco_images((32, 48, 200), (40, 24, 0), (20, 30, 1), (64, 16, 90), (33, 47, 255))
+    # Mixed geometry, an image without detections, and one image past the queue depth.
+    records = coco_images((32, 48, 1), (40, 24, 0), (20, 30, 7), (64, 16, 2), (33, 47, 5))
     (mpk,) = model_package_dir.glob("*_mpk.tar.gz")
-    categories = np.arange(80) + 1
-    pyneat_runners(lambda prepared: _outputs_for(inference, prepared))
+    categories = np.array([*range(1, 80), 90])
 
     truth = MagicMock()
     truth.getImgIds.return_value = [record["id"] for record in records]
@@ -278,27 +213,21 @@ def test_masks_and_boxes_include_images_without_detections_in_recall(
 
     # Image 2 has no detections, and both scorers still count it against recall.
     assert scored == {"segm": [1, 2, 3, 4, 5], "bbox": [1, 2, 3, 4, 5]}
-    (detections,) = truth.loadRes.call_args.args
-    assert [row["image_id"] for row in detections] == [1, 3, 4, 5]
-    assert min(row["score"] for row in detections) < 0.25
     report = json.loads((tmp_path / "report" / "model-report.json").read_text())
     assert report["datasets"]["coco-2017-val"]["evaluated_samples"] == 5
-    image_dir = tmp_path / "val2017"
+
+    (results,) = truth.loadRes.call_args.args
+    rows = iter(results)
     with inference.Yolo26nSeg(model_package_dir) as model:
-        synchronous = []
         for record in records:
-            image = accuracy_script.decode_image((image_dir / record["file_name"]).read_bytes())
-            synchronous.append((record, model.infer(image)))
-    rows = iter(detections)
-    for record, segmentations in synchronous:
-        for box, score, class_id, mask in zip(
-            segmentations.boxes, segmentations.scores, segmentations.class_ids, segmentations.masks, strict=True
-        ):
-            row = next(rows)
-            x1, y1, x2, y2 = box
-            assert row["image_id"] == record["id"] and row["category_id"] == categories[class_id]
-            assert row["bbox"] == [x1, y1, x2 - x1, y2 - y1] and row["score"] == score
-            full = _full_mask(mask, record["height"], record["width"])
-            np.testing.assert_array_equal(_rle_image(row["segmentation"]), full)
-            assert full.any()
+            image = accuracy_script.decode_image((tmp_path / "val2017" / record["file_name"]).read_bytes())
+            segmentations = model.infer(image)
+            for (x1, y1, x2, y2, score, _), mask in zip(segmentations.boxes, segmentations.masks, strict=True):
+                row = next(rows)
+                assert (row["image_id"], row["category_id"], row["score"]) == (record["id"], 90, score)
+                assert row["bbox"] == [x1, y1, x2 - x1, y2 - y1]
+                expected = np.zeros(image.shape[:2], bool)
+                expected[int(y1) : int(y2), int(x1) : int(x2)] = mask
+                assert expected.any()
+                np.testing.assert_array_equal(_rle_image(row["segmentation"]), expected)
     assert next(rows, None) is None

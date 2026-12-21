@@ -333,15 +333,3 @@ def test_queued_predictions_match_infer(load_script, inference, package, tmp_pat
     for queued_inputs, sync_inputs in zip(pushed, ran, strict=True):
         for queued_tensor, sync_tensor in zip(queued_inputs, sync_inputs, strict=True):
             np.testing.assert_array_equal(queued_tensor, sync_tensor, strict=True)
-
-
-def test_baseline_preserves_class_probabilities(load_script) -> None:
-    from model_report.yolo_detection_baseline import decode_dfl
-
-    baseline = load_script("baseline_accuracy")
-    boxes = [np.zeros((1, 64, n, n), dtype=np.float32) for n in (4, 2, 1)]
-    scores = [np.zeros((1, 80, n, n), dtype=np.float32) for n in (4, 2, 1)]
-    scores[0][0, 7, 2, 2] = 0.75
-    result = decode_dfl(boxes, scores, baseline.STRIDES, baseline.SELECTION, logits=False)
-    assert result.shape == (1, 6)
-    assert tuple(result[0, 4:]) == (0.75, 7)

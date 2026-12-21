@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-import importlib.util
+import io
 import json
-import random
 import sys
+import tarfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -11,6 +11,10 @@ from unittest.mock import MagicMock
 import numpy as np
 import pytest
 from model_registry.model_tests import measured_shortfalls
+from model_report import pipeline
+
+TEXT_INPUTS = {"token_embeddings": (1, 77, 512), "eos_selector": (1, 96, 1)}
+DETECTOR_INPUTS = {"images": (640, 640, 3), "text_embeddings": (80, 512), "prompt_mask": (80,)}
 
 
 def test_performance_keeps_encoder_and_detector_separate(performance, model_dir: Path, build_profile):
@@ -27,123 +31,161 @@ def test_performance_keeps_encoder_and_detector_separate(performance, model_dir:
         assert component["mla_stage_stats"]["status"] == "ok"
 
 
+class _Saved(SimpleNamespace):
+    def save(self, path: Path) -> None:
+        Path(path).write_text(json.dumps(vars(self)), encoding="utf-8")
+
+
+class _Tokenizer:
+    """CLIP-like IDs: start, one ID per word, end-of-text, padded with end-of-text to 77."""
+
+    def no_truncation(self) -> None:
+        pass
+
+    def enable_padding(self, **kwargs) -> None:
+        pass
+
+    def encode(self, name: str) -> SimpleNamespace:
+        ids = [49406, *(1000 + len(word) for word in name.split()), 49407]
+        return SimpleNamespace(ids=ids + [49407] * (77 - len(ids)))
+
+
+def _archive(path: Path, inputs: dict[str, tuple[int, ...]]) -> Path:
+    manifest = json.dumps({"input_nodes": [{"name": name} for name in inputs]}).encode()
+    path.parent.mkdir(parents=True)
+    with tarfile.open(path, "w:gz") as archive:
+        info = tarfile.TarInfo("component/model_mpk.json")
+        info.size = len(manifest)
+        archive.addfile(info, io.BytesIO(manifest))
+    return path
+
+
 @pytest.fixture
-def opencv(monkeypatch) -> None:
-    """A stand-in only where OpenCV is missing, as on the DevKit, so the shared frame reader never caches a mock."""
-    if importlib.util.find_spec("cv2") is None:
-        monkeypatch.setitem(sys.modules, "cv2", MagicMock())
-
-
-def test_performance_predicts_once_then_times_each_component(tmp_path, load_script, monkeypatch, opencv):
-    pyneat = MagicMock()
-    pyneat.BenchmarkOptions.side_effect = SimpleNamespace
-    monkeypatch.setitem(sys.modules, "pyneat", pyneat)
-    performance = load_script("performance")
+def arguments(tmp_path: Path) -> list[str]:
+    """A one-image COCO split and compile output: each component in its own folder, prompt_assets beside them."""
+    cv2 = pytest.importorskip("cv2")
     dataset = tmp_path / "coco"
     (dataset / "annotations").mkdir(parents=True)
     categories = [{"id": index, "name": f"class {index}"} for index in range(80, 0, -1)]
-    images = [{"id": index, "file_name": f"{index:012}.jpg"} for index in (3, 1, 2)]
+    images = [{"id": 1, "file_name": "1.png"}]
     (dataset / "annotations/instances_val2017.json").write_text(
         json.dumps({"categories": categories, "images": images})
     )
-    # Compile output: each component in its own folder, prompt_assets beside them, and license-only resources.
+    (dataset / "val2017").mkdir()
+    assert cv2.imwrite(str(dataset / "val2017/1.png"), np.full((360, 640, 3), 255, np.uint8))
+
     compiled = tmp_path / "compiled"
-    mpks = {}
-    for role in ("text_encoder", "detector"):
-        mpks[role] = compiled / role / f"yolo_world_s_w16a16_w8a8_mixed_{role}_mpk.tar.gz"
-        mpks[role].parent.mkdir(parents=True)
-        mpks[role].write_bytes(role.encode())
-    (compiled / "prompt_assets").mkdir()
-    (compiled / "prompt_assets" / "tokenizer.json").touch()
-    resources = tmp_path / "resources"
-    (resources / "licenses").mkdir(parents=True)
-    events = []
-    staged_dirs = []
+    build = "yolo_world_s_w16a16_w8a8_mixed"
+    text_encoder = _archive(compiled / f"text_encoder/{build}_text_encoder_mpk.tar.gz", TEXT_INPUTS)
+    detector = _archive(compiled / f"detector/{build}_detector_mpk.tar.gz", DETECTOR_INPUTS)
+    assets = compiled / "prompt_assets"
+    assets.mkdir()
+    (assets / "tokenizer.json").write_text("{}")
+    # Sparse on disk: the real loader reads a full-size table without 96 MiB of fixture values.
+    np.lib.format.open_memmap(assets / "token_embedding_table.npy", mode="w+", dtype=np.float32, shape=(49408, 512))
 
-    class Model:
-        PROMPT_SLOTS, IMAGE_SIZE, CONTEXT_TOKENS = 80, 640, 77
-        top_k, score_threshold, iou_threshold = 300, 0.001, 0.7
-        prepare_image = staticmethod(lambda image: (image + 1, None))
+    mpks = ["--mpk", f"text_encoder={text_encoder}", "--mpk", f"detector={detector}"]
+    return [*mpks, "--dataset", f"coco-2017-val={dataset}", "--output", str(tmp_path / "report")]
 
-        def __init__(self, model_package_dir):
-            package_path = Path(model_package_dir)
-            staged_dirs.append(package_path)
-            linked = {path.name: path.resolve() for path in package_path.iterdir()}
-            assert linked == {
-                "yolo_world_s_staged_text_encoder_mpk.tar.gz": mpks["text_encoder"].resolve(),
-                "yolo_world_s_staged_detector_mpk.tar.gz": mpks["detector"].resolve(),
-                "prompt_assets": (compiled / "prompt_assets").resolve(),
-            }
-            self.text_encoder, self.detector = MagicMock(name="text_encoder"), MagicMock(name="detector")
-            for component in (self.text_encoder, self.detector):
-                # Core reads the archive while it measures, so the staged package must still exist.
-                component.benchmark.side_effect = lambda options, component=component: events.append(
-                    ("benchmark", component._mock_name, options, package_path.is_dir())
-                )
 
-        def __enter__(self):
-            return self
+@pytest.mark.parametrize("prediction", ["passes", "times_out"])
+def test_each_component_is_timed_alone_from_its_own_input_to_its_result(
+    tmp_path, load_script, monkeypatch, arguments, prediction
+):
+    """A detector sample is infer() on the 720p frame, and a text sample one prompt to its vector, on one runner.
 
-        def __exit__(self, *_):
-            events.append("close")
-
-        def encode_prompts(self, names):
-            events.append(("encode", tuple(names)))
-            return "prepared"
-
-        def infer(self, image, prompt_embeddings):
-            events.append(("infer", int(image[0, 0, 0]), prompt_embeddings))
-
-        def text_inputs(self, name):
-            return [f"text:{name}"]
-
-        def detector_inputs(self, image, prompt_embeddings):
-            return [image, prompt_embeddings]
-
-    monkeypatch.setattr(performance, "YoloWorldS", Model)
-    monkeypatch.setattr(performance, "read_rgb", lambda path: np.full((2, 2, 3), int(path.stem), np.uint8))
-    reports = {}
-    saved_report = MagicMock()
-    monkeypatch.setattr(
-        performance.model_report, "from_performance", lambda result, models, workload: SimpleNamespace(w=workload)
-    )
-    monkeypatch.setattr(
-        performance.model_report, "from_component_performance", lambda value: reports.update(value) or saved_report
-    )
-
-    output = tmp_path / "report"
-    performance.main(
-        [
-            "--mpk",
-            f"text_encoder={mpks['text_encoder']}",
-            "--mpk",
-            f"detector={mpks['detector']}",
-            "--dataset",
-            f"coco-2017-val={dataset}",
-            "--output",
-            str(output),
-            "--resources",
-            str(resources),
-        ]
-    )
-
-    seeded = random.Random(0).choice(sorted(images, key=lambda image: image["id"]))
-    # One prediction on the measured image, with the names prepared once, and closed runners before timing.
-    assert events[:3] == [
-        ("encode", tuple(f"class {index}" for index in range(1, 81))),
-        ("infer", seeded["id"], "prepared"),
-        "close",
+    A failed first prediction stops the stage before any timing.
+    """
+    fixture = Path(__file__).resolve().parents[4] / "tests/fixtures/core-benchmark-report.json"
+    core_report = json.loads(fixture.read_text(encoding="utf-8"))
+    events, detector_inputs, tokenized = [], [], []
+    pyneat = MagicMock(__version__="0.6.2", BenchmarkOptions=SimpleNamespace, BenchmarkReport=_Saved)
+    pyneat.build_info.return_value = {}
+    pyneat.Tensor.from_numpy.side_effect = lambda value, **kwargs: value
+    pyneat.TelemetryMonitor.return_value.start.side_effect = lambda: events.append("telemetry")
+    pyneat.TelemetryMonitor.return_value.stop.side_effect = lambda: _Saved(**core_report["telemetry"])
+    pyneat.decode_bbox.side_effect = lambda outputs, strict: [
+        SimpleNamespace(to_numpy=lambda copy: np.array([[0, 140, 640, 500, 0.5, 0]], np.float32))
     ]
-    (_, text_name, text_options, text_live), (_, detector_name, detector_options, detector_live) = events[3:]
-    assert text_live and detector_live
-    assert not staged_dirs[0].exists()
-    assert (text_name, detector_name) == ("text_encoder", "detector")
-    assert text_options.inputs == ["text:person"]
-    assert detector_options.inputs[1] == "prepared"
-    assert set(reports) == {"text_encoder", "detector"}
-    assert "top 300 above 0.001, NMS 0.7" in reports["detector"].w
-    assert reports["detector"].w.startswith(f"coco-2017-val {seeded['file_name']}, prepared 640x640")
-    for report in reports.values():
-        assert report.w.count("Not timed:") == 1
-        assert report.w.rstrip(".").split("Not timed:")[1]
-    saved_report.save.assert_called_once_with(output)
+
+    def model(path, options):
+        role = "text_encoder" if "text_encoder" in Path(path).name else "detector"
+        shapes = TEXT_INPUTS if role == "text_encoder" else DETECTOR_INPUTS
+
+        def run(tensors, timeout_ms):
+            events.append(role)
+            if role == "text_encoder":
+                return [SimpleNamespace(to_numpy=lambda copy: np.eye(512)[0])]
+            if prediction == "times_out":
+                raise TimeoutError("detector timed out")
+            detector_inputs.append(tensors)
+            return tensors
+
+        def benchmark(options):
+            # Core reads the archive while it measures.
+            assert Path(path).is_file()
+            events.append(f"benchmark {role}")
+            if role == "detector":
+                detector_inputs.append(options.inputs)
+            return _Saved(**core_report)
+
+        component = MagicMock()
+        component.input_specs.return_value = [SimpleNamespace(shape=shape) for shape in shapes.values()]
+        component.build.return_value.run.side_effect = run
+        component.build.return_value.close.side_effect = lambda: events.append(f"close {role}")
+        component.benchmark.side_effect = benchmark
+        component.execution_plan.return_value.to_json.return_value = json.dumps({"model": role})
+        return component
+
+    pyneat.Model.side_effect = model
+    tokenizer = _Tokenizer()
+    encode = tokenizer.encode
+    tokenizer.encode = lambda name: tokenized.append(name) or encode(name)
+    tokenizers = SimpleNamespace(Tokenizer=SimpleNamespace(from_file=lambda path: tokenizer))
+    monkeypatch.setitem(sys.modules, "tokenizers", tokenizers)
+    monkeypatch.setitem(sys.modules, "pyneat", pyneat)
+    monkeypatch.setattr(pipeline, "WARMUP_PREDICTIONS", 1)
+    monkeypatch.setattr(pipeline, "MIN_PREDICTIONS", 2)
+    monkeypatch.setattr(pipeline, "MIN_PASS_SECONDS", 0)
+    performance = load_script("performance")
+    encoding = ["text_encoder"] * 80 + ["close text_encoder"]
+
+    if prediction == "times_out":
+        with pytest.raises(TimeoutError):
+            performance.main(arguments)
+        assert events == [*encoding, "detector", "close detector"]
+        assert not (tmp_path / "report").exists()
+        return
+
+    performance.main(arguments)
+
+    # The check, the warm-up and the latency pass, then the throughput pass under telemetry. Encoding was checked above.
+    timed = ["detector"] * 4 + ["telemetry"] + ["detector"] * 2
+    timed_text = ["text_encoder"] * 3 + ["telemetry"] + ["text_encoder"] * 2
+    assert events == [
+        *encoding,
+        *timed,
+        "close detector",
+        "benchmark detector",
+        *timed_text,
+        "close text_encoder",
+        "benchmark text_encoder",
+    ]
+    # The 80 names, Core's inputs, then one tokenization for each timed prompt.
+    assert tokenized[80:] == ["person"] * 6
+
+    # Each prediction letterboxes the white 1280x720 frame to rows 140 to 499 of the detector's input.
+    for image, _, mask in detector_inputs:
+        np.testing.assert_allclose(image[[139, 140, 499, 500], 0, 0], [114 / 255, 1, 1, 114 / 255], rtol=1e-6)
+        assert mask.sum() == 80
+
+    report = json.loads((tmp_path / "report/model-report.json").read_text(encoding="utf-8"))
+    assert (report["scope"], list(report["components"])) == ("components", ["text_encoder", "detector"])
+    detector = report["components"]["detector"]
+    # Each component's speed comes from its timed predictions. Core gives only the MLA stats.
+    for component in report["components"].values():
+        assert component["metrics"]["throughput_fps"] != core_report["fps"]
+        assert component["mla_layer_stats"] == core_report["mla_layer_stats"]
+        assert component["mla_stage_stats"] == core_report["mla_stage_stats"]
+    assert detector["execution_plan"] == {"model": "detector"}
+    assert "coco-2017-val 1.png in a 1280x720 RGB frame" in detector["workload"]

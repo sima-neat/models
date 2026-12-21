@@ -8,7 +8,7 @@ The windows, log-mel frontend, greedy decoding, language prompt, fresh states pe
 clock and scorer are the ones accuracy.py uses, so the scores differ from the DevKit's only by the BF16 encoder and
 the INT8 CPU graphs.
 
-The recordings are the seeded sample of accuracy.samples in model.yaml, 200 of the 647 FLEURS recordings.
+The recordings are the seeded sample that the dataset's samples in model.yaml sets, 200 of the 647 FLEURS recordings.
 
 Set fleurs to the extracted fleurs-en-us-test directory. From the repository root, with convert.py's output in
 converted/:

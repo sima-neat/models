@@ -5,7 +5,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
-from types import ModuleType
+from queue import Queue
+from types import ModuleType, SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, call
 
@@ -262,11 +263,49 @@ def test_the_timed_passes_track_each_encoded_frame_in_order(
     monkeypatch.setattr(script, "MIN_DURATION_S", 0)
     model, state, encoder = MagicMock(), object(), MagicMock()
     encoder.run.side_effect = lambda inputs, timeout_ms: [f"encoded {len(encoder.run.call_args_list)}"]
+    model.segment.side_effect = lambda encoded, state: f"logits of {encoded[0]}"
 
     latencies, steps_ms = script.measure_latency(model, state, encoder, "frame")
 
     assert len(latencies) == 3 and set(steps_ms) == {"image_encoder", "tracking"}
-    assert [call.args for call in model.segment.call_args_list] == [([f"encoded {n}"], state) for n in range(1, 6)]
+    # Every frame ends with its mask at the frame's size, before the next frame starts.
+    frames = [
+        step
+        for n in range(1, 6)
+        for step in (call.segment([f"encoded {n}"], state), call.restore_masks(f"logits of encoded {n}", 1280, 720))
+    ]
+    assert model.mock_calls == frames
+
+
+def test_the_throughput_pass_restores_every_tracked_mask(script: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(script, "WARMUP_FRAMES", 2)
+    monkeypatch.setattr(script, "MEASURED_FRAMES", 3)
+    monkeypatch.setattr(script, "MIN_DURATION_S", 0)
+    monkeypatch.setattr(script, "pyneat", MagicMock())
+    queue: Queue = Queue(maxsize=2)
+    encoder = MagicMock()
+    encoder.push.side_effect = lambda inputs: queue.put(["encoded"], timeout=10) or True
+    encoder.close_input.side_effect = lambda: queue.put([], timeout=10)
+    encoder.pull.side_effect = lambda timeout_ms: SimpleNamespace(tensors=queue.get(timeout=10))
+    model = MagicMock()
+
+    throughput = script.measure_throughput(model, object(), encoder, "frame")
+
+    assert throughput.frames == 3
+    assert model.segment.call_count == encoder.push.call_count
+    assert model.restore_masks.call_args_list == [call(model.segment.return_value, 1280, 720)] * encoder.push.call_count
+
+
+def test_masks_come_back_at_the_frames_size(model: type) -> None:
+    # One object covers the left half of its mask and the other the bottom half.
+    logits = np.full((2, 256, 256), -4.0, np.float32)
+    logits[0, :, :128] = logits[1, 128:] = 4.0
+
+    masks = model.restore_masks(logits, 1280, 720)
+
+    assert masks.shape == (2, 720, 1280) and masks.dtype == np.float32
+    assert (masks[0, :, :630] > 0).all() and not (masks[0, :, 650:] > 0).any()
+    assert (masks[1, 370:] > 0).all() and not (masks[1, :350] > 0).any()
 
 
 def test_performance_meets_its_expected_values(

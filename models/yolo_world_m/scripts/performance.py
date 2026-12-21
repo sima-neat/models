@@ -1,8 +1,10 @@
-r"""Measure YOLO-World M's BF16 text encoder and mixed-precision detector independently with Neat.
+r"""Measure YOLO-World M's BF16 text encoder and its image detection separately with Neat.
 
-One text sample is one prepared 77-token prompt. One detector sample is the seeded COCO image prepared as 640x640 RGB,
-with the prompt vectors and mask of the 80 COCO names prepared once. It includes input quantization and YOLOv8
-BoxDecode/NMS at the inference defaults.
+An application encodes its prompts once, so the two get separate reports. One text sample is one prompt, tokenized and
+looked up on the CPU, through the text encoder to its normalized vector. One detector sample is one infer() call: a COCO
+image in a 720p RGB frame, letterboxed and scaled on the CPU, through the detector and Neat's box decoder, to boxes in
+frame pixels. The 80 COCO names are encoded before the detector's timing. Neat's image preprocessing takes only models
+with one input, and the detector also takes the prompt vectors and mask.
 
 Set up the DevKit shell as in step 7 of docs/getting-started.md, with requirements-performance.txt installed.
 Run from /media/nvme/neat-tests/yolo_world_m.
@@ -14,8 +16,8 @@ Run from /media/nvme/neat-tests/yolo_world_m.
         --dataset coco-2017-val=/media/nvme/datasets/coco-2017-val \
         --output results/performance
 
-It writes results/performance/model-report.json, with each component's Core report, text_encoder-benchmark-report.json
-and detector-benchmark-report.json beside it.
+It writes results/performance/model-report.json, with each component's measurement, text_encoder-benchmark-report.json
+and detector-benchmark-report.json, beside it.
 """
 
 # Copied from models/yolo_world_s/scripts/performance.py
@@ -29,10 +31,10 @@ from pathlib import Path
 
 import model_report
 import numpy as np
-import pyneat
 from inference import PromptEmbeddings, YoloWorldM
-from model_inputs.frame import read_rgb
+from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH, letterbox_to_720p, read_rgb
 from model_inputs.package import model_package, runtime_directory
+from model_report.pipeline import benchmark_pipeline
 
 ANNOTATIONS = "annotations/instances_val2017.json"
 IMAGES = "val2017"
@@ -70,7 +72,7 @@ def parse_mpks(values: list[str]) -> dict[str, Path]:
 
 
 def load_inputs(dataset: Path) -> tuple[list[str], Path, np.ndarray]:
-    """The 80 COCO names in category-ID order, and one val2017 RGB image chosen with a fixed seed."""
+    """The 80 COCO names in category-ID order, and one val2017 image, chosen with a fixed seed, in a 720p frame."""
     annotations = json.loads((dataset / ANNOTATIONS).read_text())
     categories = sorted(annotations["categories"], key=lambda item: item["id"])
     if len(categories) != YoloWorldM.PROMPT_SLOTS:
@@ -79,65 +81,66 @@ def load_inputs(dataset: Path) -> tuple[list[str], Path, np.ndarray]:
     record = random.Random(0).choice(sorted(annotations["images"], key=lambda item: item["id"]))
     image_path = dataset / IMAGES / record["file_name"]
     names = [item["name"] for item in categories]
+    frame = letterbox_to_720p(read_rgb(image_path))
 
-    return names, image_path, read_rgb(image_path)
-
-
-def benchmark_options(inputs: list) -> pyneat.BenchmarkOptions:
-    options = pyneat.BenchmarkOptions()
-    options.inputs = inputs
-    options.num_samples = 1_000
-    options.min_duration_ms = 60_000
-    options.include_mla_layer_stats = True
-    options.include_mla_stage_stats = True
-
-    options.original_width = YoloWorldM.IMAGE_SIZE
-    options.original_height = YoloWorldM.IMAGE_SIZE
-    options.resize_mode = pyneat.ResizeMode.Letterbox
-
-    return options
+    return names, image_path, frame
 
 
-def benchmark(
-    model: YoloWorldM, image_rgb: np.ndarray, image_name: str, prompt_embeddings: PromptEmbeddings
+def benchmark_text_encoder(model: YoloWorldM) -> model_report.Report:
+    """Time one prompt from its text to its normalized vector."""
+    inputs = model.text_inputs(TEXT_PROMPT)
+    # encode_prompts() builds a runner on every call. One open runner keeps that setup out of each sample.
+    runner = model.text_encoder.build(inputs)
+
+    def encode_prompt() -> np.ndarray:
+        tensors = model.text_inputs(TEXT_PROMPT)
+        outputs = runner.run(tensors, timeout_ms=model.INFERENCE_TIMEOUT_MS)
+
+        return model._unit_vector(outputs, TEXT_PROMPT)
+
+    return benchmark_pipeline(
+        encode_prompt,
+        model.text_encoder,
+        component="text_encoder",
+        close=runner.close,
+        workload=(
+            f"one prompt ({TEXT_PROMPT!r}) padded to {model.CONTEXT_TOKENS} tokens; tokenization and token lookup on "
+            f"the CPU, BF16 text encoder, and its {model.EMBEDDING_SIZE}-value vector checked and normalized on the CPU. "
+            "Not timed: loading the tokenizer and token table, and building the runner."
+        ),
+        inputs=inputs,
+    )
+
+
+def benchmark_detector(
+    model: YoloWorldM, frame: np.ndarray, image_name: str, prompt_embeddings: PromptEmbeddings
 ) -> model_report.Report:
-    """Measure each component separately after the prediction's runners close."""
-    image, _ = model.prepare_image(image_rgb)
-    inputs = {
-        "text_encoder": model.text_inputs(TEXT_PROMPT),
-        "detector": model.detector_inputs(image, prompt_embeddings),
-    }
+    """Time infer() from the frame to its boxes, with the prompts already encoded."""
+    image, _ = model.prepare_image(frame)
+    workload = (
+        f"{image_name} in a {FRAME_WIDTH}x{FRAME_HEIGHT} RGB frame, letterboxed to "
+        f"{model.IMAGE_SIZE}x{model.IMAGE_SIZE} and scaled to [0, 1] on the CPU, with "
+        f"{len(prompt_embeddings.names)} prepared COCO prompts; input quantization, detector, YOLOv8 "
+        f"GroupedByRoleProbability BoxDecode, top {model.top_k} above {model.score_threshold}, NMS "
+        f"{model.iou_threshold}, and boxes mapped to the frame on the CPU. "
+        "Not timed: CPU image decoding, 720p letterboxing and prompt encoding."
+    )
 
-    workloads = {
-        "text_encoder": (
-            f"One prepared prompt ({TEXT_PROMPT!r}), {YoloWorldM.CONTEXT_TOKENS}-token context; BF16 transformer, "
-            "EOS pooling, projection and L2 normalization; FP32-to-BF16 input cast included. "
-            "Not timed: CPU tokenization and token lookup."
-        ),
-        "detector": (
-            f"{image_name}, prepared 640x640 RGB /255, {YoloWorldM.PROMPT_SLOTS} prepared BF16 CLIP vectors "
-            f"for the COCO names, all slots active; input quantization, detector, YOLOv8 GroupedByRoleProbability "
-            f"BoxDecode, top {model.top_k} above {model.score_threshold}, NMS {model.iou_threshold}. "
-            "Not timed: CPU image letterbox and /255, prompt encoding, unpacking detections and mapping them to the "
-            "source image."
-        ),
-    }
-
-    reports = {}
-    for name in COMPONENTS:
-        component = getattr(model, name)
-        options = benchmark_options(inputs[name])
-        result = component.benchmark(options)
-        reports[name] = model_report.from_performance(result, {name: component}, workload=workloads[name])
-
-    return model_report.from_component_performance(reports)
+    return benchmark_pipeline(
+        lambda: model.infer(frame, prompt_embeddings),
+        model.detector,
+        component="detector",
+        close=model.close,
+        workload=workload,
+        inputs=model.detector_inputs(image, prompt_embeddings),
+    )
 
 
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
     mpks = parse_mpks(args.mpk)
 
-    names, image_path, image_rgb = load_inputs(args.dataset_dir)
+    names, image_path, frame = load_inputs(args.dataset_dir)
 
     runtime_dirs = {
         "prompt_assets": runtime_directory(
@@ -149,15 +152,19 @@ def main(argv: list[str] | None = None) -> None:
         )
     }
 
-    # Keep the package available until the last timed component has run.
-    with model_package("yolo_world_m", mpks, runtime_dirs) as model_package_dir:
-        with YoloWorldM(model_package_dir) as model:
-            prompt_embeddings = model.encode_prompts(names)
-            model.infer(image_rgb, prompt_embeddings)
+    with (
+        model_package("yolo_world_m", mpks, runtime_dirs) as model_package_dir,
+        YoloWorldM(model_package_dir) as model,
+    ):
+        prompt_embeddings = model.encode_prompts(names)
+        # The class's output checks stop the stage before timing if the prediction fails.
+        model.infer(frame, prompt_embeddings)
 
-        image_name = f"{args.dataset_id} {image_path.name}"
-        report = benchmark(model, image_rgb, image_name, prompt_embeddings)
+        # The detector's benchmark closes its runner, so the text encoder then has the MLA to itself.
+        detector = benchmark_detector(model, frame, f"{args.dataset_id} {image_path.name}", prompt_embeddings)
+        text_encoder = benchmark_text_encoder(model)
 
+    report = model_report.from_component_performance({"text_encoder": text_encoder, "detector": detector})
     report.save(args.output)
 
 

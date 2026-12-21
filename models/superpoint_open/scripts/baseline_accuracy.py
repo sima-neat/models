@@ -2,16 +2,17 @@ r"""Score SuperPoint Open's converted FP32 ONNX on HPatches val with accuracy.py
 
 From the repository root, with the conversion output in converted/:
 
-    python -m pip install -e '.[dev]' opencv-python-headless==4.11.0.86
+    python -m pip install -e '.[dev]'
 
     python models/superpoint_open/scripts/baseline_accuracy.py \
         --model-dir converted --dataset hpatches-val=/path/to/hpatches --output results
 
 For CUDA, use onnxruntime-gpu in place of the CPU onnxruntime package.
-Use accuracy.py's sequence selection, RGB reader, homographies, repeatability and homography scorer, and the
-640x480 grayscale input SuperpointOpen.frame_tensor gives the model. NumPy stands in for Neat's MagicLeapDemoV1
-decoder with Magic Leap's demo settings and SuperpointOpen's default top 1000 keypoints. Its rounding and tie order
-can differ from the DevKit. Each selected sample is one sequence of five pairs.
+Use accuracy.py's sequence selection, RGB reader, homographies, repeatability and homography scorer. The 640x480
+grayscale input is prepared as for calibration, with OpenCV's area filter before the channels are mixed. SuperpointOpen
+mixes the channels first and Neat then resizes with its antialiased bilinear filter, so pixels differ slightly. NumPy
+stands in for Neat's MagicLeapDemoV1 decoder with Magic Leap's demo settings and SuperpointOpen's default top 1000
+keypoints. Its rounding and tie order can differ from the DevKit. Each selected sample is one sequence of five pairs.
 """
 
 from __future__ import annotations

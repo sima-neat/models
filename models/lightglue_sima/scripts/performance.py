@@ -1,6 +1,7 @@
 r"""Benchmark LightGlue SiMa on one prepared pair from yfcc100m-superpoint-open val.
 
-Core times the model alone on the pair's encoded inputs.
+One sample is one pair through infer(): the CPU checks and encodes both images' stored keypoints, the MPK scores every
+pairing, and the CPU keeps the mutual matches.
 
 Set up the DevKit shell as in step 7 of docs/getting-started.md. Run from /media/nvme/neat-tests/lightglue_sima.
 
@@ -19,11 +20,11 @@ import argparse
 import random
 from pathlib import Path
 
-import model_report
-import pyneat
 from calibration import IMAGE_HEIGHT, IMAGE_WIDTH, Pair, dataset_root, features, usable_pairs
 from inference import Features, LightglueSima
 from model_inputs.package import model_package
+from model_report import Report
+from model_report.pipeline import benchmark_pipeline
 
 DATASET = "yfcc100m-superpoint-open-val"
 
@@ -59,22 +60,17 @@ def load_inputs(dataset: Path) -> tuple[Pair, Features, Features]:
     return pair, features_a, features_b
 
 
-def benchmark(matcher: LightglueSima, pair: Pair, features_a: Features, features_b: Features) -> model_report.Report:
-    options = pyneat.BenchmarkOptions()
-    options.num_samples = 1_000
-    options.min_duration_ms = 60_000
-    options.include_mla_layer_stats = True
-    options.include_mla_stage_stats = True
-    options.inputs = matcher.input_tensors(features_a, features_b)
-
-    return model_report.from_performance(
-        matcher.model.benchmark(options),
-        {"model": matcher.model},
+def benchmark(matcher: LightglueSima, pair: Pair, features_a: Features, features_b: Features) -> Report:
+    return benchmark_pipeline(
+        lambda: matcher.infer(features_a, features_b),
+        matcher.model,
+        close=matcher.close,
         workload=(
             f"{DATASET} pair {pair.name0} and {pair.name1}, {matcher.KEYPOINTS} SuperPoint Open keypoints per image. "
-            "Core measures the Model only, on the tensor route. "
-            "Not timed: SuperPoint Open, CPU keypoint encoding and mutual-match extraction."
+            "Keypoint encoding on the CPU, the MPK, then mutual-match extraction on the CPU. "
+            "Not timed: SuperPoint Open, whose stored keypoints and descriptors are loaded before timing."
         ),
+        inputs=matcher.input_tensors(features_a, features_b),
     )
 
 
@@ -82,9 +78,12 @@ def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
     pair, features_a, features_b = load_inputs(args.dataset_dir)
 
-    with model_package("lightglue_sima", {"model": args.mpk}) as model_package_dir:
-        with LightglueSima(model_package_dir) as matcher:
-            matcher.infer(features_a, features_b)
+    with (
+        model_package("lightglue_sima", {"model": args.mpk}) as model_package_dir,
+        LightglueSima(model_package_dir) as matcher,
+    ):
+        # The class's output checks stop the stage before timing if the runner fails.
+        matcher.infer(features_a, features_b)
 
         report = benchmark(matcher, pair, features_a, features_b)
 

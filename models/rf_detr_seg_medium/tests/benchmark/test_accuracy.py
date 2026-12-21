@@ -114,10 +114,11 @@ def test_cpu_proposals_match_calibration(load_script: Callable[[str], ModuleType
 
 # COCO val2017 shapes: one the resize shrinks, which Pillow antialiases, and one it enlarges.
 @pytest.mark.parametrize(("height", "width"), [(427, 640), (120, 160)])
-def test_cpu_preprocessing_matches_calibration(load_script, height, width) -> None:
+def test_baseline_preprocessing_matches_calibration(load_script, height, width) -> None:
     pytest.importorskip("cv2")
+    pytest.importorskip("onnxruntime")
     pil_image = pytest.importorskip("PIL.Image")
-    segmenter = getattr(load_script("inference"), CLASS)
+    segmenter = getattr(load_script("baseline_accuracy"), f"Fp32{CLASS}")
     buffer = io.BytesIO()
     pil_image.fromarray(_photo(height, width)).save(buffer, "JPEG", quality=90)
     jpeg = buffer.getvalue()
@@ -192,37 +193,49 @@ def test_detection_limit_does_not_change_decoder_proposals(load_script, runtime,
     assert runtime.Tensor.from_numpy.call_args.args[0].shape == (1, QUERIES, 4)
 
 
-def test_cli_segments_a_pillow_decoded_large_image(load_script, runtime, package, capsys) -> None:
-    pil_image = pytest.importorskip("PIL.Image")
-    image_path = package.parent / "frame.jpg"
-    pil_image.fromarray(_photo(800, 1400)).save(image_path, quality=90)
+def test_cli_segments_a_large_image(load_script, runtime, package, capsys) -> None:
+    cv2 = pytest.importorskip("cv2")
+    image_path = package.parent / "frame.png"
+    image = _photo(800, 1400)
+    assert cv2.imwrite(str(image_path), image[..., ::-1])
 
     assert load_script("inference").main(["--model-package-dir", str(package), "--input", str(image_path)]) == 0
 
-    np.testing.assert_array_equal(
-        runtime.Tensor.from_numpy.call_args_list[0].args[0],
-        load_script("calibration").preprocess_image(image_path.read_bytes()).transpose(1, 2, 0),
-    )
+    options = runtime.Model.call_args_list[0].args[1].preprocess
+    assert (options.input_max_width, options.input_max_height) == (1400, 800)
+    np.testing.assert_array_equal(runtime.Tensor.from_numpy.call_args_list[0].args[0], image)
     out = capsys.readouterr().out
     assert "class=18 score=0.982 box=[350.0, 0.0, 1050.0, 400.0] mask_pixels=560000" in out
 
 
-def test_image_readers_use_pillow_and_ignore_exif_rotation(load_script, tmp_path) -> None:
+def test_an_image_over_neats_limit_shrinks_and_keeps_its_own_pixels_in_the_result(load_script, runtime, package):
+    segmenter = getattr(load_script("inference"), CLASS)
+
+    with segmenter(package, top_k=1, max_frame_width=5000, max_frame_height=40) as model:
+        result = model.infer(np.zeros((40, 5000, 3), np.uint8))
+
+    options = runtime.Model.call_args_list[0].args[1].preprocess
+    assert (options.input_max_width, options.input_max_height) == (4096, 40)
+    assert runtime.Tensor.from_numpy.call_args_list[0].args[0].shape == (20, 2500, 3)
+    assert result.masks.shape == (1, 40, 5000)
+    np.testing.assert_allclose(result.boxes, [[1250.0, 0.0, 3750.0, 20.0]])
+
+
+def test_image_readers_ignore_exif_rotation(load_script, tmp_path) -> None:
     pytest.importorskip("cv2")
     pil_image = pytest.importorskip("PIL.Image")
     path = tmp_path / "rotated.jpg"
     exif = pil_image.Exif()
     exif[274] = 6  # Display rotated 90 degrees clockwise. COCO uses the stored dimensions.
-    pil_image.fromarray(_photo(42, 93)).save(path, exif=exif, quality=90)
+    pil_image.new("RGB", (93, 42), (190, 50, 10)).save(path, exif=exif)
 
     rgb = load_script("inference")._read_rgb(path)
     scored = load_script("accuracy").read_rgb(path, {"width": 93, "height": 42})
 
-    with pil_image.open(path) as source:
-        expected = np.asarray(source.convert("RGB"))
-    assert rgb.shape == (42, 93, 3)
-    np.testing.assert_array_equal(rgb, expected, strict=True)
-    np.testing.assert_array_equal(scored, expected, strict=True)
+    assert rgb.shape == scored.shape == (42, 93, 3)
+    # OpenCV and Pillow can round a decoded JPEG differently.
+    np.testing.assert_allclose(rgb[0, 0], [190, 50, 10], atol=2)
+    np.testing.assert_allclose(scored[0, 0], [190, 50, 10], atol=2)
 
 
 def test_each_iou_type_scores_results_without_the_other_field(load_script) -> None:
@@ -251,12 +264,12 @@ class FakeTensor:
 
 
 def fake_backbone(inputs: list[FakeTensor]) -> list[FakeTensor]:
-    """Features and proposals that depend on the prepared image."""
+    """Features and proposals that depend on the image's pixels and geometry."""
     image = inputs[0].array
-    rng = np.random.default_rng(image.view(np.uint32).ravel()[::97])
+    rng = np.random.default_rng([int(image.sum()), *image.shape])
     scores = rng.normal(size=(1, PROPOSALS)).astype(np.float32)
     boxes = rng.uniform(0.1, 0.9, size=(1, PROPOSALS, 4)).astype(np.float32)
-    return [FakeTensor(np.float32([image.mean()])), FakeTensor(scores), FakeTensor(boxes)]
+    return [FakeTensor(np.float32([image.mean() / 100])), FakeTensor(scores), FakeTensor(boxes)]
 
 
 def fake_decoder(inputs: list[FakeTensor]) -> list[FakeTensor]:

@@ -1,7 +1,7 @@
-r"""Benchmark one compiled DenseNet-169 MPK with Neat Core on an ImageNet image and save its report.
+r"""Benchmark one compiled DenseNet-169 MPK on an ImageNet image and save its report.
 
-Core times the model on one seeded ImageNet validation image, prepared on the CPU with the accuracy transform. That
-transform is not timed, and the script prints its mean time separately.
+One sample is one infer() call on a seeded ImageNet validation image in a 1280x720 frame: the bicubic resize and center
+crop on the CPU, Neat's normalization, the model, and its logits copied to NumPy and validated.
 
 Set up the DevKit shell as in step 7 of docs/getting-started.md, with requirements-performance.txt installed.
 Run from /media/nvme/neat-tests/densenet_169.
@@ -20,19 +20,16 @@ from __future__ import annotations
 
 import argparse
 import random
-import time
 from pathlib import Path
 
 import model_report
 import numpy as np
-import pyneat
 from inference import Densenet169
-from model_inputs.frame import read_rgb
+from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH, letterbox_to_720p, read_rgb
 from model_inputs.package import model_package
+from model_report.pipeline import benchmark_pipeline
 
 VALIDATION_SPLIT = "val2012"
-# Enough calls for a stable mean of a step that takes milliseconds.
-TRANSFORM_RUNS = 100
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -53,62 +50,47 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def load_inputs(dataset: Path) -> tuple[Path, np.ndarray]:
-    """One val2012 image, chosen with a fixed seed so every run measures the same input, as HWC uint8 RGB."""
+    """Choose a reproducible val2012 image and letterbox it into a 720p frame."""
     images = sorted((dataset / VALIDATION_SPLIT).glob("*.JPEG"))
     if not images:
         raise SystemExit(f"{dataset} has no images under {VALIDATION_SPLIT}/")
 
     path = random.Random(0).choice(images)
 
-    return path, read_rgb(path)
+    frame = letterbox_to_720p(read_rgb(path))
+
+    return path, frame
 
 
-def transform_ms(image: np.ndarray) -> float:
-    """Mean CPU time of the accuracy transform on one image, which the measurement excludes."""
-    started = time.perf_counter()
-    for _ in range(TRANSFORM_RUNS):
-        Densenet169.prepare_image(image)
-
-    return (time.perf_counter() - started) * 1000 / TRANSFORM_RUNS
-
-
-def benchmark(classifier: Densenet169, image: np.ndarray, image_name: str) -> model_report.Report:
-    """Measure the configured model on the prepared image after the prediction's runner closes."""
-    options = pyneat.BenchmarkOptions()
-    options.num_samples = 1_000
-    options.min_duration_ms = 60_000
-    options.include_mla_layer_stats = True
-    options.include_mla_stage_stats = True
-    options.inputs = classifier.image_inputs(image)
-
-    height, width = image.shape[:2]
+def benchmark(classifier: Densenet169, frame: np.ndarray, image_name: str) -> model_report.Report:
+    """Time infer() on the frame, one complete prediction at a time."""
     workload = (
-        f"{image_name}, {width}x{height} RGB prepared on the CPU as float32 224x224x3: bicubic resize of the "
-        "shorter side to 256, center crop to 224 and ImageNet normalization; input quantization, DenseNet-169 "
-        "returning its 1,000 logits and tensor conversions. "
-        "Not timed: image decoding, the CPU resize, crop and normalization, and copying and validating the logits."
+        f"{image_name} in a {FRAME_WIDTH}x{FRAME_HEIGHT} RGB frame, bicubic resize of the shorter side to "
+        f"{classifier.SHORTEST_EDGE} and center crop to {classifier.CROP} on the CPU, ImageNet normalization in Neat, "
+        f"and {classifier.NUM_CLASSES} logits copied to NumPy and validated. "
+        "Not timed: CPU image decoding and 720p letterboxing."
     )
 
-    return model_report.from_performance(
-        classifier.model.benchmark(options),
-        {"model": classifier.model},
+    return benchmark_pipeline(
+        lambda: classifier.infer(frame),
+        classifier.model,
+        close=classifier.close,
         workload=workload,
+        inputs=classifier.image_inputs(frame),
     )
 
 
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
-    image_path, image = load_inputs(args.dataset_dir)
+    image, frame = load_inputs(args.dataset_dir)
 
     with model_package("densenet_169", {"model": args.mpk}) as model_package_dir:
         with Densenet169(model_package_dir) as classifier:
             # The class's output checks stop the stage before timing if the runner fails.
-            classifier.infer(image)
+            classifier.infer(frame)
 
-        # The runner is closed. Core can benchmark the model while its package stays in place.
-        report = benchmark(classifier, image, f"{args.dataset_id} {image_path.parent.name}/{image_path.name}")
+            report = benchmark(classifier, frame, f"{args.dataset_id} {image.name}")
 
-    print(f"CPU transform: {transform_ms(image):.2f} ms per image, mean of {TRANSFORM_RUNS} runs", flush=True)
     report.save(args.output)
 
 

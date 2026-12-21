@@ -24,16 +24,13 @@ class InceptionV3:
     """Runs Inception v3 ImageNet classification on a Modalix DevKit.
 
     Attributes:
-        model: Configured pyneat.Model that takes the float32 299x299x3 image prepare_image() returns.
+        model: Configured pyneat.Model that normalizes and classifies the uint8 299x299x3 crop prepare_image() returns.
     """
 
     # The checkpoint's evaluation preprocessing, as calibration.py applies it: bicubic resize of the shorter side to
-    # 341 = 299 / 0.875 rounded down, a centered 299x299 crop, then mean and standard deviation 0.5 in RGB order.
+    # 341 = 299 / 0.875 rounded down, then a centered 299x299 crop. Neat applies the mean and standard deviation 0.5.
     SHORTEST_EDGE = 341
     CROP = 299
-    RESCALE = np.float32(1 / 255)
-    MEAN = np.asarray([0.5, 0.5, 0.5], np.float32)
-    STD = np.asarray([0.5, 0.5, 0.5], np.float32)
 
     NUM_CLASSES = 1000
     INFERENCE_TIMEOUT_MS = 120_000
@@ -46,12 +43,15 @@ class InceptionV3:
         """
         mpk = self._find_mpk(Path(model_package_dir))
 
-        # The CPU resizes, crops and normalizes the image. Neat still quantizes and tessellates it.
         options = pyneat.ModelOptions()
-        options.preprocess.kind = pyneat.InputKind.Tensor
-        options.preprocess.resize.enable = pyneat.AutoFlag.Off
-        options.preprocess.color_convert.enable = pyneat.AutoFlag.Off
-        options.preprocess.normalize.enable = pyneat.AutoFlag.Off
+
+        options.preprocess.kind = pyneat.InputKind.Image
+        options.preprocess.input_max_width = self.CROP
+        options.preprocess.input_max_height = self.CROP
+        # Neat scales pixels to [0, 1] before it applies these.
+        options.preprocess.normalize.mean = [0.5, 0.5, 0.5]
+        options.preprocess.normalize.stddev = [0.5, 0.5, 0.5]
+        options.preprocess.normalize.has_explicit_stats = True
 
         self.model = pyneat.Model(str(mpk), options)
         self._runner: Any | None = None
@@ -93,18 +93,20 @@ class InceptionV3:
 
     @classmethod
     def image_inputs(cls, image: np.ndarray) -> list[Any]:
-        """Prepare one RGB image on the CPU, the input infer() gives the model."""
-        return [pyneat.Tensor.from_numpy(cls.prepare_image(image), copy=True)]
+        """Resize and crop one RGB image on the CPU, the input infer() gives the model."""
+        cropped = cls.prepare_image(image)
+
+        return [pyneat.Tensor.from_numpy(cropped, copy=True, image_format=pyneat.PixelFormat.RGB)]
 
     @classmethod
     def prepare_image(cls, image: np.ndarray) -> np.ndarray:
-        """Inception v3 preprocessing: bicubic resize of the shorter side to 341, center crop to 299, normalization.
+        """Bicubic resize of the shorter side to 341, then a center crop to 299. Neat normalizes the result.
 
         Args:
             image: Nonempty HWC uint8 RGB image.
 
         Returns:
-            Owned C-contiguous float32 [299, 299, 3] HWC image with values from -1 to 1.
+            Owned uint8 [299, 299, 3] RGB image.
         """
         # Pillow's bicubic filter antialiases when it shrinks, which OpenCV's does not.
         image = np.asarray(image)
@@ -125,7 +127,8 @@ class InceptionV3:
         top = int(round((resized.height - cls.CROP) / 2.0))
         cropped = resized.crop((left, top, left + cls.CROP, top + cls.CROP))
 
-        return (np.asarray(cropped, np.float32) * cls.RESCALE - cls.MEAN) / cls.STD
+        # A copy, because PyNeat rejects the read-only view of a Pillow image.
+        return np.array(cropped)
 
     @classmethod
     def logits(cls, outputs: list[Any]) -> np.ndarray:

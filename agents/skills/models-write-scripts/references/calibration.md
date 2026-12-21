@@ -110,9 +110,15 @@ from afe.apis.defines import InputName
   [LightGlue](../../../../models/lightglue_sima/scripts/surgery.py) do. `calibration.py` is then
   a conversion input too ([helpers.md](helpers.md#sharing-across-stages)).
 - A model with several inputs builds one `DataGenerator` entry per input name.
-- A later component calibrates on an earlier quantized component's outputs, after any host step
-  between them. The host step lives here, keyed by input name; the run that produces the outputs
-  stays in `compile.py`, as in [RF-DETR Nano](../../../../models/rf_detr_nano/scripts/compile.py).
+- A later component calibrates on real outputs of the components before it, after any host step
+  between them. Whether those come from the quantized or the FP32 graphs is the model's choice,
+  stated in its docstring:
+  - [RF-DETR Nano](../../../../models/rf_detr_nano/scripts/compile.py) runs the quantized
+    backbone, so the decoder calibrates on the features and proposals it will receive. The run
+    stays in `compile.py` and the host step lives here.
+  - [EdgeTAM](../../../../models/edgetam/scripts/calibration.py) tracks clips with the FP32
+    graphs and calibrates every component on that run, so the memory attention sees memory banks
+    built over many frames.
 - `fidelity_samples(dataset)` selects what `numerical_fidelity.selection` in `model.yaml` names,
   which may differ from the calibration split or seed on purpose. Keep the separation and say why.
 - A reader of non-image files skips names that start with `._`: macOS tar writes them beside a

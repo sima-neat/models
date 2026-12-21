@@ -53,7 +53,8 @@ does not. CI rejects the package otherwise.
 Use DevKit accuracy when a task metric needs the model's own decoding and
 scoring, such as top-1 accuracy for a classifier or COCO mAP for a detector.
 The model's `scripts/accuracy.py` runs every compiled MPK of a build profile
-on a DevKit with PyNeat, on each dataset `accuracy` names:
+on a DevKit with PyNeat, on each dataset `accuracy` names. An LLM or VLM runs
+with MoLE instead ([LLMs and VLMs](#llms-and-vlms)):
 
 ```yaml
 accuracy:
@@ -85,7 +86,8 @@ into a separate folder beside PyNeat's environment, never into it.
 - `--resources <directory>` when the compile declares supporting `runtime_files`,
   the verified profile root with the same relative asset paths as the package;
 - `--output <directory>`; and
-- `--limit <samples>`, optional, the number of samples to score.
+- `--limit <samples>`, optional, the number of samples to score. An LLM or VLM
+  takes `--limit <source id>=<samples>` for each dataset instead.
 
 It scores the whole model on each dataset and hands the scores to
 `tools/model_report`, keyed by the dataset source IDs. When the application
@@ -202,12 +204,15 @@ The script prints progress with `log()` from `model_report`, which writes to sta
 error. It prints one JSON line with the scores as the last line of standard output.
 
 Report the population you draw from in `available_samples` and the number
-you scored in `evaluated_samples`. Without [`accuracy.samples`](metadata-schema.md#accuracy),
-CI expects the two counts to match. When a model declares a sample count, CI
-passes it as `--limit`. ONNX models must score exactly that many samples
-without exceeding the population. Speech models that score multiple datasets
-use the whole split when it has fewer recordings than the limit. Deployment
-tests handle recordings that exceed the input window separately.
+you scored in `evaluated_samples`. When a dataset in `model.yaml` sets no
+[`samples`](metadata-schema.md#accuracy), CI expects the two counts to match.
+When it sets `samples`, an ONNX model must score exactly that many without
+exceeding the population. PyNeat scripts take one `--limit` for all datasets, so
+every dataset that sets `samples` sets the same count. Speech models cap that
+limit at each dataset's size, so a smaller dataset that sets no `samples` is still
+scored whole. MoLE takes a separate limit for each dataset
+([LLMs and VLMs](#llms-and-vlms)). Deployment tests handle recordings that exceed
+the input window separately.
 
 [Parakeet TDT](../models/parakeet_tdt_0_6b_v3/scripts/accuracy.py) scores
 both datasets with the same open model. This example takes the extracted
@@ -297,7 +302,7 @@ and the MPKs it lists. The script does this:
    local run names `model-accuracy-local-1`. Set `WORK_DIR` before the command
    to use another folder.
 5. It runs `accuracy.py` with `--dataset <source id>=<directory>` for each
-   dataset, `--limit` when `model.yaml` sets `accuracy.samples`, and
+   dataset, `--limit` when the datasets in `model.yaml` set `samples`, and
    `PYTHONPATH` including `tools`. The script writes `model-report.json`, and
    the runner saves its output to `accuracy.log`.
 6. It runs `model-registry check-report`, which validates the report against
@@ -305,7 +310,7 @@ and the MPKs it lists. The script does this:
    a result for exactly the declared datasets, each with its required metrics,
    and writes the board's installation to `environment.json`.
 7. It runs `model-registry check-accuracy-samples`, which fails a run that
-   scored part of a dataset without `accuracy.samples` or evaluated the wrong
+   scored part of a dataset that sets no `samples` or evaluated the wrong
    number of samples for an ONNX model, as [the accuracy script](#the-accuracy-script)
    describes.
 
@@ -331,27 +336,90 @@ export PYTHONPATH="$PWD/tools:$PWD/site-packages${PYTHONPATH:+:$PYTHONPATH}"
 ```
 
 Omit `--limit` for ResNet-50's full validation score. To reproduce a model
-page result, match `accuracy.samples` in `model.yaml`. Check the conditions in
+page result, match the dataset's `samples` in `model.yaml`. Check the conditions in
 `reference_metrics` before comparing with the reference. It may use a different
 subset or the whole split.
 For another model, run its `accuracy.py --help` after the export for the arguments it takes.
+
+### LLMs and VLMs
+
+A model that LLiMa compiles and that generates text is scored with MoLE in place
+of PyNeat. For models with an accuracy stage, `scripts/accuracy.py` passes
+the datasets `model.yaml` declares to `evaluate` in
+[`genai_accuracy.py`](../tools/model_report/genai_accuracy.py). It scores each
+dataset in turn on the deployment's MoLE server on the DevKit and writes one
+report. It scores these datasets:
+
+| Dataset | Task | Metric |
+| --- | --- | --- |
+| `gsm8k-val`, the 1,319 GSM8K test questions | Zero-shot, in the model's chat template with thinking off: the question, then `Please reason step by step, and put your final answer within \boxed{}.` Up to 512 answer tokens. | `gsm8k_exact_match`: lm-eval's exact match on the last number of the answer, as its `flexible-extract` filter scores it, with a pattern that requires a digit, since lm-eval's also matches the `$$` around a boxed answer |
+| `realworldqa-val`, the 765 RealWorldQA test questions | lmms-eval's `realworldqa` task through MoLE's image accuracy | `realworldqa_accuracy`: lmms-eval's exact match |
+| `ifeval-val`, the 541 IFEval prompts | lm-eval's `ifeval` task, in the model's chat template with thinking off, up to 1,280 answer tokens | `ifeval_prompt_strict_accuracy`: the share of prompts whose every instruction lm-eval's strict checks pass |
+| `ocrbench-val`, the 1,000 OCRBench questions | lmms-eval's `ocrbench` task through MoLE's image accuracy | `ocrbench_accuracy`: OCRBench's points over the questions scored. lmms-eval divides by all 1,000, so the scorer rescales a subset's score |
+| `mmstar-val`, the 1,500 MMStar questions | lmms-eval's `mmstar` task through MoLE's image accuracy | `mmstar_accuracy`: the mean of MMStar's six category accuracies. Six questions name several images, which MMStar joins into one, so the scorer writes their `<image N>` tags as plain text: MoLE reads each tag as a separate image and stops the run otherwise |
+
+```yaml
+accuracy:
+  datasets:
+  - {id: gsm8k, variant: val, sha256: 76827afa…, size_bytes: 365032, samples: 80}
+```
+
+The DevKit job gives an LLM or VLM 4 hours for each accuracy dataset. That
+scores a full image split, but not every model's full text split: Gemma 4 E4B
+takes about 49 seconds for each of IFEval's 541 prompts. A dataset's `samples`
+makes a smaller seeded subset. The scorer draws that many questions with
+`sample` from `tools/model_inputs/subset.py`, so models
+that declare the same `samples` answer the same questions. Models may declare
+different `samples` when the smaller subset falls inside the larger one, so
+their scores share those questions. `tests/test_genai_accuracy.py` fails when
+they do not. On a
+Modalix DevKit at 1 GHz, a GSM8K answer takes about 3 seconds on Qwen3-0.6B
+and 24 on Qwen3-8B, and a RealWorldQA question about 4 seconds on Qwen3.5-9B.
+
+`run_model_accuracy.sh` runs the script in MoLE's Python, with `--deployment`
+in place of `--mpk`, offline, and with Hugging Face's cache in `WORK_DIR`. To run
+it by hand, install MoLE as
+[`install_mole_benchmark_runtime.sh`](../scripts/install_mole_benchmark_runtime.sh)
+does and unpack the dataset archive. From the folder on the DevKit that contains
+`models/` and `tools/`, run
+
+```bash
+export PYTHONPATH="$PWD/tools${PYTHONPATH:+:$PYTHONPATH}"
+HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 /media/nvme/llima/mole-venv/bin/python \
+  models/qwen3_1_7b/scripts/accuracy.py --deployment <deployment folder> \
+  --dataset gsm8k-val=<extracted dataset> --limit gsm8k-val=80 --output /media/nvme/neat-tests/qwen3-accuracy
+```
+
+Each `--limit` must name a supplied dataset and fit its split. For text generation,
+the scorer preserves the checkpoint’s end tokens alongside the task’s stops.
+Compare the same prompts with the same stopping rules on both devices.
+
+The report names LLiMa and MoLE in place of PyNeat. Beside it, each dataset gets
+a folder named after it with MoLE's server log: the script saves each GSM8K
+prompt, answer and extracted number to `gsm8k-val/gsm8k-answers.jsonl`, and MoLE
+saves each RealWorldQA answer to `realworldqa-val/accuracy-answers.jsonl`. Speculative
+builds have no accuracy stage: MoLE scores no image task on a speculative build,
+and their answers match their ordinary model's.
 
 ### Baseline
 
 The model page compares DevKit scores only with a baseline: what the unquantized
 source model scores on the package's own inputs (and normally the same protocol).
 For an ONNX model the baseline is also the only reference of the 8% check. Scores
-the model's authors published stay in `model.yaml` as diagnostics of conversion,
-surgery or runtime differences; the page never shows them and an ONNX model's checks
-never use them. Run the model's `scripts/baseline_accuracy.py` on a host. Check the samples,
+the model's authors published stay in `model.yaml`. For an ONNX model they only help
+diagnose conversion, surgery or runtime differences: the page never shows them and the
+checks never use them. Run the model's `scripts/baseline_accuracy.py` on a host. Check the samples,
 preprocessing, decoding and scorer before attributing a score difference to
 quantization. A shared scorer alone does not establish that the predictions
 were produced the same way.
 
-The baseline runs the converted ONNX files, or the pinned source graph for a model
+For an LLM or VLM, follow [GenAI baseline](#genai-baseline). For an ONNX model, the
+baseline runs the converted ONNX files, or the pinned source graph for a model
 without a conversion, with the same graph topology, sample IDs, inputs, decoding rules
-and scorer as `accuracy.py`, with host operations standing in for Neat kernels such as
-BoxDecode. It runs in FP32 with ONNX Runtime: on CUDA with TF32 disabled when
+and scorer as `accuracy.py`, with host operations standing in for Neat kernels. Those
+are generic host preprocessing matched to the model's settings and a decoder that follows
+BoxDecode's selection rules. They are not a second implementation of the DevKit pipeline,
+so small differences remain. It runs in FP32 with ONNX Runtime: on CUDA with TF32 disabled when
 `onnxruntime-gpu` is installed, otherwise on the CPU. It needs no PyNeat. From the
 repository root, with `$dataset` the extracted COCO val2017 directory:
 
@@ -367,7 +435,7 @@ python models/yolo26s/scripts/baseline_accuracy.py --model-dir build/yolo26s/onn
 Pass one `--dataset NAME=DIRECTORY` for each dataset the model declares. The script
 reads the sample counts from `model.yaml`. `--validate-only` runs one selected sample
 and writes nothing. The full run scores the samples `accuracy.py` scores,
-`accuracy.samples` of them or the whole split, and refuses an `--output` that already
+each dataset's `samples` or its whole split, and refuses an `--output` that already
 holds results. It writes:
 
 - `reference.json`: the sha256 and provider of each graph, the package versions, the
@@ -405,11 +473,8 @@ the precision that checkpoint declares, with the same `--dataset`, `--output` an
 checkpoint. For Whisper, check the checkpoint identity, file hashes and device in
 `reference.json`. Check the precision and decoding settings in `conditions`.
 
-A `reference_metrics` entry measured before its model's script took this form keeps
-its values and `conditions`. Some of those score more samples than the accuracy stage
-does: RF-DETR Seg Nano and Small score all 5,000 COCO val2017 images, where the
-accuracy stage scores a seeded 2,000. A rerun scores the declared samples, so compare
-the `conditions` of both before comparing their values. The model browser and
+A baseline scores the same samples as the accuracy stage. RF-DETR Seg Nano and Small, for
+example, score the same seeded 2,000 COCO val2017 images on both sides. The model browser and
 the 8% check match baselines by dataset ID. They cannot tell whether the sample
 draw or decoding changed. Review those differences before recording a new score.
 
@@ -424,11 +489,55 @@ code owner approval) so the score displays without gating the 8% reference
 check. Automatic builds and benchmarks do not run these scripts or include
 them in their fingerprints.
 
+### GenAI baseline
+
+A GenAI baseline measures the original checkpoint in BF16 on a host GPU. It uses
+the sample counts, image dimensions and context length of the W4A16 deployment.
+To compare results, use the same dataset archives, chat template, generation
+settings and scoring rules as the DevKit. Different GPUs and library versions
+can affect the generated tokens.
+
+1. From the repository root, create a Python 3.12 environment on a Linux host
+   with a GPU that supports BF16. Install the evaluation packages and this clone,
+   so that the script finds `model_report` and `model_inputs`. Install
+   lmms-eval separately to use the same task definitions as the DevKit.
+
+   ```bash
+   python3.12 -m venv .venv-reference
+   source .venv-reference/bin/activate
+   python -m pip install -r tools/model_report/requirements-genai-baseline.txt
+   python -m pip install --no-deps -e .
+   python -m pip install --no-deps lmms-eval==0.7.3
+   python -m nltk.downloader -q punkt_tab
+   ```
+
+2. Extract each archive that the model's `accuracy.datasets` declares.
+   Pass the folder containing `source.json` for each one. The script downloads
+   the source revision it pins. For a gated checkpoint, sign in with an approved
+   Hugging Face account or pass `--checkpoint <folder>` with your own copy of that
+   revision. Check the revision yourself when using a local folder.
+
+3. Check one input per dataset before scoring. For example, run Qwen3 1.7B on GSM8K.
+
+   ```bash
+   python models/qwen3_1_7b/scripts/baseline_accuracy.py \
+     --dataset gsm8k-val=<extracted-directory> --output reference --validate-only
+   ```
+
+4. Repeat the command without `--validate-only`. Choose a fresh output directory
+   if it already holds scores. Check the model revision,
+   package versions and sample counts in `reference/reference.json`. The
+   `reference/reference-metrics.yaml` file holds the [reference metrics](metadata-schema.md#reference-metrics)
+   to review and copy into `model.yaml`, with `origin: baseline`. Keep the per-question answers local.
+
+Measure again if the source revision, dataset, sample selection or evaluation
+method changes. A new compilation alone does not change the source baseline.
+
 ### Report and publication
 
 `model-report.json` follows
 [`model-report.schema.json`](../schemas/model-report.schema.json): the stage,
-the PyNeat version and build, and `datasets`, which gives for each dataset source
+the PyNeat version and build, or the LLiMa and MoLE versions for an LLM or VLM, and `datasets`, which gives for each dataset source
 ID its evaluated split and sample counts, one number per metric, and free-form
 `details`. The model, build profile, MPK digests, and board are not report
 fields. CI records them when it publishes the report.

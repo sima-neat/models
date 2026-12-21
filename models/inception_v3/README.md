@@ -16,7 +16,7 @@ One 299×299×3 (height, width, channel) RGB image, with values from −1 to 1.
 
 Preprocessing:
 
-1. Resize with bicubic resampling so the shorter side is 341.
+1. Resize with antialiased bicubic resampling so the shorter side is 341.
 2. Crop the center 299×299.
 3. Divide by 255.
 4. Subtract (0.5, 0.5, 0.5) from the red, green, and blue channels.

@@ -1,11 +1,10 @@
 r"""Benchmark one compiled DINOv3 ViT-H+/16 MPK with Neat Core on a fixed 720p scene and save its report.
 
 The model declares no accuracy dataset, so the script builds its own input: a seeded outdoor scene, a sky-to-field
-gradient with soft shapes and sensor noise, the same on every run. Core times the model on that scene, prepared on the
-CPU with the calibration transform. That transform is not timed, and the script prints its mean time separately.
+gradient with soft shapes and sensor noise, the same on every run. Core times the model from that scene's RGB pixels to
+the class and patch embeddings. Neat resizes and normalizes the scene inside the measurement.
 
-Set up the DevKit shell as in step 7 of docs/getting-started.md, with requirements-performance.txt installed.
-Run from /media/nvme/neat-tests/dinov3_vit_h_plus_16.
+Set up the DevKit shell as in step 7 of docs/getting-started.md. Run from /media/nvme/neat-tests/dinov3_vit_h_plus_16.
 
     ~/pyneat/bin/python models/dinov3_vit_h_plus_16/scripts/performance.py \
         --mpk build/dinov3_vit_h_plus_16/w16a16/model/dinov3_vit_h_plus_16_w16a16_mpk.tar.gz \
@@ -19,18 +18,14 @@ It writes results/performance/model-report.json, with Core's benchmark-report.js
 from __future__ import annotations
 
 import argparse
-import time
 from pathlib import Path
 
 import model_report
 import numpy as np
 import pyneat
 from inference import Dinov3VitHPlus16
+from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH
 from model_inputs.package import model_package
-
-FRAME_WIDTH, FRAME_HEIGHT = 1280, 720
-# Enough calls for a stable mean of a step that takes milliseconds.
-TRANSFORM_RUNS = 100
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -63,30 +58,19 @@ def scene() -> np.ndarray:
     return np.clip(frame, 0, 255).astype(np.uint8)
 
 
-def transform_ms(image: np.ndarray) -> float:
-    """Mean CPU time of the calibration transform on one image, which the measurement excludes."""
-    started = time.perf_counter()
-    for _ in range(TRANSFORM_RUNS):
-        Dinov3VitHPlus16.prepare_image(image)
-
-    return (time.perf_counter() - started) * 1000 / TRANSFORM_RUNS
-
-
-def benchmark(embedder: Dinov3VitHPlus16, image: np.ndarray) -> model_report.Report:
-    """Measure the configured model on the prepared scene after the prediction's runner closes."""
+def benchmark(embedder: Dinov3VitHPlus16, frame: np.ndarray) -> model_report.Report:
+    """Measure the configured model on the scene after the prediction's runner closes."""
     options = pyneat.BenchmarkOptions()
     options.num_samples = 1_000
     options.min_duration_ms = 60_000
     options.include_mla_layer_stats = True
     options.include_mla_stage_stats = True
-    options.inputs = embedder.image_inputs(image)
+    options.inputs = [embedder.frame_tensor(frame)]
 
     workload = (
-        f"a fixed {FRAME_WIDTH}x{FRAME_HEIGHT} RGB outdoor scene the script builds, prepared on the CPU as float32 "
-        "224x224x3: antialiased bilinear resize straight to 224x224 and ImageNet normalization; input quantization, "
-        "DINOv3 ViT-H+/16 returning its class and patch embeddings and tensor conversions. "
-        "Not timed: building the scene, the CPU resize and normalization, and copying and validating the class and "
-        "patch embeddings."
+        f"a fixed {FRAME_WIDTH}x{FRAME_HEIGHT} RGB outdoor scene the script builds, Neat preprocessing (antialiased "
+        "bilinear stretch to 224x224, ImageNet normalization), DINOv3 ViT-H+/16 returning its class and patch "
+        "embeddings. Not timed: building the scene, copying the embeddings to NumPy and validating them."
     )
 
     return model_report.from_performance(
@@ -98,17 +82,16 @@ def benchmark(embedder: Dinov3VitHPlus16, image: np.ndarray) -> model_report.Rep
 
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
-    image = scene()
+    frame = scene()
 
     with model_package("dinov3_vit_h_plus_16", {"model": args.mpk}) as model_package_dir:
         with Dinov3VitHPlus16(model_package_dir) as embedder:
             # The class's output checks stop the stage before timing if the runner fails.
-            embedder.infer(image)
+            embedder.infer(frame)
 
         # The runner is closed. Core can benchmark the model while its package stays in place.
-        report = benchmark(embedder, image)
+        report = benchmark(embedder, frame)
 
-    print(f"CPU transform: {transform_ms(image):.2f} ms per image, mean of {TRANSFORM_RUNS} runs", flush=True)
     report.save(args.output)
 
 

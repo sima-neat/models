@@ -2,12 +2,12 @@
 
 Use a model's `scripts/inference.py` to make predictions on a Modalix DevKit.
 For [image matching](#match-two-images), keep both scripts and use the module
-command below, including for `--help`. For one model, choose the script from
-the same revision as the model package. Unzip one
+command below, including for `--help`. For one model, [get the matching
+script](#get-the-matching-script). Unzip one
 build into an empty folder. Pass that folder as `--model-package-dir` or
 as the first argument of the Python class. Leave the MPKs compressed with
-their original names and keep the runtime folders in place. YOLOv8n Seg uses
-the MPK filename to choose how to decode its outputs. Copy the script
+their original names and keep the runtime folders in place, because each class
+finds its MPKs by name. Copy the script
 separately. Each example uses the script for that model. You do not need
 the Models tools, a dataset or a report writer.
 
@@ -33,9 +33,27 @@ model-registry fetch-resources models/supertonic_3 --output-dir "$package_dir"
 
 Pass the complete directory to `--model-package-dir` on the DevKit.
 
-[Run a detector](#run-a-detector) · [Choose object names](#choose-object-names) ·
+[Get the script](#get-the-matching-script) · [Run a detector](#run-a-detector) · [Choose object names](#choose-object-names) ·
 [Match two images](#match-two-images) · [Save class maps](#save-class-maps) · [Transcribe a recording](#transcribe-a-recording) ·
 [Other inputs](#other-inputs) · [Use the class](#use-the-class-in-an-application) · [Benchmark](#measure-performance-or-accuracy)
+
+## Get the matching script
+
+For a build you compiled, use the script from the checkout that compiled it. For a
+downloaded package, open the model in the
+[Model Browser](https://developer.sima.ai/models/) and follow the GitHub link in the page
+header. Its address holds the 40-character commit after `/tree/`:
+
+```bash
+commit="<commit>"
+model=yolo26n
+scripts="https://raw.githubusercontent.com/sima-neat/models/$commit/models/$model/scripts"
+curl -fL -o inference.py "$scripts/inference.py"
+```
+
+If `curl` reports error 404, that revision has no `inference.py` for the model. Report
+that instead of pairing the package with a script from another revision. When an example
+below installs `requirements-performance.txt`, download it from the same `$scripts` address.
 
 ## Run a detector
 
@@ -79,6 +97,8 @@ benchmark scripts do. The command line keeps these defaults. To change them,
 pass `top_k` and `score_threshold` to the class constructor. Set `score_threshold`
 between 0 and 1 inclusive. For `top_k`, use an integer from 1 to 65,536 for YOLO26n
 or 1 to 300 for RF-DETR Nano. RF-DETR Nano always sends 300 proposals to the decoder.
+Read other models' limits in their class: YOLOX defaults to `top_k=1000`, and RF-DETR Seg
+allows up to 100 for Nano and Small and 200 for Medium.
 
 DETR ResNet-50 uses one MPK. Its native decoder keeps up to 100 detections
 at a score threshold of 0.0. Its class IDs are COCO category IDs.
@@ -204,7 +224,7 @@ For RGB images, check [the tensor input requirements](performance-script.md#copy
 A read-only NumPy view or a one-row image made with `row[None]` can fail even with `copy=True`.
 
 Use the matching `inference.py` and extracted package for each example.
-For CLIP, SigLIP 2, ResNet-50, DINOv3 ViT-S/16, RF-DETR Seg Nano and
+For CLIP, SigLIP 2, ResNet-50, DenseNet, Inception v3 and
 Supertonic 3, install the model's
 `requirements-performance.txt` as in [Transcribe a recording](#transcribe-a-recording)
 and set `PYTHONPATH="$site${PYTHONPATH:+:$PYTHONPATH}"` to keep OpenCV available.
@@ -214,8 +234,8 @@ and set `PYTHONPATH="$site${PYTHONPATH:+:$PYTHONPATH}"` to keep OpenCV available
   from `encode_text()` for all images with the same prompts. The result is
   a cosine score per prompt.
 - RAFT Stereo and LightStereo take `--input left.jpg right.jpg --output disparity.npy`.
-  Use a rectified pair. LightStereo requires two 960×540 views.
-  Disparity is in pixels on the 960×540 grid.
+  Use a rectified pair of one size. Disparity is in pixels on the 960×540 grid.
+  For views `W` pixels wide, multiply it by `W / 960`.
 - Depth Anything V2 Small takes `--input image.jpg --output depth.npy`.
   It saves inverse depth on the 686×518 grid.
 - EdgeTAM takes `--input video.mp4 --click 350 250 --output masks`. Choose
@@ -264,8 +284,8 @@ with Yolo26n(
         boxes = detector.infer(frame)
 ```
 
-Such a loop runs slower than the throughput a performance report gives. The
-benchmark loads the model once, repeats one prepared frame, keeps several frames
+For YOLO26n, such a loop runs slower than the throughput a performance report gives. The
+benchmark loads the model once, repeats one 720p RGB frame, keeps several frames
 in flight and times only the operations its `workload` names. A loop also pays
 for reading and decoding each image, converting it to RGB, copying it into a Neat
 tensor, the first call that prepares the runner, and the Python steps after decoding.
@@ -298,9 +318,10 @@ decoding in the class. Use its defaults for both stages. The benchmark
 scripts still accept `--mpk` and, where needed, `--resources`. They make
 the selected files available to the class as one package for the entire run.
 
-- In the [performance script](performance-script.md), measure the configured
-  `model` or reuse the components and intermediate operations for a pipeline.
-  In `workload`, name any CPU steps outside the timed interval.
+- In the [performance script](performance-script.md), time one
+  [complete result](performance-script.md#what-one-sample-covers). Measure the configured
+  `model` when it covers that path, or reuse the class's operations.
+  In `workload`, name any steps outside the timed interval.
 - In the [accuracy script](accuracy.md), score the predictions `infer()`
   would return. Call it per input, or [queue independent samples](accuracy.md#schedule-predictions)
   on the class's configured components. Speech keeps the recording method.

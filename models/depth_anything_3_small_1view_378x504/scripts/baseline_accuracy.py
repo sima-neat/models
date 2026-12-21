@@ -10,10 +10,10 @@ From the repository root, with the conversion output in converted/:
 For CUDA, use onnxruntime-gpu in place of the CPU onnxruntime package.
 Use accuracy.py's frame listing across the archive's val, cal and test directories, its millimeter-PNG ground truth,
 and its scorer: valid Eigen-crop pixels inside the retained field of view, a per-image least-squares scale and shift in
-inverse depth, and AbsRel and delta1 averaged over the images. preprocess.preprocess_image decodes, cover-resizes,
-center-crops and ImageNet-normalizes as the model class does on the DevKit's CPU, then the image moves from HWC to
-the graph's NCHW layout. The baseline runs model.onnx, the graph the builds compile, in FP32. It reads the registered
-JPEG archive. Scores on NYU's original lossless PNG and float32 depth can differ.
+inverse depth, and AbsRel and delta1 averaged over the images. Pillow's antialiased bilinear resize stands in for
+Neat's, but rounds the resized image to whole pixel values, which Neat does not. Then the image moves from HWC to the
+graph's NCHW layout. The baseline runs model.onnx, the graph the builds compile, in FP32. It reads the registered JPEG
+archive. Scores on NYU's original lossless PNG and float32 depth can differ.
 """
 
 # Copied from models/depth_anything_3_small_1view_280x504/scripts/baseline_accuracy.py
@@ -28,20 +28,32 @@ import accuracy
 import numpy as np
 import onnxruntime as ort
 from model_inputs import subset
-from model_report import onnx_baseline
-from preprocess import HEIGHT, WIDTH, preprocess_image
+from model_report import onnx_baseline, preproc
+from PIL import Image
+from preprocess import HEIGHT, MEAN, STD, WIDTH, cover_geometry
 from surgery import INPUTS, OUTPUTS
 
 # The archive spreads NYU's official test split across its val, cal and test directories.
 SPLIT = "test"
 
 
+def preprocess_image(image_rgb: np.ndarray) -> np.ndarray:
+    """Resize an HWC uint8 RGB image to cover the model input, crop its center and normalize it, as HWC float32."""
+    height, width = image_rgb.shape[:2]
+    _, resized, (left, top) = cover_geometry(width, height)
+    scaled = Image.fromarray(image_rgb).resize(resized, Image.Resampling.BILINEAR)
+    cropped = np.asarray(scaled.crop((left, top, left + WIDTH, top + HEIGHT)))
+
+    return preproc.normalize(cropped, MEAN, STD)
+
+
 def predict(session: ort.InferenceSession, images: list[Path]) -> Iterator[tuple[np.ndarray, np.ndarray]]:
     """Yield each image's relative depth with its ground truth in selection order."""
 
     def load_sample(image: Path) -> tuple[np.ndarray, np.ndarray]:
-        pixels = preprocess_image(image.read_bytes()).transpose(2, 0, 1)[None]
-        return np.ascontiguousarray(pixels, dtype=np.float32), accuracy.read_ground_truth(image)
+        rgb, truth = accuracy.read_sample(image)
+        pixels = preprocess_image(rgb).transpose(2, 0, 1)[None]
+        return np.ascontiguousarray(pixels, dtype=np.float32), truth
 
     (name,) = INPUTS
     with contextlib.closing(accuracy.prefetched(load_sample, images)) as samples:
@@ -66,8 +78,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     conditions = (
-        f"{WIDTH}x{HEIGHT} cover resize and center crop, registered JPEG and millimeter-PNG archive, Eigen crop, "
-        "per-image scale and shift in inverse depth"
+        f"{WIDTH}x{HEIGHT} antialiased bilinear cover resize and center crop, registered JPEG and "
+        "millimeter-PNG archive, Eigen crop, per-image scale and shift in inverse depth"
     )
     names = [image.name for image in images]
     onnx_baseline.save(args, {graph: session}, names, len(available), metrics, conditions, split=SPLIT)

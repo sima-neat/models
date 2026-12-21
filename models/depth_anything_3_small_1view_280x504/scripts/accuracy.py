@@ -12,10 +12,11 @@ docs/getting-started.md.
 It writes results/accuracy/model-report.json. Add --limit 100 for a quick trial on a seeded subset.
 
 The registered archive stores the official test set across val, cal and test; train is excluded. Ground truth is
-millimeter PNG. Each image is cover-resized and center-cropped as preprocess.py does, and scored on the depth map
-infer() returns. Only valid Eigen-crop pixels kept by the cover resize and center crop are scored, using the containing
-network pixel, after a least-squares scale and shift in inverse depth per image. This crop-specific relative-depth
-protocol is not a metric-depth score and not directly comparable to full-image published results.
+millimeter PNG. Neat resizes each image to cover 504x280, crops its center and normalizes it, as infer() does, and the
+score uses the depth map infer() returns. Only valid Eigen-crop pixels kept by the cover resize and center crop are
+scored, using the containing network pixel, after a least-squares scale and shift in inverse depth per image. This
+crop-specific relative-depth protocol is not a metric-depth score and not directly comparable to full-image published
+results.
 
 Sources: the Eigen crop and AbsRel and delta1 follow Eigen et al. 2014 (https://arxiv.org/abs/1406.2283), and the
 least-squares scale and shift in inverse depth follows MiDaS (https://arxiv.org/abs/1907.01341).
@@ -53,7 +54,7 @@ DATASET = "nyu-depth-v2-default"
 SPLITS = ("val", "cal", "test")
 FRAMES = 654
 MIN_DEPTH, MAX_DEPTH = 1e-3, 10.0
-# Images decode and resize on worker threads while the model runs.
+# Images decode on worker threads while the model runs.
 WORKERS = 4
 PREFETCH = 8
 # Overlap transfers with execution while retaining at most four submitted inputs.
@@ -140,13 +141,6 @@ def mean_scores(predictions: Iterable[tuple[np.ndarray, np.ndarray]], total: int
     return {name: float(np.mean([row[name] for row in rows])) for name in ("abs_rel", "delta1")}
 
 
-def evaluate(images: list[Path], depth_of: Callable[[np.ndarray], np.ndarray]) -> dict[str, float]:
-    """Score depth_of, which maps one RGB image to its 280x504 relative depth, on the images: mean AbsRel and
-    delta1."""
-    with contextlib.closing(prefetched(read_sample, images)) as samples:
-        return mean_scores(((depth_of(image), truth) for image, truth in samples), len(images))
-
-
 def predict(model: DepthAnything3Small1view280x504, images: list[Path]) -> Iterator[tuple[np.ndarray, np.ndarray]]:
     """Queue images on the model's configured runner and yield each depth map with its ground truth in image order.
 
@@ -156,7 +150,7 @@ def predict(model: DepthAnything3Small1view280x504, images: list[Path]) -> Itera
 
     def load_sample(frame: Path) -> tuple[Any, np.ndarray]:
         image, truth = read_sample(frame)
-        return model.image_tensor(image), truth
+        return model.frame_tensor(image), truth
 
     def collect() -> tuple[np.ndarray, np.ndarray]:
         frame, _, truth = in_flight[0]

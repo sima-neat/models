@@ -17,6 +17,7 @@ from model_registry.fingerprints import (
     DATASET_READER_TOOLING,
     FIDELITY_TOOLING,
     GENAI_TRANSCRIPTION_TOOLING,
+    LLIMA_ACCURACY_TOOLING,
     SPEECH_ACCURACY_TOOLING,
     SPEECH_METRICS,
     SPEECH_PERFORMANCE_TOOLING,
@@ -120,7 +121,7 @@ def test_matrix_entries_carry_the_stages_each_profile_benchmarks() -> None:
         (entry["model_id"], entry["compile_invocation_id"], entry["component_ids"], entry["stages"])
         for entry in matrix["include"]
     ] == [
-        ("qwen3_5_0_8b", "w4a16", ["model"], ["performance"]),
+        ("qwen3_5_0_8b", "w4a16", ["model"], ["performance", "accuracy"]),
         ("resnet_50", "w16a16", ["model"], ["performance", "accuracy"]),
         ("resnet_50", "w8a16", ["model"], ["performance", "accuracy"]),
         ("resnet_50", "w8a8", ["model"], ["performance", "accuracy"]),
@@ -549,6 +550,31 @@ def test_only_speech_accuracy_reruns_when_the_shared_speech_scoring_changes(
     assert after[1] != before[1]
 
 
+@pytest.mark.parametrize("scorer", LLIMA_ACCURACY_TOOLING)
+def test_only_genai_accuracy_reruns_when_the_mole_scorer_changes(tmp_path: Path, scorer: str) -> None:
+    """A change to the MoLE scorer or to the MoLE it installs reruns the accuracy of a model that MoLE measures,
+    and no other model's."""
+    _copy_repository(tmp_path, "qwen3_1_7b")
+    shutil.copytree(ROOT / "models/rf_detr_small", tmp_path / "models/rf_detr_small")
+    schema = tmp_path / "schemas" / "model.schema.json"
+    generator = load_and_validate_model(tmp_path / "models/qwen3_1_7b", schema)
+    detector = load_and_validate_model(tmp_path / "models/rf_detr_small", schema)
+
+    def fingerprints() -> list[str]:
+        return [
+            benchmark_fingerprint(tmp_path, generator, "w4a16", {"model": {"run_id": "run-model"}}, "accuracy"),
+            benchmark_fingerprint(tmp_path, detector, "w8a8_w16a16", RF_DETR_BUILDS, "accuracy"),
+        ]
+
+    before = fingerprints()
+    path = tmp_path / scorer
+    path.write_text(path.read_text(encoding="utf-8") + "# newer\n", encoding="utf-8")
+    after = fingerprints()
+
+    assert after[0] != before[0]
+    assert after[1] == before[1]
+
+
 @pytest.mark.parametrize(("dataset_id", "reader"), sorted(DATASET_READER_TOOLING.items()))
 def test_only_models_that_evaluate_a_dataset_rerun_when_its_reader_changes(
     tmp_path: Path, dataset_id: str, reader: str
@@ -609,6 +635,55 @@ def test_performance_tracks_only_the_dataset_it_uses(tmp_path: Path) -> None:
     assert without_dataset != before
     first["sha256"] = "f" * 64
     assert fingerprint() == without_dataset
+
+
+def test_a_speech_deployments_performance_tracks_the_first_dataset_and_accuracy_tracks_all() -> None:
+    """PyNeat measures a speech deployment on its first accuracy dataset, FLEURS, and scores it on every one."""
+    models = {}
+    for changed in (None, "fleurs", "librispeech"):
+        model = load_and_validate_model(ROOT / "models" / "whisper_small", SCHEMA)
+        for pin in model["accuracy"]["datasets"].values():
+            if pin["id"] == changed:
+                pin["sha256"] = "e" * 64
+        models[changed] = model
+    builds = {"model": {"run_id": "run-model"}}
+
+    def rerun(changed: str) -> set[str]:
+        return {
+            stage
+            for stage in ("performance", "accuracy")
+            if benchmark_fingerprint(ROOT, models[changed], "w8a16", builds, stage)
+            != benchmark_fingerprint(ROOT, models[None], "w8a16", builds, stage)
+        }
+
+    assert rerun("fleurs") == {"performance", "accuracy"}
+    assert rerun("librispeech") == {"accuracy"}
+
+
+@pytest.mark.parametrize("dataset_id", ["fleurs", "librispeech"])
+def test_a_speech_deployments_dataset_pins_do_not_recompile_it(tmp_path: Path, dataset_id: str) -> None:
+    manifest = _copy_repository(tmp_path, "whisper_small") / "model.yaml"
+    before = compile_fingerprint(tmp_path, "whisper_small", "w8a16", "w8a16", COMPILER_VERSION)
+    model = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    next(pin for pin in model["accuracy"]["datasets"] if pin["id"] == dataset_id)["sha256"] = "e" * 64
+    manifest.write_text(yaml.safe_dump(model, sort_keys=False), encoding="utf-8")
+
+    assert compile_fingerprint(tmp_path, "whisper_small", "w8a16", "w8a16", COMPILER_VERSION) == before
+
+
+def test_mole_performance_ignores_the_accuracy_datasets() -> None:
+    """MoLE's performance reads its own inputs, so an accuracy dataset pin reruns only accuracy."""
+    model = load_and_validate_model(ROOT / "models" / "qwen3_1_7b", SCHEMA)
+    changed = copy.deepcopy(model)
+    next(iter(changed["accuracy"]["datasets"].values()))["sha256"] = "e" * 64
+    builds = {"model": {"run_id": "run-model"}}
+
+    assert {
+        stage
+        for stage in ("performance", "accuracy")
+        if benchmark_fingerprint(ROOT, model, "w4a16", builds, stage)
+        != benchmark_fingerprint(ROOT, changed, "w4a16", builds, stage)
+    } == {"accuracy"}
 
 
 def test_accuracy_fingerprint_covers_the_model_datasets_and_their_requirements(tmp_path: Path) -> None:
@@ -842,6 +917,33 @@ RERUN_CASES = {
         {("resnet_18", "compile"), ("yolo26n", "compile")},
     ),
     "shared fidelity": ([], "tools/model_utils/fidelity.py", _resnet("compile")),
+    "shared pipeline timing": (
+        [
+            ("tools/model_report/pipeline.py", "\nVALUE = 1\n"),
+            (f"{RESNET}/performance.py", "\nfrom model_report.pipeline import measure\n"),
+        ],
+        "tools/model_report/pipeline.py",
+        _resnet("performance"),
+    ),
+    "shared pipeline timing through a helper": (
+        [
+            ("tools/model_report/pipeline.py", "\nVALUE = 1\n"),
+            *_helper(RESNET, "performance", "performance.py", "from model_report.pipeline import benchmark_pipeline\n"),
+        ],
+        "tools/model_report/pipeline.py",
+        _resnet("performance"),
+    ),
+    **{
+        f"host FP32 {name}": (
+            [
+                (f"tools/model_report/{name}.py", "\nVALUE = 1\n"),
+                (f"{RESNET}/baseline_accuracy.py", f"\nfrom model_report import {name}\n"),
+            ],
+            f"tools/model_report/{name}.py",
+            set(),
+        )
+        for name in ("preproc", "boxdecode")
+    },
     # Both pilots' convert.py import model_utils.convert; the import through a helper is in test_conversion.py.
     "shared convert mechanics": (
         [],
@@ -1111,7 +1213,7 @@ def test_compile_tooling_is_scoped_to_backend(tmp_path, relative, onnx_changed):
     native = load_and_validate_model(ROOT / "models" / native_id)
     entry = build_matrix({native_id: native}, [native_id])["include"][0]
     assert entry["runner_script"] == "scripts/run_llima_compilation.sh"
-    assert entry["stages"] == ["performance"]
+    assert entry["stages"] == ["performance", "accuracy"]
     repository = tmp_path / "repository"
     for folder in ("schemas", "taxonomies", "datasets", "deps", "scripts", "tools"):
         shutil.copytree(ROOT / folder, repository / folder, ignore=shutil.ignore_patterns("__pycache__"))

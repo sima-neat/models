@@ -11,7 +11,7 @@ docs/getting-started.md.
         --limit 200 \
         --output results/accuracy
 
-It writes results/accuracy/model-report.json. --limit 200 is accuracy.samples in model.yaml, which CI passes.
+It writes results/accuracy/model-report.json. --limit 200 is the dataset's samples in model.yaml, which CI passes.
 
 Each recording of the test split is transcribed in filename order with the en-US prompt, from fresh encoder states, and
 scored against FLEURS's raw transcriptions with model_report.speech_error_rates: word and character error rates with the

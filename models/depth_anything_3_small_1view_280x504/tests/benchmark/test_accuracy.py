@@ -29,11 +29,10 @@ def _nyu_images(directory: Path, *sizes: tuple[int, int]) -> list[Path]:
     return images
 
 
-def _depth_and_confidence(tensor: np.ndarray) -> list[np.ndarray]:
-    """What the device returns for a prepared image, NCHW: a positive depth that follows every input pixel, and a
-    confidence map."""
-    depth = (1 + np.abs(tensor).sum(axis=-1)).astype(np.float32)
-    return [depth.reshape(1, 1, *GRID), np.ones((1, 1, *GRID), np.float32)]
+def _depth_and_confidence(frame: np.ndarray) -> list[np.ndarray]:
+    """What the device returns for an image, NCHW: a positive depth that follows its pixels, and a confidence map."""
+    depth = 1 + np.resize(np.abs(frame).sum(axis=-1), (1, 1, *GRID))
+    return [depth.astype(np.float32), np.ones((1, 1, *GRID), np.float32)]
 
 
 def test_relative_depth_alignment_recovers_an_inverse_affine_transform(
@@ -80,7 +79,7 @@ def test_queued_depth_matches_synchronous_infer(
     package = tmp_path / "package"
     package.mkdir()
     (package / "depth_anything_3_small_1view_280x504_w8a16_mpk.tar.gz").touch()
-    # Mixed geometry, shrinking and enlarging, and two images past the queue depth.
+    # Mixed geometry, and two images past the queue depth.
     images = _nyu_images(tmp_path, (480, 640), (120, 900), (700, 300), (280, 504), (50, 60), (481, 641))
 
     with inference.DepthAnything3Small1view280x504(package) as model:
@@ -99,11 +98,12 @@ def test_queued_depth_matches_synchronous_infer(
     assert accuracy.mean_scores(iter(queued), len(images)) == accuracy.mean_scores(iter(expected), len(images))
 
 
-def test_baseline_feeds_the_onnx_accuracys_published_input(
+def test_baseline_feeds_the_onnx_a_normalized_center_crop(
     tmp_path: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
     pytest.importorskip("onnxruntime")
-    baseline, preprocess = load_script("baseline_accuracy"), load_script("preprocess")
+    baseline = load_script("baseline_accuracy")
+    # Red follows the source row and green the column, from 0 to 254.
     images = _nyu_images(tmp_path, (480, 640), (700, 300), (50, 60))
     feeds = []
 
@@ -116,9 +116,14 @@ def test_baseline_feeds_the_onnx_accuracys_published_input(
     with contextlib.closing(baseline.predict(SimpleNamespace(run=run), images)) as predictions:
         truths = [truth for _, truth in predictions]
 
-    expected = [preprocess.preprocess_image(image.read_bytes()).transpose(2, 0, 1)[None] for image in images]
-    for feed, published in zip(feeds, expected, strict=True):
-        np.testing.assert_array_equal(feed, published, strict=True)
+    for feed, (height, width) in zip(feeds, ((480, 640), (700, 300), (50, 60)), strict=True):
+        assert (feed.shape, feed.dtype) == ((1, 3, *GRID), np.float32)
+        rgb = (feed[0].transpose(1, 2, 0) * baseline.STD + baseline.MEAN) * 255
+        # The crop spans the full width and the middle rows, with the image's aspect ratio kept.
+        kept = GRID[0] * width / (GRID[1] * height)
+        assert rgb[0, :, 0].mean() == pytest.approx(127 * (1 - kept), abs=6)
+        assert rgb[-1, :, 0].mean() == pytest.approx(127 * (1 + kept), abs=6)
+        assert (rgb[:, 0, 1].mean(), rgb[:, -1, 1].mean()) == pytest.approx((0, 254), abs=6)
     # Each prediction pairs with its own image's ground truth, in selection order.
     for truth, image in zip(truths, images, strict=True):
         np.testing.assert_array_equal(truth, baseline.accuracy.read_ground_truth(image), strict=True)

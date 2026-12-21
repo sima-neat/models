@@ -7,14 +7,19 @@ From the repository root, with the conversion output in converted/:
     python models/densenet_121/scripts/baseline_accuracy.py \
         --model-dir converted --dataset imagenet-2012-val=/path/to/imagenet-2012-val --output results
 
-Use the same images, preprocessing and class ranking as accuracy.py.
+It shares accuracy.py's images, Pillow resize and crop, and class ranking. The host normalizes the crop as Neat does on
+the DevKit.
 """
 
 from __future__ import annotations
 
+import io
+
 import accuracy
-from calibration import CROP, SHORTEST_EDGE, preprocess_image
-from model_report import imagenet_baseline, onnx_baseline
+import numpy as np
+from calibration import CROP, MEAN, SHORTEST_EDGE, STD
+from model_report import imagenet_baseline, onnx_baseline, preproc
+from PIL import Image
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -24,6 +29,15 @@ def main(argv: list[str] | None = None) -> int:
     imagenet_baseline.score(args, accuracy, preprocess_image, conditions)
 
     return 0
+
+
+def preprocess_image(content: bytes) -> np.ndarray:
+    with Image.open(io.BytesIO(content)) as source:
+        image = np.asarray(source.convert("RGB"))
+
+    cropped = preproc.center_crop(image, SHORTEST_EDGE, CROP, interpolation="bicubic")
+
+    return preproc.normalize(cropped, MEAN, STD)
 
 
 if __name__ == "__main__":

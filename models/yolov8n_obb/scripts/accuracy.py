@@ -13,16 +13,15 @@ Evaluation protocol, after Ultralytics oriented-box detection (https://docs.ultr
 Task 1 as the DOTA devkit scores it (https://github.com/CAPTAIN-WHU/DOTA_devkit):
 
 - Split: DOTA-v1.0 val, one whole image per sample, drawn by `subset.sample` when `--limit` is set.
-- Transforms: decode to RGB ignoring EXIF orientation, as the labels do. inference.py cuts each image into
-  Ultralytics' 1024x1024 windows overlapping by 200 pixels, letterboxes each window with fill 114 and scales pixels
-  to [0, 1].
-- Decoding: inference.py decodes each window's DFL heads as the Ultralytics OBB head does and applies Ultralytics'
-  validation NMS: every box-class pair scoring above 0.01, at most the best 30000, Fast-NMS on probabilistic IoU at
-  0.7 within each class, then the best 300. It maps them to original image pixels and merges the windows class by
-  class with Fast-NMS on probabilistic IoU at 0.3.
+- Transforms: decode to RGB ignoring EXIF orientation, as the labels do. Each image is cut into Ultralytics'
+  1024x1024 windows overlapping by 200 pixels. Neat letterboxes each window with fill 114 and scales pixels to [0, 1].
+- Decoding: Neat decodes each window's DFL heads. It keeps the best class of each cell when it scores above 0.01, runs
+  Fast-NMS on probabilistic IoU at 0.7 within each class, then keeps the best 300. The boxes are mapped to original
+  image pixels, and the windows are merged class by class with Fast-NMS on probabilistic IoU at 0.3.
 - Metrics: per-class VOC 2007 11-point AP on polygon IoU, ignoring difficult objects, averaged over the classes with
   labelled objects. dota_obb_map50 is DOTA Task 1 mAP at IoU 0.5.
-- Deviation: dota_obb_map averages the same AP over IoU 0.50 to 0.95, which DOTA Task 1 does not report.
+- Deviations: Ultralytics' validation keeps every class of a cell that scores above 0.01, not only the best one.
+  dota_obb_map averages the same AP over IoU 0.50 to 0.95, which DOTA Task 1 does not report.
 """
 
 from __future__ import annotations
@@ -165,6 +164,15 @@ def score(detections: dict[str, OrientedDetections], label_dir: Path) -> tuple[d
     return metrics, {CLASSES[label]: round(float(table[label, 0]), 4) for label in scored}
 
 
+def select_images(dataset: Path, limit: int | None) -> tuple[list[str], int]:
+    """Return the val image names to score, in sample order, and the number available."""
+    available = sorted(path.name for path in (dataset / IMAGES).glob("*.jpg"))
+    if len(available) != VAL_IMAGES:
+        raise SystemExit(f"expected {VAL_IMAGES} DOTA-v1.0 val images, found {len(available)}")
+
+    return subset.sample(available, limit), len(available)
+
+
 def parse_mpks(values: list[str]) -> Path:
     mpks = dict(value.split("=", 1) for value in values)
     if set(mpks) != {"model"}:
@@ -177,7 +185,7 @@ def predict(model: Yolov8nObb, image_dir: Path, names: list[str]) -> tuple[dict[
     image loading.
 
     Each image runs through infer(), which cuts, runs and merges its windows. Queuing windows here would copy the
-    crop, window decode and merge that infer() owns, so only image decoding runs ahead.
+    window offsets and the merge that infer() owns, so only image decoding runs ahead.
     """
 
     def load_image(name: str) -> np.ndarray:
@@ -219,10 +227,7 @@ def main(argv: list[str] | None = None) -> int:
     mpk = parse_mpks(args.mpk)
 
     image_dir = dataset / IMAGES
-    available = sorted(path.name for path in image_dir.glob("*.jpg"))
-    if len(available) != VAL_IMAGES:
-        raise SystemExit(f"expected {VAL_IMAGES} DOTA-v1.0 val images, found {len(available)}")
-    names = subset.sample(available, args.limit)
+    names, available = select_images(dataset, args.limit)
 
     with model_package("yolov8n_obb", {"model": mpk}) as model_package_dir, Yolov8nObb(model_package_dir) as model:
         detections, tiles, inference_seconds = predict(model, image_dir, names)
@@ -237,7 +242,7 @@ def main(argv: list[str] | None = None) -> int:
                 "metrics": {name: metrics[name] for name in METRICS},
                 "split": "val",
                 "evaluated_samples": len(names),
-                "available_samples": len(available),
+                "available_samples": available,
                 "details": {
                     "tiles": tiles,
                     "detections": sum(len(predicted.scores) for predicted in detections.values()),

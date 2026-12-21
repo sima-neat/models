@@ -43,9 +43,8 @@ class Siglip2VitB16:
     # values from -1 to 1.
     RESIZE_SIZE = 256
     IMAGE_SIZE = 224
-    RESCALE = np.float32(1 / 255)
-    MEAN = np.asarray([0.5, 0.5, 0.5], np.float32)
-    STD = np.asarray([0.5, 0.5, 0.5], np.float32)
+    MEAN = (0.5, 0.5, 0.5)
+    STD = (0.5, 0.5, 0.5)
 
     CONTEXT_TOKENS = 64
     EMBEDDING_SIZE = 768
@@ -67,15 +66,24 @@ class Siglip2VitB16:
         self._tokenizer = self._load_tokenizer(text_assets / "tokenizer.json")
         self._token_table = self._load_token_table(text_assets / "token_embeddings.npy")
 
-        # The CPU prepares both inputs. Neat still quantizes and tessellates them.
-        options = pyneat.ModelOptions()
-        options.preprocess.kind = pyneat.InputKind.Tensor
-        options.preprocess.resize.enable = pyneat.AutoFlag.Off
-        options.preprocess.color_convert.enable = pyneat.AutoFlag.Off
-        options.preprocess.normalize.enable = pyneat.AutoFlag.Off
+        image_options = pyneat.ModelOptions()
+        image_options.preprocess.kind = pyneat.InputKind.Image
+        image_options.preprocess.input_max_width = self.IMAGE_SIZE
+        image_options.preprocess.input_max_height = self.IMAGE_SIZE
+        # Neat scales pixels to [0, 1] before it applies these.
+        image_options.preprocess.normalize.mean = list(self.MEAN)
+        image_options.preprocess.normalize.stddev = list(self.STD)
+        image_options.preprocess.normalize.has_explicit_stats = True
 
-        self.image_encoder = pyneat.Model(str(archives["image_encoder"]), options)
-        self.text_encoder = pyneat.Model(str(archives["text_encoder"]), options)
+        # The CPU looks up the token embeddings. Neat still quantizes and tessellates them.
+        text_options = pyneat.ModelOptions()
+        text_options.preprocess.kind = pyneat.InputKind.Tensor
+        text_options.preprocess.resize.enable = pyneat.AutoFlag.Off
+        text_options.preprocess.color_convert.enable = pyneat.AutoFlag.Off
+        text_options.preprocess.normalize.enable = pyneat.AutoFlag.Off
+
+        self.image_encoder = pyneat.Model(str(archives["image_encoder"]), image_options)
+        self.text_encoder = pyneat.Model(str(archives["text_encoder"]), text_options)
         self._image_runner: Any | None = None
         self._text_runner: Any | None = None
 
@@ -200,12 +208,14 @@ class Siglip2VitB16:
 
     @classmethod
     def image_inputs(cls, image: np.ndarray) -> list[Any]:
-        """Prepare one RGB image on the CPU, the input encode_image() gives the image encoder."""
-        return [pyneat.Tensor.from_numpy(cls.prepare_image(image), copy=True)]
+        """Crop one RGB image on the CPU, the input encode_image() gives the image encoder."""
+        cropped = cls.prepare_image(image)
+
+        return [pyneat.Tensor.from_numpy(cropped, copy=True, image_format=pyneat.PixelFormat.RGB)]
 
     @classmethod
     def prepare_image(cls, image: np.ndarray) -> np.ndarray:
-        """Big Vision's evaluation preprocessing: bilinear resize to 256x256, center crop, values from -1 to 1.
+        """Big Vision's evaluation resize to 256x256 and center crop. Neat scales the crop to -1 to 1.
 
         TensorFlow's resize samples at half-pixel centers without antialiasing and casts back to uint8. Pillow's
         bilinear filter antialiases when it shrinks, so the resize runs in NumPy.
@@ -214,7 +224,7 @@ class Siglip2VitB16:
             image: Nonempty HWC uint8 RGB image.
 
         Returns:
-            Owned float32 [224, 224, 3] HWC image.
+            Owned uint8 [224, 224, 3] RGB image.
         """
         if image.ndim != 3 or image.shape[2] != 3 or image.dtype != np.uint8 or not image.size:
             raise ValueError(f"expected a nonempty HWC uint8 RGB image, got {image.dtype} {image.shape}")
@@ -233,9 +243,9 @@ class Siglip2VitB16:
         resized = np.clip(top + (bottom - top) * dy, 0, 255).astype(np.uint8)
 
         margin = (cls.RESIZE_SIZE - cls.IMAGE_SIZE) // 2
-        cropped = resized[margin : margin + cls.IMAGE_SIZE, margin : margin + cls.IMAGE_SIZE]
 
-        return (cropped.astype(np.float32) * cls.RESCALE - cls.MEAN) / cls.STD
+        # A copy, because PyNeat takes contiguous rows.
+        return resized[margin : margin + cls.IMAGE_SIZE, margin : margin + cls.IMAGE_SIZE].copy()
 
     @staticmethod
     def _find_mpks(model_package_dir: Path) -> dict[str, Path]:

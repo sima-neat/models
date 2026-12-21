@@ -119,8 +119,17 @@ def validate_benchmark_declarations(model: dict[str, Any], directory: Path) -> N
         profile.get("benchmark_baseline") for profile in model["build_profiles"]
     ):
         raise ValidationError(f"{directory}: performance.samples needs a build profile with a benchmark_baseline")
-    datasets = {dataset["id"] for dataset in model.get("accuracy", {}).get("datasets", {}).values()}
-    _validate_reference_metrics(model.get("reference_metrics", []), datasets, directory)
+    datasets = model.get("accuracy", {}).get("datasets", {})
+    # A PyNeat accuracy.py takes one --limit for all its datasets, so run_model_accuracy.sh passes it one count. A
+    # dataset without samples is scored whole: check-accuracy-samples fails a run that capped it.
+    declared_samples = {pin["samples"] for pin in datasets.values() if "samples" in pin}
+    if benchmark_runner(model) == "pyneat" and len(declared_samples) > 1:
+        declared = ", ".join(f"{name}: {pin['samples']}" for name, pin in datasets.items() if "samples" in pin)
+        raise ValidationError(
+            f"{directory}: accuracy datasets declare different samples ({declared}); a PyNeat accuracy.py takes one "
+            "--limit, so every dataset that declares samples declares the same one"
+        )
+    _validate_reference_metrics(model.get("reference_metrics", []), {pin["id"] for pin in datasets.values()}, directory)
 
 
 def _validate_reference_metrics(entries: list[dict[str, Any]], datasets: set[str], directory: Path) -> None:

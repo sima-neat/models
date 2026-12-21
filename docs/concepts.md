@@ -189,12 +189,16 @@ Example: `models/resnet_50/tests/tests.yaml` records 1508.0 as the expected
 A reference score is the accuracy of the source model before compilation, which
 `reference_metrics` in `model.yaml` records. For an ONNX model it is the FP32 baseline
 that `scripts/baseline_accuracy.py` measured on the package's own inputs and a person
-reviewed (`origin: baseline`). Validation and the DevKit accuracy test fail a build profile
-more than 8% below it, and the model browser compares DevKit scores with it
-([comment out a variant far below its reference score](adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)).
-Scores the source model's authors published (`origin: published`) stay in `model.yaml`
-as diagnostics of conversion, surgery or runtime differences. An ONNX model's checks
-never use them, and the browser never shows them.
+reviewed (`origin: baseline`). For an LLM or VLM the same script measures the original
+checkpoint in BF16 ([GenAI baseline](local-accuracy-development.md#genai-baseline)).
+Validation and the DevKit accuracy test fail a build profile more than 8% below it, and
+the model browser compares DevKit scores with it ([comment out a variant far below its
+reference
+score](adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)). Scores
+the source model's authors published (`origin: published`) stay in `model.yaml` as
+diagnostics of conversion, surgery or runtime differences. An ONNX model's checks never
+use them, and the browser never shows them. A model that is not ONNX falls back to the
+published score for the evaluated split until it has a baseline.
 
 A reference score is not a regression expectation: `tests/tests.yaml` records each
 build's measured DevKit scores, and the accuracy test fails a score more than 5% below

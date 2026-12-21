@@ -84,7 +84,7 @@ def test_each_pair_runs_side_by_side_and_scores_average_over_pairs(
     tmp_path: Path, pyneat_runners: Callable, load_script: Callable[[str], ModuleType]
 ) -> None:
     runners = pyneat_runners(lambda frame: [next(disparities).reshape(1, *VIEW, 1)])
-    accuracy, scene_flow = load_script("accuracy"), load_script("scene_flow")
+    accuracy = load_script("accuracy")
     dataset = tmp_path / "scene_flow"
     sparse, dense, _ = _test_list(dataset, accuracy.TEST_LIST)
     # The first pair's disparity is 4 px off its 10 counted pixels; the other two are 1 px off every pixel.
@@ -96,11 +96,10 @@ def test_each_pair_runs_side_by_side_and_scores_average_over_pairs(
         ["--mpk", f"model={mpk}", "--dataset", f"scene-flow-val={dataset}", "--output", str(tmp_path / "output")]
     )
 
-    # The left view fills the first 960 columns of the frame and the right view the rest, each ImageNet-normalized.
+    # The left view fills the first 960 columns of the frame and the right view the rest, as RGB pixels for Neat.
     frames = [frame for (frame,) in runners[0].inputs]
-    assert [(frame.shape, frame.dtype) for frame in frames] == [((540, 1920, 3), np.float32)] * 3
-    np.testing.assert_allclose(frames[0][0, 959], (60 / 255 - scene_flow.MEAN) / scene_flow.STD, rtol=1e-6)
-    np.testing.assert_allclose(frames[0][0, 960], (90 / 255 - scene_flow.MEAN) / scene_flow.STD, rtol=1e-6)
+    assert [(frame.shape, frame.dtype) for frame in frames] == [((540, 1920, 3), np.uint8)] * 3
+    assert (frames[0][0, 959].tolist(), frames[0][0, 960].tolist()) == ([60] * 3, [90] * 3)
     report = json.loads((tmp_path / "output/model-report.json").read_text(encoding="utf-8"))
     result = report["datasets"]["scene-flow-val"]
     assert (result["split"], result["evaluated_samples"], result["available_samples"]) == ("test", 3, 3)
@@ -113,7 +112,7 @@ def test_queued_disparities_match_synchronous_infer_and_the_fp32_frames(
     tmp_path: Path, pyneat_runners: Callable, load_script: Callable[[str], ModuleType]
 ) -> None:
     runners = pyneat_runners(_disparity)
-    accuracy, inference = load_script("accuracy"), load_script("inference")
+    accuracy, inference, scene_flow = (load_script(name) for name in ("accuracy", "inference", "scene_flow"))
     package = tmp_path / "package"
     package.mkdir()
     (package / "lightstereo_m_w16a16_mpk.tar.gz").touch()
@@ -128,10 +127,11 @@ def test_queued_disparities_match_synchronous_infer_and_the_fp32_frames(
             left, right = (accuracy.read_view(tmp_path / name) for name in pair[:2])
             expected.append(model.infer(left, right))
 
-    # The queued frames are the frames the FP32 baseline scores, in list order.
+    # The queued frames, once normalized, are the frames the FP32 baseline scores, in list order.
     for (received,), pair in zip(runners[0].inputs, pairs, strict=True):
         frame, _ = accuracy.read_pair(tmp_path, pair)
-        np.testing.assert_array_equal(received, frame, strict=True)
+        normalized = (received.astype(np.float32) / np.float32(255) - scene_flow.MEAN) / scene_flow.STD
+        np.testing.assert_array_equal(normalized, frame, strict=True)
     assert len(queued) == len(expected)
     for (disparity, truth), synchronous in zip(queued, expected):
         np.testing.assert_array_equal(disparity, synchronous, strict=True)

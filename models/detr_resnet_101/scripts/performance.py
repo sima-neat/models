@@ -1,6 +1,7 @@
 r"""Benchmark one compiled DETR ResNet-101 MPK on a COCO image in a 720p frame and save its report.
 
-Core's benchmark times the configured model, from Neat's preprocessing through its native DETR box decoder.
+One sample is one infer() call: Neat's preprocessing, the model, Neat's native DETR box decoder, and the detections
+copied to NumPy without the class indices COCO leaves unused.
 
 Set up the DevKit shell as in step 7 of docs/getting-started.md. Run from /media/nvme/neat-tests/detr_resnet_101.
 
@@ -21,10 +22,10 @@ from pathlib import Path
 
 import model_report
 import numpy as np
-import pyneat
 from inference import DetrResnet101
 from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH, letterbox_to_720p, read_rgb
 from model_inputs.package import model_package
+from model_report.pipeline import benchmark_pipeline
 
 IMAGES = "val2017"
 
@@ -58,25 +59,21 @@ def load_inputs(dataset_dir: Path) -> tuple[Path, np.ndarray]:
 
 
 def benchmark(detr: DetrResnet101, frame: np.ndarray, image_name: str) -> model_report.Report:
-    """Core's benchmark of the configured model on the frame, from Neat's preprocessing through its box decoder."""
-    options = pyneat.BenchmarkOptions()
-    options.num_samples = 1_000
-    options.min_duration_ms = 60_000
-    options.include_mla_layer_stats = True
-    options.include_mla_stage_stats = True
-    options.inputs = [detr.frame_tensor(frame)]
-
+    """Time infer() on the frame, one complete set of detections at a time."""
     postprocess = detr.model.info().selection.selected_post_kind
+    workload = (
+        f"{image_name} in a {FRAME_WIDTH}x{FRAME_HEIGHT} RGB frame, Neat preprocessing, "
+        f"DETR box decoder, top {detr.top_k} above {detr.score_threshold}, {postprocess} post-processing, and the "
+        "detections copied to NumPy, validated and filtered to the COCO categories in use. "
+        "Not timed: CPU image decoding and 720p letterboxing."
+    )
 
-    return model_report.from_performance(
-        detr.model.benchmark(options),
-        {"model": detr.model},
-        workload=(
-            f"{image_name} in a {FRAME_WIDTH}x{FRAME_HEIGHT} RGB frame, Neat preprocessing, "
-            f"DETR box decoder, top {detr.top_k} above {detr.score_threshold}, {postprocess} post-processing. "
-            "Not timed: CPU image decoding and 720p letterboxing, unpacking detections, copying them to NumPy, "
-            "validating them and dropping unused COCO categories."
-        ),
+    return benchmark_pipeline(
+        lambda: detr.infer(frame),
+        detr.model,
+        close=detr.close,
+        workload=workload,
+        inputs=[detr.frame_tensor(frame)],
     )
 
 
@@ -90,8 +87,7 @@ def main(argv: list[str] | None = None) -> None:
             # The class's output checks stop the stage before timing if the runner fails.
             detr.infer(frame)
 
-        # The runner is closed, so Core's benchmark has the MLA to itself.
-        report = benchmark(detr, frame, f"{args.dataset_id} {image.name}")
+            report = benchmark(detr, frame, f"{args.dataset_id} {image.name}")
 
     report.save(args.output)
 

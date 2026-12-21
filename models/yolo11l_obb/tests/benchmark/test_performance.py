@@ -19,11 +19,10 @@ def test_performance_records_the_execution_plan_the_browser_draws(performance: d
     assert plan["nodes"] and plan["edges"]
 
 
-def test_execution_plan_takes_the_prepared_window(performance: dict[str, Any]) -> None:
+def test_execution_plan_takes_the_window_image(performance: dict[str, Any]) -> None:
     (component,) = performance["components"].values()
-    (tensor,) = component["execution_plan"]["edges"][0]["tensors"]
-    assert tensor["shape"] == [1, 1024, 1024, 3]
-    assert tensor["dtype"] == "float32"
+    (image,) = component["execution_plan"]["edges"][0]["tensors"]
+    assert image["shape"] == [1, 1024, 1024, 3]
 
 
 def test_mla_stats_collected(performance: dict[str, Any]) -> None:

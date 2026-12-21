@@ -335,6 +335,12 @@ def test_benchmark_declaration_requires_its_script(tmp_path: Path, stage: str) -
         ("accuracy", {"required_metrics": ["top1_accuracy"]}, "'required_metrics' was unexpected"),
         ("accuracy", {"build_profiles": ["other"]}, "accuracy names unknown build profiles: other"),
         ("accuracy", {"datasets": [DATASET, DATASET]}, "accuracy lists a dataset twice"),
+        # A PyNeat accuracy.py takes one --limit, so the datasets that set samples share one value.
+        (
+            "accuracy",
+            {"datasets": [{**DATASET, "samples": 50}, {**DATASET, "variant": "val", "samples": 20}]},
+            r"accuracy datasets declare different samples \(imagenet-2012-mini: 50, imagenet-2012-val: 20\)",
+        ),
         # Published scores live in the top-level reference_metrics.
         ("accuracy", {"reference": {"top1_accuracy": 0.5}}, "'reference' was unexpected"),
         # metrics.json says which metrics every performance report holds.
@@ -486,8 +492,8 @@ def _baseline(**settings) -> dict:
     }
 
 
-def test_a_baseline_sits_beside_a_published_score_of_its_dataset(tmp_path: Path) -> None:
-    baseline = _baseline()
+@pytest.mark.parametrize("baseline", [_baseline(), _baseline(conditions="BF16 on GPU")], ids=["FP32", "BF16"])
+def test_a_baseline_sits_beside_a_published_score_of_its_dataset(tmp_path: Path, baseline: dict) -> None:
     directory, authored = _benchmarked_model(tmp_path, "accuracy")
     (directory / baseline["script"]).write_text("", encoding="utf-8")
     published = _reference_metrics(dataset={"id": "imagenet-2012", "split": "mini"}, metrics={"top1_accuracy": 0.6})
@@ -557,6 +563,8 @@ def test_reference_metrics_accept_scores_of_known_metrics() -> None:
         ([_reference_metrics(script="scripts/baseline_accuracy.py")], "should not be valid"),
         ([_baseline(source="https://example.com/card")], "should not be valid"),
         ([_baseline(script="scripts/other.py")], "scripts/baseline_accuracy.py"),
+        ([_baseline(script="scripts/fp32_baseline_accuracy.py")], "scripts/baseline_accuracy.py"),
+        ([_baseline(origin="fp32_baseline")], "'fp32_baseline' is not one of"),
         ([_baseline(origin="measured")], "'measured' is not one of"),
         ([_reference_metrics(accuracy_gate=False)], "'note' is a required property"),
         ([_reference_metrics(accuracy_gate="no", note="Different decoder.")], "is not of type 'boolean'"),

@@ -16,7 +16,7 @@ One 224×224×3 (height, width, channel) RGB image, with values from −1 to 1.
 
 Preprocessing:
 
-1. Resize to 224×224 with bilinear resampling, without keeping the aspect ratio.
+1. Resize to 224×224 with antialiased bilinear resampling, without keeping the aspect ratio.
 2. Divide by 255.
 3. Subtract (0.5, 0.5, 0.5) from the red, green, and blue channels.
 4. Divide them by (0.5, 0.5, 0.5).

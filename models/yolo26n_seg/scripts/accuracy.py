@@ -13,16 +13,17 @@ Evaluation protocol, after Ultralytics segmentation validation (https://docs.ult
 the COCO detection evaluation (https://cocodataset.org/#detection-eval):
 
 - Split: COCO 2017 val, one image per sample, drawn by `subset.sample` when `--limit` is set.
-- Transforms: decode to RGB ignoring EXIF orientation, as the annotations do. inference.py letterboxes each image
-  to the 640x640 input with fill 114 and scales pixels to [0, 1].
-- Decoding: inference.py keeps the 300 anchors with the best class score, then the best 300 anchor/class pairs
-  among them scoring above 0.001, as the exported end-to-end head and Ultralytics' validation do, with no NMS.
-  Masks are cropped and resized to the original image as Ultralytics' process_mask_native and scale_masks do.
-  This script encodes them as COCO RLE.
+- Transforms: decode to RGB ignoring EXIF orientation, as the annotations do. Neat letterboxes each frame to the
+  640x640 input and scales pixels to [0, 1].
+- Decoding: Neat's YoloV26Seg box decoder selects the highest-scoring class per cell, then keeps up to 300
+  detections scoring at least 0.001, with no NMS. Boxes are whole original-image pixels. Each 160x160 mask is
+  resampled bilinearly to the original image, cut to its box, thresholded at 0.5 and encoded as COCO RLE.
 - Metrics: COCOeval segm AP and AR at maxDets 1, 10 and 100, and bbox AP, both from one result set, over every
   sampled image, including images without a detection.
-- Deviation: Ultralytics validates rectangular batches padded to a stride multiple. Here every image fills the
-  square 640x640 input that `infer()` uses.
+- Deviations: Ultralytics validates rectangular batches padded to a stride multiple. Here every frame fills the
+  square 640x640 input that `infer()` uses. Ultralytics ranks cell-class pairs, so one cell can carry several
+  labels, and resizes mask logits to the input before it crops them. One label per cell, whole-pixel boxes and
+  probabilities cropped at 160x160 can change AP and AR.
 """
 
 from __future__ import annotations
@@ -80,11 +81,11 @@ METRICS = {
     "bbox": {"coco_box_map": "AP_all", "coco_box_ap50": "AP_50"},
 }
 MAX_DETECTIONS = [1, 10, 100]
-# Images decode and letterbox on worker threads while the MPK runs. OpenCV releases the GIL while it works.
+# Decode images on worker threads while Neat processes the queued frames.
 WORKERS = 4
 PREFETCH = 8
-# Mask decoding is per-detection Python work. 8 processes keep up with inference on the board's 16 cores.
-DECODERS = 8
+# Restoring and encoding up to 300 masks per image is Python work, so it runs in processes beside inference.
+MASK_WORKERS = 8
 # Overlap transfers with execution while retaining at most four submitted inputs.
 QUEUE_DEPTH = 4
 PULL_TIMEOUT_MS = 120_000
@@ -156,42 +157,38 @@ def run_lengths(region: np.ndarray, top: int, left: int, height: int, width: int
     return np.diff(changes, prepend=0).tolist()
 
 
-def coco_results(outputs: list[np.ndarray], record: dict, categories: np.ndarray) -> list[dict]:
-    """Decode one image's head outputs with the model's decoder and return its COCO results, each with an RLE mask.
-
-    Runs in a decoder process, so it takes owned copies of the outputs.
-    """
+def coco_results(boxes: np.ndarray, input_masks: np.ndarray, record: dict, categories: np.ndarray) -> list[dict]:
+    """Restore one image's masks with the model's own step and return its COCO results, each with an RLE mask."""
     width, height = record["width"], record["height"]
-    segmentations = Yolo26nSeg.decode(outputs, width, height)
+    masks = Yolo26nSeg.restore_masks(boxes, input_masks, width, height)
 
+    corners = boxes[:, :4].astype(int).tolist()
     rles = [
-        {"size": [height, width], "counts": run_lengths(mask.pixels, mask.top, mask.left, height, width)}
-        for mask in segmentations.masks
+        {"size": [height, width], "counts": run_lengths(mask, y1, x1, height, width)}
+        for mask, (x1, y1, _, _) in zip(masks, corners, strict=True)
     ]
-    masks = mask_util.frPyObjects(rles, height, width) if rles else []
+    encoded = mask_util.frPyObjects(rles, height, width) if rles else []
 
     return [
         {
             "image_id": record["id"],
-            "category_id": int(categories[class_id]),
-            "bbox": [float(x1), float(y1), float(x2 - x1), float(y2 - y1)],
+            "category_id": int(categories[int(class_id)]),
+            "bbox": [x1, y1, x2 - x1, y2 - y1],
             "score": float(score),
-            "segmentation": mask,
+            "segmentation": rle,
         }
-        for (x1, y1, x2, y2), score, class_id, mask in zip(
-            segmentations.boxes, segmentations.scores, segmentations.class_ids, masks, strict=True
-        )
+        for (x1, y1, x2, y2), (score, class_id), rle in zip(corners, boxes[:, 4:], encoded, strict=True)
     ]
 
 
 def predict(
     model: Yolo26nSeg, image_dir: Path, records: list[dict], categories: np.ndarray
 ) -> tuple[list[dict], float]:
-    """Queue images on the model's configured runner, decode them in worker processes and time the loop.
+    """Queue frames on the model's configured runner, restore masks in worker processes and time the loop.
 
-    The runner returns results in push order, so each result belongs to the oldest image in flight. Decoded results
-    are collected in the same order. The timed loop includes image loading, runner startup, inference, decoding and
-    the decoder processes' startup and shutdown.
+    The runner returns results in push order, so each result belongs to the oldest frame in flight. COCO results
+    are collected in the same order. The timed loop includes image loading, runner startup, inference, mask
+    restoration and the worker processes' startup and shutdown.
     """
 
     def load_image(record: dict) -> np.ndarray:
@@ -202,22 +199,21 @@ def predict(
         if image.shape[:2] != annotated:
             raise ValueError(f"{record['file_name']} decodes to {image.shape[:2]}, annotated as {annotated}")
 
-        return model.prepare_image(image)
+        return image
 
     def collect() -> None:
-        # Keep the input tensor until its result arrives: the runner may still read it.
+        # Keep the frame tensor until its result arrives: the runner may still read it.
         record, _ = in_flight.popleft()
         sample = runner.pull(PULL_TIMEOUT_MS)
         if sample is None or not sample.tensors:
             raise RuntimeError(f"no result for image {record['id']} within {PULL_TIMEOUT_MS} ms")
 
-        # Copies, because the runner reuses its output buffers while a decoder process may still read them.
-        outputs = [output.to_numpy(copy=True) for output in sample.tensors]
-        decoding.append(decoders.submit(coco_results, outputs, record, categories))
-        if len(decoding) > 2 * DECODERS:
-            image_results.append(decoding.popleft().result())
+        boxes, input_masks = model.detections(sample.tensors, record["width"], record["height"])
+        restoring.append(workers.submit(coco_results, boxes, input_masks, record, categories))
+        if len(restoring) > 2 * MASK_WORKERS:
+            image_results.append(restoring.popleft().result())
 
-        count = len(image_results) + len(decoding)
+        count = len(image_results) + len(restoring)
         if count == 1 or count % 250 == 0 or count == total:
             ms_per_image = (time.monotonic() - started) * 1000 / count
             log(f"{count}/{total} images, {ms_per_image:.0f} ms/image")
@@ -227,7 +223,7 @@ def predict(
 
     image_results: list[list[dict]] = []
     in_flight = deque()
-    decoding = deque()
+    restoring = deque()
     total = len(records)
     runner = None
 
@@ -235,9 +231,9 @@ def predict(
     try:
         spawn = multiprocessing.get_context("spawn")
         images = prefetched(load_image, records)
-        with ProcessPoolExecutor(DECODERS, mp_context=spawn) as decoders, contextlib.closing(images):
+        with ProcessPoolExecutor(MASK_WORKERS, mp_context=spawn) as workers, contextlib.closing(images):
             for record, image in zip(records, images, strict=True):
-                tensor = pyneat.Tensor.from_numpy(image, copy=True)
+                tensor = model.frame_tensor(image)
                 if runner is None:
                     runner = model.model.build([tensor], run_options=options)
 
@@ -253,8 +249,8 @@ def predict(
                 while in_flight:
                     collect()
 
-            while decoding:
-                image_results.append(decoding.popleft().result())
+            while restoring:
+                image_results.append(restoring.popleft().result())
 
         elapsed = time.monotonic() - started
     finally:
