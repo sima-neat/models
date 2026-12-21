@@ -18,7 +18,6 @@ def test_workflow_keeps_the_dataset_role_out_of_model_execution():
     assert set(workflow[True]) == {"workflow_dispatch"}
     assert workflow[True]["workflow_dispatch"]["inputs"]["environment"]["default"] == "production"
     job = workflow["jobs"]["reference"]
-    assert {"gpu", "amd64", "runner-market-on-demand"} <= set(job["runs-on"])
     assert "AWS_ACCESS_KEY_ID" not in job["env"]
     (reader,) = [step for step in job["steps"] if step.get("id") == "reader"]
     assert not reader["with"]["output-env-credentials"]
@@ -28,6 +27,42 @@ def test_workflow_keeps_the_dataset_role_out_of_model_execution():
     (upload,) = [step for step in job["steps"] if "upload-artifact" in step.get("uses", "")]
     assert upload["if"] == "inputs.mode == 'score'"
     assert upload["with"]["path"].splitlines() == ["reference/reference-metrics.yaml", "reference/reference.json"]
+
+
+def test_reference_job_names_the_cpu_and_gpu_runners():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/vulcan-model-reference-accuracy.yml").read_text())
+    runs_on = workflow["jobs"]["reference"]["runs-on"]
+    assert '["self-hosted","linux","arm64","{0}","ubuntu","default"]' in runs_on
+    assert '["self-hosted","linux","amd64","{0}","gpu","runner-market-on-demand","{1}"]' in runs_on
+
+
+@pytest.mark.parametrize(("mode", "succeeds"), [("datasets", True), ("validate", False), ("score", False)])
+def test_only_model_execution_requires_a_gpu(tmp_path, mode, succeeds):
+    for path, text in {
+        "bin/nvidia-smi": "#!/bin/sh\nexit 9\n",
+        "bin/python": "#!/bin/sh\necho profile=w8a8\n",
+        "scripts/install_dataset_registry.sh": "#!/bin/sh\n",
+        "models/example/scripts/baseline_accuracy.py": "",
+    }.items():
+        file = tmp_path / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text)
+        file.chmod(0o755)
+    output = tmp_path / "output"
+    env = dict(
+        os.environ,
+        PATH=f"{tmp_path / 'bin'}:{os.environ['PATH']}",
+        MODEL_ID="example",
+        MODE=mode,
+        RUNNER_TEMP=str(tmp_path),
+        DATASET_REGISTRY_ENVIRONMENT="staging",
+        GITHUB_OUTPUT=str(output),
+    )
+
+    result = subprocess.run([ROOT / "scripts/prepare_reference_accuracy.sh"], cwd=tmp_path, env=env)
+
+    assert result.returncode == (0 if succeeds else 9)
+    assert output.exists() == succeeds
 
 
 @pytest.mark.parametrize("mode", ["validate", "score"])

@@ -422,15 +422,16 @@ source changes to `conversion` there.
 ## Reference accuracy
 
 `vulcan-model-reference-accuracy.yml` runs one model's `scripts/baseline_accuracy.py`
-on an On-Demand GPU. Dispatch by name works once the workflow is on the default
+on the ARM64 CPU runner for dataset checks and an on-demand GPU for validation and scoring.
+Dispatch by name works once the workflow is on the default
 branch. To test it earlier, temporarily add `workflow_call` and a caller on the
 feature branch, and remove both before merge.
 
 | Input | Meaning |
 | --- | --- |
-| `environment` | Whose GPU, dataset registry and roles the run uses. Default `production`. |
+| `environment` | Whose runner, dataset registry and roles the run uses. Default `production`. |
 | `model` | The model directory ID. |
-| `mode` | `datasets` stops after unpacking the pinned archives. `validate` also loads the model and prepares a small input. `score` runs the declared evaluation. |
+| `mode` | `datasets` stops after unpacking the pinned archives and needs only a CPU. `validate` loads the model and prepares a small input on a GPU. `score` runs the declared evaluation on a GPU. |
 | `large_gpu` | 48 GB of GPU memory in place of 24 GB. Select it for a checkpoint with `parameter_count_billion` of 8 or more. |
 
 The config job resolves the environment. The reference job selects the first
@@ -448,8 +449,8 @@ The model's format decides what the script scores:
   first. ResNet-50, which has no conversion, fetches its pinned graph directly.
   A `score` run validates a small input before it scores the full selection with CUDA.
 - A checkpoint run loads the pinned Hugging Face checkpoint. A gated checkpoint needs
-  the read token of an approved account, which only the baseline step receives. Run
-  `validate` before `score`.
+  the read token of an approved account, which only the baseline step receives. `score`
+  does not validate a checkpoint first, so run `validate` before it.
 
 Only `score` uploads `reference.json` and `reference-metrics.yaml`. Both hold
 aggregates only. Keep generated answers local. Check the model, dataset, sample
@@ -646,7 +647,7 @@ from a push to this repository or a manual dispatch.
 | `stage` and `promoted` | GitHub-hosted | none | the publisher role, for production registry reads only |
 | Benchmark on DevKit | DevKit | `performance.py`, `accuracy.py`, and the benchmark tests | the dataset reader role, passed only to the caching step, which runs no model code |
 | `publish` (benchmark workflow) | GitHub-hosted | none | the publisher role |
-| `reference` | self-hosted GPU | `baseline_accuracy.py` on a verified ONNX bundle or pinned checkpoint. | Dataset reader credentials only while unpacking. The Hugging Face token only for checkpoint evaluation. |
+| `reference` | self-hosted CPU for datasets, GPU for validation and scoring | `baseline_accuracy.py` on a verified ONNX bundle or pinned checkpoint. | Dataset reader credentials only while unpacking. The Hugging Face token only for checkpoint evaluation. |
 | `convert` | self-hosted | `convert.py` and the conversion tests | the publisher role, assumed after conversion and its tests |
 | Publish jobs of the release state, branch lifecycle, and Main metadata workflows | GitHub-hosted | none | the publisher role of their target |
 | Package and browser publish jobs | set by the shared workflows in `sima-neat/.github` | none in this repository | the role this repository passes as `role_to_assume` |
