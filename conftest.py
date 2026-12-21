@@ -157,9 +157,9 @@ def declared_source(model_dir: Path) -> dict[str, Any]:
 
 @pytest.fixture
 def declared_sample_scored(model_dir: Path) -> Callable[..., None]:
-    """Assert that a dataset's accuracy report scored the sample model.yaml's accuracy.samples declares, clamped to
-    the dataset's size, less the recordings the script left out."""
-    declared = load_model(model_dir)["accuracy"]["samples"]
+    """Assert that a dataset's accuracy report scored the samples model.yaml's accuracy datasets declare, clamped to
+    the dataset's size, less the recordings the script left out. The script takes them as its one --limit."""
+    (declared,) = {pin["samples"] for pin in load_model(model_dir)["accuracy"]["datasets"].values() if "samples" in pin}
 
     def check(accuracy: dict[str, Any], dataset_name: str, available: int, left_out: int = 0) -> None:
         dataset = accuracy["datasets"][dataset_name]

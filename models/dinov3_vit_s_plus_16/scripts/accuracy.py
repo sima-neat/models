@@ -4,7 +4,7 @@ The model returns embeddings, not classes. Each evaluated image takes the class 
 images vote for: leave-one-out k-NN on the class embeddings, with the 20 neighbours and the 0.07 temperature of
 DINO's k-NN evaluation (eval_knn.py in facebookresearch/dino). Because an image's neighbours are the other evaluated
 images, --limit draws a seeded sample of whole classes and scores all their validation images. model.yaml's
-accuracy.samples sets it to 5,000 images, all 50 of 100 classes, which keeps a DevKit run short. Published k-NN
+model.yaml sets it to 5,000 images, all 50 of 100 classes, which keeps a DevKit run short. Published k-NN
 scores cover all 1,000 classes and take their neighbours from the ImageNet train set, so this score is not
 comparable with them.
 """

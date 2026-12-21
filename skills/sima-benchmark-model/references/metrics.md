@@ -118,10 +118,15 @@ a value outside its bounds.
 | `abs_rel` | depth estimation on NYU Depth V2 | ratio, no upper bound | lower |
 | `epe`, `d1_all` | stereo depth on Scene Flow | px, % | lower |
 | `wer`, `wer_as_written`, `cer` | automatic speech recognition on FLEURS | ratio, no upper bound | lower |
+| `gsm8k_exact_match` | text generation on GSM8K, by a language model | ratio | higher |
+| `realworldqa_accuracy` | visual question answering on RealWorldQA, by a vision-language model | ratio | higher |
+| `ifeval_prompt_strict_accuracy` | instruction following on IFEval, by a language model | ratio | higher |
+| `ocrbench_accuracy` | text recognition and text questions on OCRBench, by a vision-language model | ratio | higher |
+| `mmstar_accuracy` | multiple-choice questions about images on MMStar, by a vision-language model | ratio | higher |
 
 ## Language model metrics
 
-Language and vision-language models report these per workload instead:
+For performance, language and vision-language models report these per workload instead:
 `ttft_ms` (time to first token, ms, lower), `prefill_tps` (tokens/s, higher),
 `decode_tps` (generation speed, tokens/s, higher), `draft_contribution_pct` (%,
 higher), and `decode_speedup` (×, higher).

@@ -45,4 +45,5 @@ build_profiles:
       model:
         parameters: {precision: a16w4, max_num_tokens: 4096, language_group_size: 128}
 
+# Accuracy withheld pending #1683. GSM8K scored 50/80 against BF16's 55/80 (9.1% loss).
 performance: {}
