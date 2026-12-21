@@ -2,11 +2,15 @@
 
 Cut before upstream score sigmoid, concatenation, flattening and grid decode. Preserve the original
 backbone, including Focus: no performance benefit is assumed from rewriting an already-supported stem.
+
+convert.py calls prepare_model on the checked export. compile.py and baseline_accuracy.py read the interface
+constants.
 """
 
 from pathlib import Path
 
 import onnx
+from utils import surgery_helpers as graph
 
 INPUT = "images"
 IMAGE_SIZE = 640
@@ -28,58 +32,40 @@ OUTPUTS = list(OUTPUT_SHAPES)
 
 
 def prepare_model(source: Path, output_dir: Path) -> Path:
-    from onnxsim import simplify
-
+    """Write the checked export, cut at its nine raw heads, to output_dir and return its path."""
     output_dir.mkdir(parents=True, exist_ok=True)
+
     model = onnx.load(source)
     onnx.checker.check_model(model)
-    _require(_shapes(model.graph.input) == {INPUT: INPUT_SHAPE}, f"inputs {_shapes(model.graph.input)}")
-    _require(_shapes(model.graph.output) == SOURCE_OUTPUT_SHAPES, f"outputs {_shapes(model.graph.output)}")
-    # Prediction weights are stable upstream names; derive their Conv outputs instead of guessing node indices.
-    for output, weight in HEADS.items():
+    graph.require(graph.shapes(model.graph.input) == {INPUT: INPUT_SHAPE}, f"inputs {graph.shapes(model.graph.input)}")
+    graph.require(
+        graph.shapes(model.graph.output) == SOURCE_OUTPUT_SHAPES, f"outputs {graph.shapes(model.graph.output)}"
+    )
+
+    cut_at_raw_heads(model)
+    model = graph.fold_static_controls(model, INPUT, INPUT_SHAPE)
+
+    model = onnx.shape_inference.infer_shapes(model, strict_mode=True)
+    onnx.checker.check_model(model, full_check=True)
+    graph.require(graph.shapes(model.graph.output) == OUTPUT_SHAPES, "unexpected raw-head shapes")
+
+    path = output_dir / "yolox_l_heads.onnx"
+    onnx.save(model, path)
+
+    return path
+
+
+def cut_at_raw_heads(model: onnx.ModelProto) -> None:
+    """Make the nine prediction convolutions the model's only outputs, named and ordered as OUTPUT_SHAPES."""
+    # Prediction weights are stable upstream names. Derive their Conv outputs instead of guessing node indices.
+    for name, weight in HEADS.items():
         candidates = [node for node in model.graph.node if node.op_type == "Conv" and node.input[1] == weight]
-        _require(len(candidates) == 1, f"expected one prediction Conv using {weight}")
-        old = candidates[0].output[0]
-        for node in model.graph.node:
-            for names in (node.input, node.output):
-                for index, name in enumerate(names):
-                    if name == old:
-                        names[index] = output
+        graph.require(len(candidates) == 1, f"expected one prediction Conv using {weight}")
+        graph.rename_value(model, candidates[0].output[0], name)
+
     del model.graph.output[:]
     model.graph.output.extend(
         onnx.helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape) for name, shape in OUTPUT_SHAPES.items()
     )
-    _prune(model)
+    graph.prune(model)
     del model.graph.value_info[:]
-    # Fold static Slice/Resize controls without changing the backbone's data-dependent computation.
-    model, valid = simplify(model, perform_optimization=False, overwrite_input_shapes={INPUT: INPUT_SHAPE})
-    _require(valid, "onnxsim could not validate constant folding")
-    model = onnx.shape_inference.infer_shapes(model, strict_mode=True)
-    onnx.checker.check_model(model, full_check=True)
-    _require(_shapes(model.graph.output) == OUTPUT_SHAPES, "unexpected raw-head shapes")
-    output = output_dir / "yolox_l_heads.onnx"
-    onnx.save(model, output)
-    return output
-
-
-def _require(condition, message):
-    if not condition:
-        raise ValueError(f"Unsupported YOLOX graph: {message}")
-
-
-def _shapes(values):
-    return {value.name: [d.dim_value for d in value.type.tensor_type.shape.dim] for value in values}
-
-
-def _prune(model):
-    needed = {value.name for value in model.graph.output}
-    kept = []
-    for node in reversed(model.graph.node):
-        if any(name in needed for name in node.output):
-            kept.append(node)
-            needed.update(node.input)
-    del model.graph.node[:]
-    model.graph.node.extend(reversed(kept))
-    initializers = [value for value in model.graph.initializer if value.name in needed]
-    del model.graph.initializer[:]
-    model.graph.initializer.extend(initializers)

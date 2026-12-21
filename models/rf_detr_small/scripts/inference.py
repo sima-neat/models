@@ -18,7 +18,7 @@ from typing import Any
 import cv2
 import numpy as np
 
-# The FP32 baseline uses the proposal selection and box decoding on hosts without PyNeat.
+# The FP32 baseline uses proposal selection and box decoding on hosts without PyNeat.
 try:
     import pyneat
 except ModuleNotFoundError as error:
@@ -37,6 +37,11 @@ class RfDetrSmall:
     UNUSED_CATEGORIES = (0, 12, 26, 29, 30, 45, 66, 68, 69, 71, 83)
     # RF-DETR keeps this many highest-scoring box-class pairs before it drops unused categories and low scores.
     RANKED_PAIRS = 300
+    # Keep low-confidence detections for COCO recall.
+    SCORE_THRESHOLD = 0.001
+    # Neat's DetrFocal BoxDecode returns integer corners, so a 65,536x65,536 virtual canvas preserves
+    # exact BF16 coordinates in [0, 1] and rescales to any frame size without rebuilding the decoder runner.
+    BOX_DECODE_CANVAS = 65_536
 
     def __init__(
         self,
@@ -45,8 +50,7 @@ class RfDetrSmall:
         max_frame_width: int = 1280,
         max_frame_height: int = 720,
         top_k: int = RANKED_PAIRS,
-        # Keep low-confidence detections for COCO recall.
-        score_threshold: float = 0.001,
+        score_threshold: float = SCORE_THRESHOLD,
     ) -> None:
         """Configures both components from an extracted model package.
 
@@ -57,7 +61,10 @@ class RfDetrSmall:
             top_k: Maximum valid detections returned per frame, from 1 to RANKED_PAIRS.
             score_threshold: Minimum confidence score kept, from 0 to 1.
         """
-        self._validate_dimensions(max_frame_width=max_frame_width, max_frame_height=max_frame_height)
+        for name, value in (("max_frame_width", max_frame_width), ("max_frame_height", max_frame_height)):
+            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+                raise ValueError(f"{name} must be a positive integer, got {value!r}")
+
         self._validate_limits(top_k=top_k, score_threshold=score_threshold)
         backbone, decoder = self._find_mpks(Path(model_package_dir))
 
@@ -75,8 +82,19 @@ class RfDetrSmall:
         options.preprocess.resize.enable = pyneat.AutoFlag.On
         options.preprocess.preset = pyneat.NormalizePreset.ImageNet
 
+        decoder_options = pyneat.ModelOptions()
+
+        decoder_options.preprocess.kind = pyneat.InputKind.Tensor
+        decoder_options.decode_type = pyneat.BoxDecodeType.DetrFocal
+        decoder_options.num_classes = self.CLASSES
+        decoder_options.top_k = self.RANKED_PAIRS
+        decoder_options.score_threshold = 0.0
+        decoder_options.boxdecode_original_width = self.BOX_DECODE_CANVAS
+        decoder_options.boxdecode_original_height = self.BOX_DECODE_CANVAS
+        decoder_options.boxdecode_resize_mode = pyneat.ResizeMode.Stretch
+
         self.backbone = pyneat.Model(str(backbone), options)
-        self.decoder = pyneat.Model(str(decoder))
+        self.decoder = pyneat.Model(str(decoder), decoder_options)
 
         self._backbone_runner: Any | None = None
         self._decoder_runner: Any | None = None
@@ -109,15 +127,13 @@ class RfDetrSmall:
         Returns:
             Owned float32 array of shape [N, 6] with rows [x1, y1, x2, y2, score, class_id] in frame pixels, where
             class_id is the COCO category ID.
-
-        Raises:
-            ValueError: If the frame is not HWC uint8 RGB or exceeds the configured maximum size.
         """
         tensor = self.frame_tensor(frame_rgb)
+        # Neat sizes its preprocessing buffers to the frame capacity set in the constructor.
         height, width = frame_rgb.shape[:2]
         if width > self.max_frame_width or height > self.max_frame_height:
             raise ValueError(
-                f"a {width}x{height} frame exceeds the configured {self.max_frame_width}x{self.max_frame_height}"
+                f"frame {width}x{height} exceeds the configured {self.max_frame_width}x{self.max_frame_height}"
             )
 
         try:
@@ -139,13 +155,31 @@ class RfDetrSmall:
             raise
 
     def detections(self, outputs: list[Any], width: int, height: int) -> np.ndarray:
-        """Decode one frame's decoder outputs into the boxes infer() returns, with this model's limits."""
-        if len(outputs) != 2:
-            raise RuntimeError(f"RF-DETR Small decoder expected 2 outputs, got {len(outputs)}")
+        """Read Neat's DetrFocal BoxDecode result, rescale to image pixels, and filter classes and scores."""
+        decoded = pyneat.decode_bbox(outputs, strict=True)
+        if len(decoded) != 1:
+            raise RuntimeError(f"RF-DETR Small decoder expected one detection tensor, got {len(decoded)}")
 
-        dets, labels = (output.to_numpy(copy=False) for output in outputs)
+        boxes = decoded[0].to_numpy(copy=True)
+        if boxes.ndim != 2 or boxes.shape[1] != 6:
+            raise RuntimeError(f"expected detections with shape [N, 6], got {boxes.shape}")
 
-        return self.decode_boxes(dets, labels, width, height, top_k=self.top_k, score_threshold=self.score_threshold)
+        if not np.isfinite(boxes).all():
+            raise ValueError("MPK output contains non-finite values")
+
+        boxes = boxes.astype(np.float32, copy=False)
+        boxes[:, [0, 2]] = np.clip(boxes[:, [0, 2]] * (width / self.BOX_DECODE_CANVAS), 0, width)
+        boxes[:, [1, 3]] = np.clip(boxes[:, [1, 3]] * (height / self.BOX_DECODE_CANVAS), 0, height)
+
+        labels = boxes[:, 5]
+        if ((labels < 0) | (labels >= self.CLASSES) | (labels != np.floor(labels))).any():
+            raise ValueError("RF-DETR Small returned an invalid class index")
+
+        valid_categories = ~np.isin(labels.astype(np.int64), self.UNUSED_CATEGORIES)
+        above_threshold = boxes[:, 4] >= self.score_threshold
+        non_empty = (boxes[:, 2] > boxes[:, 0]) & (boxes[:, 3] > boxes[:, 1])
+
+        return boxes[valid_categories & above_threshold & non_empty][: self.top_k]
 
     @classmethod
     def decoder_inputs(cls, outputs: list[Any]) -> list[Any]:
@@ -164,11 +198,10 @@ class RfDetrSmall:
 
     @staticmethod
     def frame_tensor(frame_rgb: np.ndarray) -> Any:
-        """Copy a non-empty HWC uint8 RGB frame to the memory the backbone reads."""
-        if frame_rgb.ndim != 3 or frame_rgb.shape[2] != 3 or 0 in frame_rgb.shape or frame_rgb.dtype != np.uint8:
-            raise ValueError(
-                f"expected a non-empty HWC uint8 RGB frame, got {frame_rgb.dtype} with shape {frame_rgb.shape}"
-            )
+        """Copy an RGB frame to the memory the backbone reads."""
+        # A cast would turn a float frame scaled to [0, 1] into a black one, so only uint8 RGB is accepted.
+        if frame_rgb.dtype != np.uint8 or frame_rgb.ndim != 3 or frame_rgb.shape[2] != 3 or 0 in frame_rgb.shape:
+            raise ValueError(f"expected an HxWx3 uint8 RGB frame, got {frame_rgb.dtype} {list(frame_rgb.shape)}")
 
         # PyNeat rejects a read-only frame and a zero stride, and np.ascontiguousarray keeps both.
         if not frame_rgb.flags.writeable or frame_rgb.strides != (frame_rgb.shape[1] * 3, 3, 1):
@@ -210,8 +243,8 @@ class RfDetrSmall:
         width: int,
         height: int,
         *,
-        top_k: int,
-        score_threshold: float,
+        top_k: int = RANKED_PAIRS,
+        score_threshold: float = SCORE_THRESHOLD,
     ) -> np.ndarray:
         """Decodes decoder outputs into float32 [N, 6] boxes in image pixels.
 
@@ -262,12 +295,6 @@ class RfDetrSmall:
         boxes = np.stack([x1, y1, x2, y2, scores[order], categories], axis=1)
 
         return boxes[non_empty][:top_k]
-
-    @staticmethod
-    def _validate_dimensions(**dimensions: int) -> None:
-        for name, value in dimensions.items():
-            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
-                raise ValueError(f"{name} must be a positive integer, got {value!r}")
 
     @classmethod
     def _validate_limits(cls, *, top_k: int, score_threshold: float) -> None:

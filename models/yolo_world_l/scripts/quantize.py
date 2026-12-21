@@ -16,24 +16,23 @@ marks the first operations that read the region or the text embeddings INT8, so 
 from __future__ import annotations
 
 import copy
-from collections import defaultdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import onnx
 from model_utils.compile import component_parameters
-from onnx import helper
+from utils.compile_helpers import annotate_precision, graph_ancestors
 
 if TYPE_CHECKING:
     from afe.apis.defines import QuantizationParams
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
-# The component apply_mixed_precision marks; the text encoder declares no regions.
+# The component apply_mixed_precision marks. The text encoder declares no regions.
 COMPONENT_ID = "detector"
 TEXT_COMPONENT_ID = "text_encoder"
 BF16_REGIONS = ("projection_attention",)
-# Operations that move values without computing: a region ends at the first other operation that reads it.
-LAYOUT = {"Reshape", "Transpose", "Slice", "Split", "Concat", "Tile", "Identity", "Expand"}
+# The BF16 prompt vectors handed from the text encoder into the detector.
+BF16_INPUTS = ("text_embeddings",)
 
 
 def quantization_config(parameters: dict[str, Any]) -> QuantizationParams:
@@ -87,7 +86,7 @@ def apply_mixed_precision(model: onnx.ModelProto, profile_id: str) -> onnx.Model
 
     available = regions(model)
     marked = copy.deepcopy(model)
-    _annotate(marked, set().union(*(available[name] for name in selected)))
+    annotate_precision(marked, set().union(*(available[name] for name in selected)), bf16_inputs=BF16_INPUTS)
     onnx.checker.check_model(marked)
 
     return marked
@@ -112,38 +111,6 @@ def _bf16_regions(profile_id: str, text_parameters: dict[str, Any], parameters: 
     return selected
 
 
-def _index(model: onnx.ModelProto):
-    producers = {value: node for node in model.graph.node for value in node.output}
-    users = defaultdict(list)
-    for node in model.graph.node:
-        for value in node.input:
-            users[value].append(node)
-    for output in model.graph.output:
-        users[output.name].append(None)
-
-    return producers, users
-
-
-def _ancestors(model: onnx.ModelProto, outputs: list[str], stops: set[str]) -> set[str]:
-    """The names of the operations that compute outputs, stopping at the values in stops."""
-    producers, _ = _index(model)
-    pending, found = list(outputs), set()
-
-    while pending:
-        value = pending.pop()
-        if value in stops or value not in producers:
-            continue
-
-        node = producers[value]
-        if node.name in found:
-            continue
-
-        found.add(node.name)
-        pending.extend(node.input)
-
-    return found
-
-
 def regions(model: onnx.ModelProto) -> dict[str, set[str]]:
     """The names of the operations in each BF16 region of the converted detector graph."""
     names = {node.name: node for node in model.graph.node}
@@ -153,7 +120,7 @@ def regions(model: onnx.ModelProto) -> dict[str, set[str]]:
 
     embeddings = {value for name in projections for value in names[name].output}
     # The class probability outputs follow the three box outputs.
-    matching = _ancestors(model, [value.name for value in model.graph.output][3:], embeddings)
+    matching = graph_ancestors(model, [value.name for value in model.graph.output][3:], embeddings)
     attention = {
         node.name for node in model.graph.node if "/attn_block/" in node.name and "/project_conv/" not in node.name
     }
@@ -162,66 +129,3 @@ def regions(model: onnx.ModelProto) -> dict[str, set[str]]:
     outputs = {node.name for node in model.graph.node if output_names.intersection(node.output)}
 
     return {"projection_attention": projections | matching | attention | outputs}
-
-
-def _annotate(model: onnx.ModelProto, selected: set[str]) -> None:
-    """Mark the selected operations and the text_embeddings input BF16 and their first readers INT8, in place."""
-    _, users = _index(model)
-
-    def readers(value):
-        result = []
-        for user in users[value]:
-            if user is not None and user.op_type in LAYOUT and user.name not in selected:
-                for output in user.output:
-                    result.extend(readers(output))
-            else:
-                result.append(user)
-
-        return result
-
-    marks = dict.fromkeys(selected, "bfloat16")
-    for node in model.graph.node:
-        if node.name in selected:
-            for output in node.output:
-                for reader in readers(output):
-                    if reader is not None and reader.name not in selected:
-                        marks[reader.name] = "int8"
-
-    for reader in readers("text_embeddings"):
-        if reader is not None and reader.name not in selected:
-            marks[reader.name] = "int8"
-
-    for node in model.graph.node:
-        for i, value in enumerate(node.input):
-            if value == "text_embeddings":
-                node.input[i] = "text_embeddings/bf16"
-    rewritten = [
-        helper.make_node(
-            "AnnotatePrecision",
-            ["text_embeddings"],
-            ["text_embeddings/bf16"],
-            name="text_embeddings/AnnotatePrecision",
-            domain="ai.sima",
-            precision="bfloat16",
-        )
-    ]
-
-    for node in model.graph.node:
-        rewritten.append(node)
-        if node.name in marks:
-            for i, value in enumerate(list(node.output)):
-                node.output[i] = value + "/unannotated"
-                rewritten.append(
-                    helper.make_node(
-                        "AnnotatePrecision",
-                        [node.output[i]],
-                        [value],
-                        name=node.name + f"/AnnotatePrecision_{i}",
-                        domain="ai.sima",
-                        precision=marks[node.name],
-                    )
-                )
-
-    del model.graph.node[:]
-    model.graph.node.extend(rewritten)
-    model.opset_import.append(helper.make_opsetid("ai.sima", 1))

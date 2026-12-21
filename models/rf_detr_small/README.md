@@ -38,6 +38,8 @@ The backbone returns `backbone_features`, `proposal_scores` (1,024 values), and 
 
 Postprocessing:
 
+[BoxDecode](https://developer.sima.ai/software/reference/boxdecode_decode_types) with decode type `DetrFocal` runs steps 1–2 and 4 with `top_k=300` and `score_threshold=0.0` on a 65,536×65,536 canvas, and the application runs steps 3 and 5–6:
+
 1. Apply a sigmoid to `labels`.
 2. Rank all 300×91 box-class pairs by that score and keep the 300 best.
 3. Drop the pairs with an unused class index or a score below the threshold (0.001 by default).

@@ -6,9 +6,9 @@ selector has 96 storage entries, of which only the first 77 are model tokens.
 """
 
 import torch
+from detector import Weights
 from torch import nn
 from torch.nn import functional as F
-from detector import Weights
 
 TOKENS, SELECTOR_WIDTH, WIDTH, HEADS = 77, 96, 512, 8
 

@@ -3,15 +3,17 @@
 Source-equivalent rewrites: fused evaluation BN; bounded, masked maximum of
 sigmoids in the neck; shared text normalization; raw DFL heads and sigmoid
 probabilities for Neat's GroupedByRoleProbability YOLOv8 decoder.
+
+clip.py and detector.py hold the rewritten PyTorch modules. convert.py calls prepare_model and then checks the graphs
+with load_checkpoint, graph_modules and example_inputs. The other scripts read the interface constants.
 """
 
 from pathlib import Path
 
 import numpy as np
 import onnx
-import onnxruntime as ort
-from onnx import numpy_helper
 from model_registry.dependencies import onnx_opset_version
+from onnx import numpy_helper
 
 SLOTS = 80
 COMPONENTS = ("text_encoder", "detector")
@@ -26,11 +28,11 @@ TEXT_CALIBRATION_GRAPH = "text_calibration.onnx"
 TOKEN_TABLE_FILE = "token_embedding_table.npy"
 # The CLIP tokenizer, which convert.py publishes beside them.
 TOKENIZER_FILE = "tokenizer.json"
-SEED = 20261110
 
 
-def prepare_model(source: Path, directory: Path):
-    """Export each graph and the token embedding table into directory, and return their paths keyed by file name."""
+def prepare_model(source: Path, directory: Path, seed: int) -> dict[str, Path]:
+    """Export each graph on its seeded inputs and the token embedding table into directory, and return their paths keyed
+    by file name."""
     from clip import token_table
 
     directory.mkdir(parents=True, exist_ok=True)
@@ -39,7 +41,7 @@ def prepare_model(source: Path, directory: Path):
     modules = graph_modules(state)
 
     written = {}
-    for name, inputs in example_inputs(table).items():
+    for name, inputs in example_inputs(table, seed).items():
         module, outputs = modules[name]
         written[name] = directory / name
         export(module, inputs, outputs, written[name])
@@ -48,20 +50,6 @@ def prepare_model(source: Path, directory: Path):
     np.save(written[TOKEN_TABLE_FILE], table, allow_pickle=False)
 
     return written
-
-
-def finite_clip_bounds(model):
-    """BF16 compilation requires finite clamp bounds; normalized input norms cannot reach this maximum."""
-    for node in model.graph.node:
-        if node.op_type == "Clip" and (len(node.input) == 2 or not node.input[2]):
-            name = node.name + "/finite_max"
-            model.graph.initializer.append(numpy_helper.from_array(np.array(BF16_MAX), name))
-            if len(node.input) == 2:
-                node.input.append(name)
-            else:
-                node.input[2] = name
-
-    return model
 
 
 def load_checkpoint(source):
@@ -75,9 +63,9 @@ def load_checkpoint(source):
     return state
 
 
-def example_inputs(table):
+def example_inputs(table, seed):
     """The seeded inputs each graph is exported with and compared on, keyed by graph file."""
-    rng = np.random.default_rng(SEED)
+    rng = np.random.default_rng(seed)
     embeddings = rng.normal(size=(1, SLOTS, 512)).astype(np.float32)
     embeddings /= np.linalg.norm(embeddings, axis=-1, keepdims=True)
     detector_inputs = {
@@ -108,7 +96,7 @@ def example_inputs(table):
 def graph_modules(state):
     """The PyTorch module behind each graph and the names of its outputs, keyed by graph file."""
     from clip import TextEncoder
-    from detector import Detector, OUTPUTS
+    from detector import OUTPUTS, Detector
 
     encoder = TextEncoder(state)
 
@@ -120,6 +108,7 @@ def graph_modules(state):
 
 
 def export(module, inputs, outputs, output):
+    """Export the module with its constants folded and its clamps bounded, and check the written graph."""
     import torch
     from onnxsim import simplify
 
@@ -147,36 +136,15 @@ def export(module, inputs, outputs, output):
     onnx.save(graph, output)
 
 
-def compare_with_pytorch(module, inputs, outputs, graph):
-    """Require ONNX Runtime's outputs of graph to match the PyTorch module's on the seeded inputs."""
-    import torch
+def finite_clip_bounds(model):
+    """BF16 compilation requires finite clamp bounds; normalized input norms cannot reach this maximum."""
+    for node in model.graph.node:
+        if node.op_type == "Clip" and (len(node.input) == 2 or not node.input[2]):
+            name = node.name + "/finite_max"
+            model.graph.initializer.append(numpy_helper.from_array(np.array(BF16_MAX), name))
+            if len(node.input) == 2:
+                node.input.append(name)
+            else:
+                node.input[2] = name
 
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 4
-    session = ort.InferenceSession(str(graph), options, providers=["CPUExecutionProvider"])
-
-    with torch.inference_mode():
-        expected = module(*(torch.from_numpy(value) for value in inputs.values()))
-
-    if isinstance(expected, torch.Tensor):
-        expected = (expected,)
-
-    for i, (actual, reference) in enumerate(zip(session.run(None, inputs), expected, strict=True)):
-        np.testing.assert_allclose(
-            actual,
-            reference.numpy(),
-            atol=0.01 if i < 3 and len(outputs) == 6 else 0.0002,
-            rtol=0.001,
-            err_msg=outputs[i],
-        )
-
-
-def pytorch_parity(source, graphs):
-    """Compare each exported graph with its PyTorch module, built again from the checkpoint, on the seeded inputs."""
-    from clip import token_table
-
-    state = load_checkpoint(source)
-    modules = graph_modules(state)
-    for name, inputs in example_inputs(token_table(state)).items():
-        module, outputs = modules[name]
-        compare_with_pytorch(module, inputs, outputs, graphs[name])
+    return model

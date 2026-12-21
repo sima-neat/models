@@ -114,12 +114,28 @@ class FakeRunner:
         pass
 
 
+def fake_detr_focal(outputs: list[FakeTensor]) -> list[FakeTensor]:
+    """Stand in for Neat's DetrFocal BoxDecode on the 65,536x65,536 virtual canvas."""
+    boxes, logits = outputs[0].array, outputs[1].array
+    scores = (1.0 / (1.0 + np.exp(-np.clip(logits[0], -80, 80)))).ravel()
+    order = np.argsort(-scores, kind="stable")[:300]
+    cx, cy, w, h = boxes[0, order // 80].T
+    canvas = 65_536
+    x1 = np.clip((cx - w / 2) * canvas, 0, canvas)
+    y1 = np.clip((cy - h / 2) * canvas, 0, canvas)
+    x2 = np.clip((cx + w / 2) * canvas, 0, canvas)
+    y2 = np.clip((cy + h / 2) * canvas, 0, canvas)
+    decoded = np.stack([x1, y1, x2, y2, scores[order], (order % 80).astype(np.float32)], axis=1)
+    return [FakeTensor(decoded.astype(np.float32))]
+
+
 @pytest.fixture
 def runtime(monkeypatch):
     """pyneat with fake tensors and input-dependent runners that check a backbone output buffer is free."""
     pyneat = MagicMock(__version__="test")
     monkeypatch.setitem(sys.modules, "pyneat", pyneat)
     pyneat.Tensor.from_numpy.side_effect = lambda array, **_: FakeTensor(np.array(array))
+    pyneat.decode_bbox.side_effect = lambda outputs, strict=True: fake_detr_focal(outputs)
     state = SimpleNamespace(runners={"backbone": [], "decoder": []}, options={})
     compute = {"backbone": fake_backbone, "decoder": fake_decoder}
 
@@ -240,6 +256,10 @@ def test_cli_prints_detections_with_buffers_sized_to_the_image(load_script, runt
 
     options = state.options["backbone"].preprocess
     assert (options.input_max_width, options.input_max_height) == (1400, 800)
+    decoder = state.options["decoder"]
+    assert decoder.decode_type == runtime[0].BoxDecodeType.DetrFocal
+    assert (decoder.num_classes, decoder.top_k, decoder.score_threshold) == (80, 300, 0.0)
+    assert (decoder.boxdecode_original_width, decoder.boxdecode_original_height) == (65_536, 65_536)
     lines = capsys.readouterr().out.splitlines()
     assert lines and all(line.startswith("class=") for line in lines)
 
@@ -290,7 +310,7 @@ def test_accuracy_scores_class_predictions_with_coco_ids(load_script, runtime, m
     truth.getCatIds.return_value = list(reversed(COCO_CATEGORY_IDS))
     monkeypatch.setattr(accuracy, "COCO", lambda path: truth)
     monkeypatch.setattr(accuracy, "COCOeval_faster", MagicMock())
-    monkeypatch.setattr(accuracy, "coco_stats", lambda scorer: {"coco_map": 0.5})
+    monkeypatch.setattr(accuracy, "coco_stats", lambda scorer, metrics, max_dets: {"coco_map": 0.5})
     package = write_package(tmp_path / "package", *MPKS)
     args = ["--mpk", f"backbone={package / MPKS[0]}", "--mpk", f"decoder={package / MPKS[1]}"]
     args += ["--dataset", f"coco-2017-val={tmp_path}", "--output", str(tmp_path)]

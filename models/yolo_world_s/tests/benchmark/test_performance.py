@@ -11,7 +11,6 @@ from unittest.mock import MagicMock
 import numpy as np
 import pytest
 from model_registry.model_tests import measured_shortfalls
-from model_report import pipeline
 
 TEXT_INPUTS = {"token_embeddings": (1, 77, 512), "eos_selector": (1, 96, 1)}
 DETECTOR_INPUTS = {"images": (640, 640, 3), "text_embeddings": (80, 512), "prompt_mask": (80,)}
@@ -89,21 +88,14 @@ def arguments(tmp_path: Path) -> list[str]:
 
 
 @pytest.mark.parametrize("prediction", ["passes", "times_out"])
-def test_each_component_is_timed_alone_from_its_own_input_to_its_result(
-    tmp_path, load_script, monkeypatch, arguments, prediction
-):
-    """A detector sample is infer() on the 720p frame, and a text sample one prompt to its vector, on one runner.
-
-    A failed first prediction stops the stage before any timing.
-    """
+def test_core_benchmarks_each_component_on_its_real_inputs(tmp_path, load_script, monkeypatch, arguments, prediction):
+    """Core times each component once the check has closed its runners. A failed check prevents any timing."""
     fixture = Path(__file__).resolve().parents[4] / "tests/fixtures/core-benchmark-report.json"
     core_report = json.loads(fixture.read_text(encoding="utf-8"))
-    events, detector_inputs, tokenized = [], [], []
+    events, detector_inputs, tokenized, benchmarks = [], [], [], {}
     pyneat = MagicMock(__version__="0.6.2", BenchmarkOptions=SimpleNamespace, BenchmarkReport=_Saved)
     pyneat.build_info.return_value = {}
     pyneat.Tensor.from_numpy.side_effect = lambda value, **kwargs: value
-    pyneat.TelemetryMonitor.return_value.start.side_effect = lambda: events.append("telemetry")
-    pyneat.TelemetryMonitor.return_value.stop.side_effect = lambda: _Saved(**core_report["telemetry"])
     pyneat.decode_bbox.side_effect = lambda outputs, strict: [
         SimpleNamespace(to_numpy=lambda copy: np.array([[0, 140, 640, 500, 0.5, 0]], np.float32))
     ]
@@ -125,8 +117,7 @@ def test_each_component_is_timed_alone_from_its_own_input_to_its_result(
             # Core reads the archive while it measures.
             assert Path(path).is_file()
             events.append(f"benchmark {role}")
-            if role == "detector":
-                detector_inputs.append(options.inputs)
+            benchmarks[role] = options
             return _Saved(**core_report)
 
         component = MagicMock()
@@ -144,9 +135,6 @@ def test_each_component_is_timed_alone_from_its_own_input_to_its_result(
     tokenizers = SimpleNamespace(Tokenizer=SimpleNamespace(from_file=lambda path: tokenizer))
     monkeypatch.setitem(sys.modules, "tokenizers", tokenizers)
     monkeypatch.setitem(sys.modules, "pyneat", pyneat)
-    monkeypatch.setattr(pipeline, "WARMUP_PREDICTIONS", 1)
-    monkeypatch.setattr(pipeline, "MIN_PREDICTIONS", 2)
-    monkeypatch.setattr(pipeline, "MIN_PASS_SECONDS", 0)
     performance = load_script("performance")
     encoding = ["text_encoder"] * 80 + ["close text_encoder"]
 
@@ -159,32 +147,32 @@ def test_each_component_is_timed_alone_from_its_own_input_to_its_result(
 
     performance.main(arguments)
 
-    # The check, the warm-up and the latency pass, then the throughput pass under telemetry. Encoding was checked above.
-    timed = ["detector"] * 4 + ["telemetry"] + ["detector"] * 2
-    timed_text = ["text_encoder"] * 3 + ["telemetry"] + ["text_encoder"] * 2
     assert events == [
         *encoding,
-        *timed,
+        "detector",
         "close detector",
-        "benchmark detector",
-        *timed_text,
-        "close text_encoder",
         "benchmark text_encoder",
+        "benchmark detector",
     ]
-    # The 80 names, Core's inputs, then one tokenization for each timed prompt.
-    assert tokenized[80:] == ["person"] * 6
+    for options in benchmarks.values():
+        assert (options.num_samples, options.min_duration_ms) == (1_000, 60_000)
+        assert options.include_mla_layer_stats and options.include_mla_stage_stats
 
-    # Each prediction letterboxes the white 1280x720 frame to rows 140 to 499 of the detector's input.
-    for image, _, mask in detector_inputs:
+    # After the 80 names, the text encoder's benchmark input is one tokenized prompt.
+    assert tokenized[80:] == ["person"]
+    assert [value.shape for value in benchmarks["text_encoder"].inputs] == list(TEXT_INPUTS.values())
+
+    # The check and the benchmark both take the white 1280x720 frame letterboxed to rows 140 to 499.
+    for image, _, mask in (*detector_inputs, benchmarks["detector"].inputs):
         np.testing.assert_allclose(image[[139, 140, 499, 500], 0, 0], [114 / 255, 1, 1, 114 / 255], rtol=1e-6)
         assert mask.sum() == 80
 
     report = json.loads((tmp_path / "report/model-report.json").read_text(encoding="utf-8"))
     assert (report["scope"], list(report["components"])) == ("components", ["text_encoder", "detector"])
     detector = report["components"]["detector"]
-    # Each component's speed comes from its timed predictions. Core gives only the MLA stats.
+    # Each component's speed and MLA stats are Core's own.
     for component in report["components"].values():
-        assert component["metrics"]["throughput_fps"] != core_report["fps"]
+        assert component["metrics"]["throughput_fps"] == core_report["fps"]
         assert component["mla_layer_stats"] == core_report["mla_layer_stats"]
         assert component["mla_stage_stats"] == core_report["mla_stage_stats"]
     assert detector["execution_plan"] == {"model": "detector"}

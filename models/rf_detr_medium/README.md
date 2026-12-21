@@ -4,10 +4,10 @@
 
 ## Overview
 
-RF-DETR Medium finds everyday objects in an image and returns a box, a class,
-and a score for each. Use it to count, track, or monitor objects in camera
-streams. It is trained on the 80 COCO classes. The model runs in two parts, and
-your application picks the 300 best candidate boxes on the CPU between them.
+RF-DETR Medium finds everyday objects in an image and returns a box, a class, and
+a score for each. Use it to count, track, or monitor objects in camera streams.
+It is trained on the 80 COCO classes. The model runs in two parts, and your
+application picks the 300 best candidate boxes on the CPU between them.
 It learns to predict each object once, so no step removes overlapping boxes,
 and a few duplicate boxes can still appear.
 
@@ -37,6 +37,8 @@ The backbone returns `backbone_features`, `proposal_scores` (1,296 values), and 
 | `labels` | 300 rows of 91 values | class logits per box |
 
 Postprocessing:
+
+[BoxDecode](https://developer.sima.ai/software/reference/boxdecode_decode_types) with decode type `DetrFocal` runs steps 1–2 and 4 with `top_k=300` and `score_threshold=0.0` on a 65,536×65,536 canvas, and the application runs steps 3 and 5–6:
 
 1. Apply a sigmoid to `labels`.
 2. Rank all 300×91 box-class pairs by that score and keep the 300 best.

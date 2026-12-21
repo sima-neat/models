@@ -104,7 +104,7 @@ def test_batch_norms_fold_into_the_convolution_without_changing_outputs(
     source = _batch_norm_graph()
     feeds = {"x": np.random.default_rng(1).standard_normal((1, 3, 8, 8), dtype=np.float32)}
 
-    folded = surgery._fold_frozen_batch_norms(onnx.ModelProto.FromString(source.SerializeToString()), 1)
+    folded = surgery.fold_frozen_batch_norms(onnx.ModelProto.FromString(source.SerializeToString()), 1)
 
     assert [node.op_type for node in folded.graph.node] == ["Conv", "Relu"]
     np.testing.assert_allclose(_run(folded, feeds)[0], _run(source, feeds)[0], rtol=1e-5, atol=1e-5)
@@ -113,9 +113,9 @@ def test_batch_norms_fold_into_the_convolution_without_changing_outputs(
 def test_batch_norm_folding_rejects_an_unexpected_count_or_shape(load_script: Callable[[str], ModuleType]) -> None:
     surgery = load_script("surgery")
     with pytest.raises(ValueError, match="expected 2 frozen batch norms, found 1"):
-        surgery._fold_frozen_batch_norms(_batch_norm_graph(), 2)
+        surgery.fold_frozen_batch_norms(_batch_norm_graph(), 2)
     with pytest.raises(ValueError, match="per-channel batch norm"):
-        surgery._fold_frozen_batch_norms(_batch_norm_graph(scale_shape=(1, 1, 1, 1)), 1)
+        surgery.fold_frozen_batch_norms(_batch_norm_graph(scale_shape=(1, 1, 1, 1)), 1)
 
 
 def _attention_graph(queries: int, keys: int, mask: np.ndarray | None = None) -> onnx.ModelProto:
@@ -174,7 +174,7 @@ def test_attention_rewrite_keeps_outputs_with_the_softmax_over_channels(
         "kv_in": rng.standard_normal((1, keys, 8), dtype=np.float32),
     }
 
-    rewritten = surgery._optimize_attention(onnx.ModelProto.FromString(source.SerializeToString()), 1)
+    rewritten = surgery.optimize_attention(onnx.ModelProto.FromString(source.SerializeToString()), 1)
 
     operations = [node.op_type for node in rewritten.graph.node]
     assert operations.count("Einsum") == 2 and "Conv" in operations and operations.count("MatMul") == 3
@@ -185,13 +185,13 @@ def test_attention_rewrite_keeps_outputs_with_the_softmax_over_channels(
 
 def test_only_an_all_zero_attention_mask_is_removed(load_script: Callable[[str], ModuleType]) -> None:
     surgery = load_script("surgery")
-    removed = surgery._remove_zero_masks(_attention_graph(3, 7, np.zeros((1, 1, 3, 7))), 1)
+    removed = surgery.remove_zero_masks(_attention_graph(3, 7, np.zeros((1, 1, 3, 7))), 1)
     assert "mask" not in {node.input[1] for node in removed.graph.node if node.op_type == "Add"}
 
     excluding = np.zeros((1, 1, 3, 7))
     excluding[..., -1] = -np.inf
     with pytest.raises(ValueError, match="excludes positions"):
-        surgery._remove_zero_masks(_attention_graph(3, 7, excluding), 1)
+        surgery.remove_zero_masks(_attention_graph(3, 7, excluding), 1)
 
 
 def test_surgery_requires_the_folded_interface(tmp_path: Path, load_script: Callable[[str], ModuleType]) -> None:
@@ -314,7 +314,7 @@ def _heads_graph(extra_relu: bool = False) -> onnx.ModelProto:
 def test_box_sigmoid_is_cut_so_the_package_returns_the_box_logits(load_script: Callable[[str], ModuleType]) -> None:
     surgery = load_script("surgery")
     source = _heads_graph()
-    rewritten = surgery._cut_box_sigmoid(onnx.ModelProto.FromString(source.SerializeToString()))
+    rewritten = surgery.cut_box_sigmoid(onnx.ModelProto.FromString(source.SerializeToString()))
 
     assert [value.name for value in rewritten.graph.output] == ["logits", "box_logits"]
     assert "Sigmoid" not in {node.op_type for node in rewritten.graph.node}
@@ -332,13 +332,13 @@ def test_box_sigmoid_cut_rejects_logits_read_elsewhere(load_script: Callable[[st
     model.graph.node.append(onnx.helper.make_node("Relu", [sigmoid.input[0]], ["side"], name="side"))
     model.graph.output.append(onnx.helper.make_tensor_value_info("side", onnx.TensorProto.FLOAT, [1, 3, 4]))
     with pytest.raises(ValueError, match="box logits read outside"):
-        surgery._cut_box_sigmoid(model)
+        surgery.cut_box_sigmoid(model)
 
 
-def _mark(quantize: ModuleType, model: onnx.ModelProto, regions: list[str]) -> onnx.ModelProto:
+def _mark(quantize: ModuleType, helpers: ModuleType, model: onnx.ModelProto, regions: list[str]) -> onnx.ModelProto:
     """Mark the regions on a copy, as apply_mixed_precision does for a profile that declares them."""
     marked = copy.deepcopy(model)
-    quantize._annotate(marked, quantize.precision_marks(marked, regions))
+    helpers.annotate_precision(marked, quantize.precision_marks(marked, regions))
     onnx.checker.check_model(marked)
     return marked
 
@@ -348,13 +348,14 @@ def test_heads_annotation_marks_each_head_operation_bf16_and_keeps_the_outputs(
 ) -> None:
     surgery = load_script("surgery")
     quantize = load_script("quantize")
-    rewritten = surgery._cut_box_sigmoid(_heads_graph())
+    helpers = load_script("utils.compile_helpers")
+    rewritten = surgery.cut_box_sigmoid(_heads_graph())
 
     marks = quantize.precision_marks(rewritten, ["heads"])
     assert list(marks.values()).count("bfloat16") == quantize.BF16_REGIONS["heads"]
     assert "int8" not in marks.values()
 
-    annotated = _mark(quantize, rewritten, ["heads"])
+    annotated = _mark(quantize, helpers, rewritten, ["heads"])
     producers = {output: node for node in annotated.graph.node for output in node.output}
     marks = [node for node in annotated.graph.node if node.op_type == "AnnotatePrecision"]
     assert len(marks) == quantize.BF16_REGIONS["heads"]
@@ -369,7 +370,7 @@ def test_heads_annotation_marks_each_head_operation_bf16_and_keeps_the_outputs(
 def test_heads_annotation_rejects_an_unexpected_head(load_script: Callable[[str], ModuleType]) -> None:
     surgery = load_script("surgery")
     quantize = load_script("quantize")
-    rewritten = surgery._cut_box_sigmoid(_heads_graph(extra_relu=True))
+    rewritten = surgery.cut_box_sigmoid(_heads_graph(extra_relu=True))
     with pytest.raises(ValueError, match="expected 10 heads operations, found 11"):
         quantize.precision_marks(rewritten, ["heads"])
 
@@ -380,7 +381,7 @@ def test_mixed_precision_marks_only_a_copy_for_a_profile_with_regions(
 ) -> None:
     surgery = load_script("surgery")
     quantize = load_script("quantize")
-    model = surgery._cut_box_sigmoid(surgery._optimize_attention(_layer_graph(), 1))
+    model = surgery.cut_box_sigmoid(surgery.optimize_attention(_layer_graph(), 1))
     monkeypatch.setattr(quantize, "BF16_REGIONS", LAYER_REGIONS)
     original = model.SerializeToString()
 
@@ -467,7 +468,7 @@ LAYER_REGIONS = {"attention": 19, "residual": 5, "ffn": 5, "heads": 10}
 
 def _rewritten_layer(surgery: ModuleType, quantize: ModuleType, monkeypatch: pytest.MonkeyPatch) -> onnx.ModelProto:
     monkeypatch.setattr(quantize, "BF16_REGIONS", LAYER_REGIONS)
-    return surgery._cut_box_sigmoid(surgery._optimize_attention(_layer_graph(), 1))
+    return surgery.cut_box_sigmoid(surgery.optimize_attention(_layer_graph(), 1))
 
 
 def test_attention_and_residual_marks_end_at_the_feed_forward_network(
@@ -519,13 +520,13 @@ def test_bf16_check_requires_every_attention_softmax_and_head_split_and_merge(
     from collections import Counter
 
     recipe = load_script("compile")
-    recipe._require_bf16_regions(Counter(SoftmaxOp=17, SliceConcatOp=67, LayerNormOp=30), ["attention", "residual"])
-    recipe._require_bf16_regions(Counter(MatMulOp=4), ["heads"])
+    recipe.require_mixed_precision(Counter(SoftmaxOp=17, SliceConcatOp=67, LayerNormOp=30), ["attention", "residual"])
+    recipe.require_mixed_precision(Counter(MatMulOp=4), ["heads"])
     # The head splits and merges stayed INT8: AFE requantizes every attention's Q, K, V and values.
     with pytest.raises(RuntimeError, match="expected BF16 attention operations"):
-        recipe._require_bf16_regions(Counter(SoftmaxOp=17), ["attention", "heads"])
+        recipe.require_mixed_precision(Counter(SoftmaxOp=17), ["attention", "heads"])
     with pytest.raises(RuntimeError, match="expected BF16 attention operations"):
-        recipe._require_bf16_regions(Counter(), ["heads"])
+        recipe.require_mixed_precision(Counter(), ["heads"])
 
 
 @pytest.mark.parametrize(
@@ -564,8 +565,12 @@ def test_only_int8_builds_calibrate_and_fp32_layer_norms_need_every_layer_norm_b
     monkeypatch.setattr(
         recipe,
         "prepare_calibration_data",
-        lambda dataset, count, input_name: calibration.append((count, input_name)) or "calibration data",
+        lambda dataset, count: calibration.append(count) or "images",
     )
+    # The compiler's data wrappers pass the {input name: batch} mapping through.
+    monkeypatch.setattr(recipe, "InputName", str)
+    monkeypatch.setattr(recipe, "DataGenerator", dict)
+    monkeypatch.setattr(recipe, "convert_data_generator_to_iterable", dict)
     annotated, checked = [], []
 
     def apply_mixed_precision(model: onnx.ModelProto, profile: str) -> onnx.ModelProto:
@@ -574,8 +579,8 @@ def test_only_int8_builds_calibrate_and_fp32_layer_norms_need_every_layer_norm_b
 
     monkeypatch.setattr(recipe, "apply_mixed_precision", apply_mixed_precision)
     bf16 = Counter(LayerNormOp=30 - int8_layer_norms, SoftmaxOp=17)
-    monkeypatch.setattr(recipe, "_operation_counts", lambda quantized: (Counter(LayerNormOp=30, SoftmaxOp=17), bf16))
-    monkeypatch.setattr(recipe, "_require_bf16_regions", lambda counts, regions: checked.append(regions))
+    monkeypatch.setattr(recipe, "operation_counts", lambda quantized: (Counter(LayerNormOp=30, SoftmaxOp=17), bf16))
+    monkeypatch.setattr(recipe, "require_mixed_precision", lambda counts, regions: checked.append(regions))
     source = tmp_path / "model.onnx"
     onnx.save(_heads_graph(), source)
     source_bytes = source.read_bytes()
@@ -586,8 +591,8 @@ def test_only_int8_builds_calibrate_and_fp32_layer_norms_need_every_layer_norm_b
     int8 = parameters["precision"] == "w8a8"
     quantize = recipe.load_model.return_value.quantize
     data = quantize.call_args.kwargs["calibration_data"]
-    assert (data == "calibration data") is int8
-    assert calibration == ([(2, "input")] if int8 else [])
+    assert data == ({"input": "images"} if int8 else None)
+    assert calibration == ([2] if int8 else [])
     assert quantize.call_args.kwargs["model_name"] == f"detr_resnet_50_{profile_id}"
     regions = parameters.get("bf16_regions")
     assert annotated == checked == ([regions] if regions else [])
@@ -627,4 +632,4 @@ def test_compiled_build_holds_one_audited_mpk(
     archives = sorted((compiled / "model").glob("*_mpk.tar.gz"))
 
     assert [archive.name for archive in archives] == [f"{model_dir.name}_{build_profile}_mpk.tar.gz"]
-    load_script("compile").audit_mpk(archives[0])
+    load_script("utils.compile_helpers").audit_mpk(archives[0])

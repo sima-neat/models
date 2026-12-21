@@ -180,4 +180,4 @@ def test_compiled_build_holds_one_audited_mpk(
     archives = sorted((compiled / "model").glob("*_mpk.tar.gz"))
 
     assert [archive.name for archive in archives] == [f"{model_dir.name}_{build_profile}_mpk.tar.gz"]
-    load_script("compile").audit_mpk(archives[0])
+    load_script("utils.compile_helpers").audit_mpk(archives[0])

@@ -4,10 +4,8 @@ pipeline's fidelity.
 
 Run it from the repository root in a Model Compiler environment with this checkout's tools installed (step 5 of
 docs/getting-started.md), on the two graphs the conversion wrote (step 4). $calibration is the coco-2017-cal archive
-that step 3 fetches, or a directory. The build draws from its .jpg, .jpeg and .webp images under cal2017/, at any
-depth, or from all of them when it has no cal2017/, and needs at least 55 of those. Pass it as both datasets: the
-build shuffles those image names with seed 42, calibrates on positions 0 to 19 and compares fidelity on positions 50
-to 54, and stops if the two paths differ.
+from step 3 (or a directory with at least 55 .jpg, .jpeg or .webp images under cal2017/). Pass it as both datasets:
+the build shuffles with seed 42, calibrates on positions 0 to 19 and compares fidelity on positions 50 to 54.
 
     python models/rf_detr_medium/scripts/compile.py \
         --model build/rf_detr_medium/onnx/backbone.onnx \
@@ -17,25 +15,15 @@ to 54, and stops if the two paths differ.
         --fidelity-dataset "$calibration" \
         --output-dir build/rf_detr_medium/w8a16_w16a16
 
-Each phase runs in its own process. The W8A16 backbone compiles without calibration, then runs the 20 calibration
-images; the decoder calibrates on its features and the top 300 proposals the host selects from them. The run writes,
-under build/rf_detr_medium/w8a16_w16a16:
-
-    backbone/rf_detr_medium_w8a16_w16a16_backbone_mpk.tar.gz
-    decoder/rf_detr_medium_w8a16_w16a16_decoder_mpk.tar.gz
-    fidelity.json
-    compile-outputs.json
-
-Prepare a local build for inference in docs/local-development.md lays these files out as the package inference.py reads,
-and the benchmarks take each MPK as an --mpk. w8a8_mixed_w16a16 also calibrates the backbone on the same images, and
-compiles a copy of it with BF16 regions marked by quantize.apply_mixed_precision.
+The run writes backbone/rf_detr_medium_w8a16_w16a16_backbone_mpk.tar.gz,
+decoder/rf_detr_medium_w8a16_w16a16_decoder_mpk.tar.gz, fidelity.json and compile-outputs.json under --output-dir.
+Follow "Prepare a local build for inference" in docs/local-development.md to assemble the package.
+w8a8_mixed_w16a16 also calibrates the backbone and marks BF16 regions on a copy via quantize.apply_mixed_precision.
 """
 
 from __future__ import annotations
 
 import logging
-import math
-import shutil
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -45,6 +33,7 @@ import onnx
 from afe.apis.defines import InputName, gen2_target
 from afe.apis.loaded_net import load_model
 from afe.core.configs import QuantizationPrecision
+from afe.core.utils import convert_data_generator_to_iterable
 from afe.load.importers.general_importer import onnx_source
 from calibration import (
     calibration_names,
@@ -54,10 +43,8 @@ from calibration import (
     select_top_proposals,
     to_afe_layout,
 )
-from model_registry.fetch import sha256_file
 from model_registry.model import load_model as load_metadata
 from model_utils.compile import (
-    audit_single_mla_mpk,
     compiler_log_level,
     component_parameters,
     find_one_mpk,
@@ -66,57 +53,27 @@ from model_utils.compile import (
 )
 from model_utils.fidelity import write_fidelity_report
 from quantize import apply_mixed_precision, backbone_bf16_regions, quantization_config
-from surgery import (
-    BOUNDARY_SHAPES,
-    BOXES,
-    FEATURES,
-    GLOBAL_ATTENTION_BLOCKS,
-    INPUT,
-    INPUT_SHAPE,
-    OUTPUT_SHAPES,
-    OUTPUTS,
-    PROPOSALS,
-    SCORES,
-)
+from sima_utils.data.data_generator import DataGenerator
+from surgery import BOUNDARY_SHAPES, FEATURES, GLOBAL_ATTENTION_BLOCKS, INPUT, INPUT_SHAPE, OUTPUTS, PROPOSALS
 from utils.compile_helpers import (
-    BackboneOutputs,
-    copy_component_archives,
+    COMPONENT_IDS,
+    audit_mpk,
+    component_name,
     features_to_nchw,
-    measure_fidelity,
+    fidelity_samples,
+    load_backbone_outputs,
+    load_reference,
     pipeline_description,
-    reference_outputs,
-    run_phase,
-    write_compile_outputs,
+    run_in_subprocess,
+    save_backbone_outputs,
+    save_outputs,
+    save_reference,
+    select_graphs,
 )
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
-MODEL_ID = "rf_detr_medium"
 # Precisions with BF16 activations. Their layer norms keep FP32 intermediates, as every measured build did.
 A16_PRECISIONS = ("w8a16", "w16a16")
-COMPONENT_IDS = ("backbone", "decoder")
-# Files the compilation phases pass to each other in the temporary directory.
-REFERENCE_OUTPUTS = "reference_outputs.npz"
-BACKBONE_OUTPUTS = "backbone_outputs.npz"
-FIDELITY_REPORT = "fidelity.json"
-
-
-def _float32_bytes(shape: list[int]) -> int:
-    return math.prod(shape) * 4
-
-
-# The one-MLA audit's contract for each component. MPK manifests record each public tensor's size in bytes.
-COMPONENT_INTERFACES = {
-    "backbone": {
-        "input_bytes": {INPUT: _float32_bytes(INPUT_SHAPE)},
-        "output_bytes": [_float32_bytes(BOUNDARY_SHAPES[name]) for name in (FEATURES, SCORES, BOXES)],
-        "output_kernel": "pass_through",
-    },
-    "decoder": {
-        "input_bytes": {name: _float32_bytes(BOUNDARY_SHAPES[name]) for name in (FEATURES, PROPOSALS)},
-        "output_bytes": [_float32_bytes(OUTPUT_SHAPES[name]) for name in OUTPUTS],
-        "output_kernel": "pass_through",
-    },
-}
 
 
 def compile_model(
@@ -128,9 +85,7 @@ def compile_model(
     output_dir: Path,
 ) -> dict[str, Path]:
     """Compile the backbone, then the decoder on the backbone's outputs, and return their audited MPKs."""
-    parameters = {
-        component_id: component_parameters(MODEL_DIR, profile_id, component_id) for component_id in COMPONENT_IDS
-    }
+    parameters = {cid: component_parameters(MODEL_DIR, profile_id, cid) for cid in COMPONENT_IDS}
     bf16_regions = backbone_bf16_regions(profile_id, parameters["backbone"], parameters["decoder"])
 
     selection = load_metadata(MODEL_DIR)["numerical_fidelity"]["selection"]
@@ -143,9 +98,8 @@ def compile_model(
     with temporary_build_dir() as build_dir:
         # A mixed build profile compiles a marked copy of the backbone, so the converted file stays as published.
         marked_backbone = build_dir / "graphs" / "backbone.onnx" if bf16_regions else None
-        run_phase(
-            "RF-DETR graph preparation",
-            _prepare_phase,
+        run_in_subprocess(
+            prepare_graphs,
             backbone_source=backbone_source,
             decoder_graph=decoder_graph,
             marked_backbone=marked_backbone,
@@ -154,19 +108,12 @@ def compile_model(
             evaluation_names=evaluation,
             build_dir=build_dir,
         )
-        if marked_backbone is not None and not marked_backbone.is_file():
-            raise RuntimeError(f"graph preparation wrote no marked backbone for {bf16_regions}: {marked_backbone}")
 
-        backbone_graph = marked_backbone or backbone_source
-        graph_hashes = {
-            "backbone": sha256_file(backbone_graph)[0],
-            "decoder": sha256_file(decoder_graph)[0],
-        }
+        graphs, graph_hashes = select_graphs(backbone_source, decoder_graph, marked_backbone, bf16_regions)
 
-        run_phase(
-            "RF-DETR backbone compilation",
-            _backbone_phase,
-            graph=backbone_graph,
+        run_in_subprocess(
+            compile_backbone,
+            graph=graphs["backbone"],
             build_dir=build_dir,
             profile_id=profile_id,
             parameters=parameters,
@@ -175,27 +122,195 @@ def compile_model(
             fidelity_dataset=fidelity_dataset,
             evaluation_names=evaluation,
         )
-
-        run_phase(
-            "RF-DETR decoder compilation and fidelity",
-            _decoder_phase,
-            graph=decoder_graph,
+        run_in_subprocess(
+            compile_decoder,
+            graph=graphs["decoder"],
             build_dir=build_dir,
             profile_id=profile_id,
             parameters=parameters["decoder"],
             candidate=pipeline_description(parameters),
         )
 
-        built = {
-            component_id: find_one_mpk(build_dir / _component_name(profile_id, component_id))
-            for component_id in COMPONENT_IDS
-        }
-        output_dir.mkdir(parents=True)
-        archives = copy_component_archives(built, output_dir)
-        shutil.copyfile(build_dir / FIDELITY_REPORT, output_dir / FIDELITY_REPORT)
-        write_compile_outputs(output_dir, MODEL_ID, profile_id, archives, graph_hashes)
+        return save_outputs(build_dir, output_dir, profile_id, graph_hashes)
 
-    return archives
+
+def prepare_graphs(
+    backbone_source: Path,
+    decoder_graph: Path,
+    marked_backbone: Path | None,
+    profile_id: str,
+    fidelity_dataset: Path,
+    evaluation_names: tuple[str, ...],
+    build_dir: Path,
+) -> None:
+    """Save the converted graphs' reference outputs, then mark BF16 regions on a copy of the backbone if mixed."""
+    save_reference(backbone_source, decoder_graph, load_images(fidelity_dataset, evaluation_names), build_dir)
+    if marked_backbone is None:
+        return
+
+    converted = onnx.load(backbone_source)
+    backbone = apply_mixed_precision(converted, profile_id)
+    if backbone is converted:
+        raise RuntimeError(f"{profile_id} declares BF16 regions, but apply_mixed_precision marked none")
+
+    marked_backbone.parent.mkdir()
+    onnx.save(backbone, marked_backbone)
+
+
+def compile_backbone(
+    graph: Path,
+    build_dir: Path,
+    profile_id: str,
+    parameters: dict[str, dict[str, Any]],
+    calibration_dataset: Path | None,
+    calibration_names: tuple[str, ...],
+    fidelity_dataset: Path,
+    evaluation_names: tuple[str, ...],
+) -> None:
+    """Compile the backbone and save the outputs of its quantized graph for compile_decoder."""
+    backbone_parameters = parameters["backbone"]
+    calibration_images = load_images(calibration_dataset, calibration_names) if calibration_names else None
+
+    calibration_inputs = (
+        prepare_calibration_data({INPUT: calibration_images}) if "calibration_samples" in backbone_parameters else None
+    )
+    name = component_name(profile_id, "backbone")
+    backbone = quantize_component(graph, name, backbone_parameters, calibration_inputs, {INPUT: tuple(INPUT_SHAPE)})
+
+    if backbone_parameters.get("bf16_regions"):
+        require_mixed_precision(backbone, backbone_parameters["bf16_regions"])
+
+    compile_component(backbone, build_dir / name, "backbone", backbone_parameters["precision"])
+
+    evaluation = [execute_backbone(backbone, image) for image in load_images(fidelity_dataset, evaluation_names)]
+    # The decoder calibrates on the proposals this quantized backbone selects.
+    decoder_calibration = (
+        decoder_calibration_inputs(backbone, calibration_images)
+        if "calibration_samples" in parameters["decoder"]
+        else None
+    )
+    save_backbone_outputs(build_dir, evaluation, decoder_calibration)
+
+
+def compile_decoder(
+    graph: Path,
+    build_dir: Path,
+    profile_id: str,
+    parameters: dict[str, Any],
+    candidate: str,
+) -> None:
+    """Compile the decoder, then measure the whole pipeline's fidelity and write its report."""
+    backbone_outputs = load_backbone_outputs(build_dir)
+    reference = load_reference(build_dir)
+
+    calibration_inputs = None
+    if "calibration_samples" in parameters:
+        calibration_inputs = prepare_calibration_data(
+            {FEATURES: backbone_outputs.calibration_features, PROPOSALS: backbone_outputs.calibration_proposals}
+        )
+
+    name = component_name(profile_id, "decoder")
+    decoder = quantize_component(
+        graph,
+        name,
+        parameters,
+        calibration_inputs,
+        {tensor: tuple(BOUNDARY_SHAPES[tensor]) for tensor in (FEATURES, PROPOSALS)},
+    )
+    compile_component(decoder, build_dir / name, "decoder", parameters["precision"])
+
+    compared = []
+    for inputs, expected in fidelity_samples(backbone_outputs, reference):
+        outputs = decoder.execute(inputs={InputName(tensor): value for tensor, value in inputs.items()}, use_jax=True)
+        # Copied, because the compiler may reuse an output's storage on the next execute.
+        compared.append(
+            {name: (expected[name], np.array(output)) for name, output in zip(OUTPUTS, outputs, strict=True)}
+        )
+
+    write_fidelity_report(
+        MODEL_DIR,
+        profile_id,
+        compared,
+        build_dir,
+        reference="Converted backbone ONNX → CPU TopK/Gather → converted decoder ONNX (ONNX Runtime)",
+        candidate=candidate,
+    )
+
+
+def quantize_component(
+    graph: Path,
+    name: str,
+    parameters: dict[str, Any],
+    calibration_inputs: dict[str, np.ndarray] | None,
+    input_shapes: dict[str, tuple[int, ...]],
+) -> Any:
+    """Quantize one component. calibration_inputs holds its calibration batches, or None when it does not calibrate."""
+    importer = onnx_source(str(graph), shape_dict=input_shapes, layout="NCHW", flexible_batch_size=True)
+    loaded = load_model(importer, target=gen2_target)
+
+    calibration_data = None
+    if calibration_inputs is not None:
+        batches = {InputName(tensor): batch for tensor, batch in calibration_inputs.items()}
+        calibration_data = convert_data_generator_to_iterable(DataGenerator(batches))
+
+    return loaded.quantize(
+        calibration_data=calibration_data,
+        quantization_config=quantization_config(parameters),
+        model_name=name,
+        log_level=compiler_log_level(),
+    )
+
+
+def require_mixed_precision(quantized: Any, regions: list[str]) -> None:
+    """Fail when AFE ignored the BF16 annotations, which would silently build a W8A8 backbone."""
+    # The quantized model keeps its network private, and AFE renames every node, so count by operation.
+    counts = Counter(
+        type(node.ir.operation).__name__
+        for node in quantized._net.iter_nodes_recursive()
+        if getattr(node.ir, "quant_config", None) is not None
+        and node.ir.quant_config.quantization_precision.value == QuantizationPrecision.BFLOAT_16
+    )
+    logging.info("BF16 backbone operations: %s", dict(sorted(counts.items())))
+
+    # Softmax stays one AFE node, unlike LayerNorm, whose scale and bias AFE splits off.
+    softmaxes = GLOBAL_ATTENTION_BLOCKS if "attention_global" in regions else 0
+    if not counts or counts["SoftmaxOp"] != softmaxes:
+        raise RuntimeError(f"expected BF16 operations including {softmaxes} softmaxes, found {dict(counts)}")
+
+
+def compile_component(quantized: Any, build_dir: Path, component_id: str, precision: str) -> Path:
+    build_dir.mkdir(parents=True, exist_ok=False)
+    quantized.compile(
+        output_path=str(build_dir),
+        log_level=compiler_log_level(),
+        # The option applies to every layer norm and INT8 ones reject it, so BF16 regions keep BF16 intermediates.
+        layer_norm_use_fp32_intermediates=precision in A16_PRECISIONS,
+    )
+
+    archive = find_one_mpk(build_dir)
+    audit_mpk(archive, component_id)
+
+    return archive
+
+
+def execute_backbone(backbone: Any, image: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Run the quantized backbone on one image and return its features, scores and boxes."""
+    outputs = backbone.execute(inputs={InputName(INPUT): to_afe_layout(image[None])}, use_jax=True)
+    # Copied, because the compiler may reuse an output's storage on the next execute.
+    features, scores, boxes = (np.array(output) for output in outputs)
+
+    return features_to_nchw(features), scores, boxes
+
+
+def decoder_calibration_inputs(backbone: Any, images: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Return the features and top proposals the quantized backbone produces for each calibration image."""
+    features, proposals = [], []
+    for image in images:
+        image_features, scores, boxes = execute_backbone(backbone, image)
+        features.append(image_features[0].astype(np.float32))
+        proposals.append(select_top_proposals(scores, boxes)[0])
+
+    return np.stack(features), np.stack(proposals)
 
 
 def main() -> int:
@@ -216,205 +331,6 @@ def main() -> int:
         print(f"Compiled {component_id} MPK: {archive}", flush=True)
 
     return 0
-
-
-def _prepare_phase(
-    backbone_source: Path,
-    decoder_graph: Path,
-    marked_backbone: Path | None,
-    profile_id: str,
-    fidelity_dataset: Path,
-    evaluation_names: tuple[str, ...],
-    build_dir: Path,
-) -> None:
-    """Save the converted graphs' outputs on the fidelity images as the reference.
-
-    Then, for a mixed build profile, which passes marked_backbone, save the backbone with its BF16 regions marked
-    there. ONNX Runtime cannot run the marks, so the reference comes from the converted graphs.
-    """
-    images = load_images(fidelity_dataset, evaluation_names)
-    np.savez(build_dir / REFERENCE_OUTPUTS, **reference_outputs(backbone_source, decoder_graph, images))
-
-    if marked_backbone is None:
-        return
-
-    converted = onnx.load(backbone_source)
-    backbone = apply_mixed_precision(converted, profile_id)
-    if backbone is converted:
-        raise RuntimeError(f"{profile_id} declares BF16 regions, but apply_mixed_precision marked none")
-
-    marked_backbone.parent.mkdir()
-    onnx.save(backbone, marked_backbone)
-
-
-def _backbone_phase(
-    graph: Path,
-    build_dir: Path,
-    profile_id: str,
-    parameters: dict[str, dict[str, Any]],
-    calibration_dataset: Path | None,
-    calibration_names: tuple[str, ...],
-    fidelity_dataset: Path,
-    evaluation_names: tuple[str, ...],
-) -> None:
-    """Compile the backbone and save its outputs for the decoder phase."""
-    backbone_parameters = parameters["backbone"]
-    calibration_images = load_images(calibration_dataset, calibration_names) if calibration_names else None
-
-    calibration_data = None
-    if "calibration_samples" in backbone_parameters:
-        calibration_data = prepare_calibration_data({INPUT: calibration_images})
-
-    name = _component_name(profile_id, "backbone")
-    backbone = _quantize_component(
-        graph,
-        name,
-        backbone_parameters,
-        calibration_data,
-        {INPUT: tuple(INPUT_SHAPE)},
-    )
-
-    if backbone_parameters.get("bf16_regions"):
-        _require_bf16_regions(backbone, backbone_parameters["bf16_regions"])
-
-    _compile_component(backbone, build_dir / name, "backbone", backbone_parameters["precision"])
-
-    features, scores, boxes = zip(
-        *(_execute_backbone(backbone, image) for image in load_images(fidelity_dataset, evaluation_names)),
-        strict=True,
-    )
-    outputs = BackboneOutputs(np.concatenate(features), np.concatenate(scores), np.concatenate(boxes))
-
-    if "calibration_samples" in parameters["decoder"]:
-        # The decoder calibrates on the proposals this quantized backbone selects.
-        outputs.calibration_features, outputs.calibration_proposals = _decoder_calibration_inputs(
-            backbone, calibration_images
-        )
-
-    outputs.save(build_dir / BACKBONE_OUTPUTS)
-
-
-def _decoder_phase(
-    graph: Path,
-    build_dir: Path,
-    profile_id: str,
-    parameters: dict[str, Any],
-    candidate: str,
-) -> None:
-    """Compile the decoder, then measure the whole pipeline's fidelity and write its report."""
-    backbone_outputs = BackboneOutputs.load(build_dir / BACKBONE_OUTPUTS)
-    with np.load(build_dir / REFERENCE_OUTPUTS) as saved:
-        reference = dict(saved)
-
-    calibration_data = None
-    if "calibration_samples" in parameters:
-        calibration_data = prepare_calibration_data(
-            {
-                FEATURES: backbone_outputs.calibration_features,
-                PROPOSALS: backbone_outputs.calibration_proposals,
-            }
-        )
-
-    name = _component_name(profile_id, "decoder")
-    decoder = _quantize_component(
-        graph,
-        name,
-        parameters,
-        calibration_data,
-        {tensor: tuple(BOUNDARY_SHAPES[tensor]) for tensor in (FEATURES, PROPOSALS)},
-    )
-    _compile_component(decoder, build_dir / name, "decoder", parameters["precision"])
-
-    compared = measure_fidelity(decoder, backbone_outputs, reference)
-    write_fidelity_report(
-        MODEL_DIR,
-        profile_id,
-        compared,
-        build_dir,
-        reference="Converted backbone ONNX → CPU TopK/Gather → converted decoder ONNX (ONNX Runtime)",
-        candidate=candidate,
-    )
-
-
-def _component_name(profile_id: str, component_id: str) -> str:
-    """Name a component's quantized model and its build directory."""
-    return f"{MODEL_ID}_{profile_id}_{component_id}"
-
-
-def _quantize_component(
-    graph: Path,
-    name: str,
-    parameters: dict[str, Any],
-    calibration_data: Any,
-    input_shapes: dict[str, tuple[int, ...]],
-) -> Any:
-    importer = onnx_source(str(graph), shape_dict=input_shapes, layout="NCHW", flexible_batch_size=True)
-    loaded = load_model(importer, target=gen2_target)
-
-    return loaded.quantize(
-        calibration_data=calibration_data,
-        quantization_config=quantization_config(parameters),
-        model_name=name,
-        log_level=compiler_log_level(),
-    )
-
-
-def _require_bf16_regions(quantized: Any, regions: list[str]) -> None:
-    """Fail when AFE ignored the BF16 annotations, which would silently build a W8A8 backbone."""
-    # The quantized model keeps its network private, and AFE renames every node, so count by operation.
-    counts = Counter(
-        type(node.ir.operation).__name__
-        for node in quantized._net.iter_nodes_recursive()
-        if getattr(node.ir, "quant_config", None) is not None
-        and node.ir.quant_config.quantization_precision.value == QuantizationPrecision.BFLOAT_16
-    )
-    logging.info("BF16 backbone operations: %s", dict(sorted(counts.items())))
-
-    # Softmax stays one AFE node, unlike LayerNorm, whose scale and bias AFE splits off.
-    softmaxes = GLOBAL_ATTENTION_BLOCKS if "attention_global" in regions else 0
-    if not counts or counts["SoftmaxOp"] != softmaxes:
-        raise RuntimeError(f"expected BF16 operations including {softmaxes} softmaxes, found {dict(counts)}")
-
-
-def _compile_component(
-    quantized: Any,
-    build_dir: Path,
-    component_id: str,
-    precision: str,
-) -> Path:
-    build_dir.mkdir(parents=True, exist_ok=False)
-    quantized.compile(
-        output_path=str(build_dir),
-        log_level=compiler_log_level(),
-        # The option applies to every layer norm and INT8 ones reject it, so BF16 regions keep BF16 intermediates.
-        layer_norm_use_fp32_intermediates=precision in A16_PRECISIONS,
-    )
-
-    archive = find_one_mpk(build_dir)
-    audit_single_mla_mpk(archive, **COMPONENT_INTERFACES[component_id])
-
-    return archive
-
-
-def _execute_backbone(backbone: Any, image: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Run the quantized backbone on one image and return its features, scores and boxes."""
-    outputs = backbone.execute(inputs={InputName(INPUT): to_afe_layout(image[None])}, use_jax=True)
-    features, scores, boxes = (np.asarray(output) for output in outputs)
-
-    return features_to_nchw(features), scores, boxes
-
-
-def _decoder_calibration_inputs(backbone: Any, images: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Return the features and top proposals the quantized backbone produces for each calibration image."""
-    features = []
-    proposals = []
-
-    for image in images:
-        image_features, scores, boxes = _execute_backbone(backbone, image)
-        features.append(image_features[0].astype(np.float32))
-        proposals.append(select_top_proposals(scores, boxes)[0])
-
-    return np.stack(features), np.stack(proposals)
 
 
 if __name__ == "__main__":

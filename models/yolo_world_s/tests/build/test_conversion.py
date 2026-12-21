@@ -78,3 +78,28 @@ def test_source_must_be_the_pinned_checkpoint_and_tokenizer(model_dir: Path, loa
     for changed in (without_tokenizer, other_checkpoint):
         with pytest.raises(ValueError, match="the source must be the YOLO-World v2 S checkpoint"):
             converter.validate_source(changed)
+
+
+@pytest.mark.parametrize("case", ["valid", "opset", "order", "shape"])
+def test_export_must_have_the_declared_interface(tmp_path: Path, load_script, case: str):
+    helpers = load_script("utils.convert_helpers")
+    helper = onnx.helper
+    name = "text_encoder.onnx"
+    interface = {key: list(shape) for key, shape in helpers.INTERFACES[name].items()}
+    if case == "shape":
+        interface["text_embeddings"] = [1, 512]
+    values = [helper.make_tensor_value_info(key, onnx.TensorProto.FLOAT, shape) for key, shape in interface.items()]
+    inputs, outputs = values[:-1], values[-1:]
+    if case == "order":
+        inputs.reverse()
+    opset = helper.make_opsetid("", OPSET + 1 if case == "opset" else OPSET)
+    graph = helper.make_graph(
+        [helper.make_node("Identity", ["token_embeddings"], ["text_embeddings"])], "fixture", inputs, outputs
+    )
+    onnx.save(helper.make_model(graph, opset_imports=[opset], ir_version=10), tmp_path / name)
+
+    if case == "valid":
+        helpers.validate_export(tmp_path / name)
+    else:
+        with pytest.raises(ValueError):
+            helpers.validate_export(tmp_path / name)

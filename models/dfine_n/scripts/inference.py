@@ -40,6 +40,9 @@ class DfineN:
     QUERY_COUNT = 300
     QUERY_WIDTH = 128
     CLASSES = 80
+    # Neat's DetrFocal BoxDecode returns integer corners, so a 65,536x65,536 virtual canvas preserves
+    # exact BF16 coordinates in [0, 1] and rescales to any frame size without rebuilding the decoder runner.
+    BOX_DECODE_CANVAS = 65_536
     # Class index i is the i-th COCO category ID in ascending order. COCO leaves the listed IDs unused.
     CATEGORY_IDS = tuple(
         category for category in range(1, 91) if category not in (12, 26, 29, 30, 45, 66, 68, 69, 71, 83)
@@ -84,6 +87,14 @@ class DfineN:
         decoder_options.preprocess.resize.enable = pyneat.AutoFlag.Off
         decoder_options.preprocess.color_convert.enable = pyneat.AutoFlag.Off
         decoder_options.preprocess.normalize.enable = pyneat.AutoFlag.Off
+
+        decoder_options.decode_type = pyneat.BoxDecodeType.DetrFocal
+        decoder_options.num_classes = self.CLASSES
+        decoder_options.top_k = self.QUERY_COUNT
+        decoder_options.score_threshold = 0.0
+        decoder_options.boxdecode_original_width = self.BOX_DECODE_CANVAS
+        decoder_options.boxdecode_original_height = self.BOX_DECODE_CANVAS
+        decoder_options.boxdecode_resize_mode = pyneat.ResizeMode.Stretch
 
         self.backbone = pyneat.Model(str(backbone), backbone_options)
         self.decoder = pyneat.Model(str(decoder), decoder_options)
@@ -147,7 +158,7 @@ class DfineN:
 
             decoder_outputs = self._decoder_runner.run(decoder_inputs, timeout_ms=timeout_ms)
 
-            return self.decode_boxes(decoder_outputs, width, height)
+            return self.detections(decoder_outputs, width, height)
         except BaseException:
             self.close()
             raise
@@ -232,6 +243,43 @@ class DfineN:
         query_references = references[0, order, :].reshape(1, cls.QUERY_COUNT, 4)
 
         return query_content, query_references
+
+    @classmethod
+    def detections(cls, outputs: list[Any], width: int, height: int) -> np.ndarray:
+        """Read Neat's DetrFocal BoxDecode result, rescale to image pixels, drop empty boxes and map COCO IDs.
+
+        Args:
+            outputs: Decoder output tensors carrying DetrFocal BoxDecode results on the virtual canvas.
+            width: Image width in pixels.
+            height: Image height in pixels.
+
+        Returns:
+            Owned float32 array of shape [N, 6] with rows [x1, y1, x2, y2, score, category_id], best score first.
+        """
+        decoded = pyneat.decode_bbox(outputs, strict=True)
+        if len(decoded) != 1:
+            raise RuntimeError(f"expected one detection tensor from DetrFocal BoxDecode, got {len(decoded)}")
+
+        boxes = decoded[0].to_numpy(copy=True)
+        if boxes.ndim != 2 or boxes.shape[1] != 6:
+            raise RuntimeError(f"expected detections with shape [N, 6], got {boxes.shape}")
+
+        if not np.isfinite(boxes).all():
+            raise ValueError("MPK output contains non-finite values")
+
+        boxes = boxes.astype(np.float32, copy=False)
+        boxes[:, [0, 2]] = np.clip(boxes[:, [0, 2]] * (width / cls.BOX_DECODE_CANVAS), 0, width)
+        boxes[:, [1, 3]] = np.clip(boxes[:, [1, 3]] * (height / cls.BOX_DECODE_CANVAS), 0, height)
+
+        labels = boxes[:, 5]
+        if ((labels < 0) | (labels >= cls.CLASSES) | (labels != np.floor(labels))).any():
+            raise ValueError("D-FINE Nano returned an invalid class index")
+
+        non_empty = (boxes[:, 2] > boxes[:, 0]) & (boxes[:, 3] > boxes[:, 1])
+        boxes = boxes[non_empty]
+        boxes[:, 5] = np.asarray(cls.CATEGORY_IDS, np.float32)[boxes[:, 5].astype(np.int64)]
+
+        return boxes
 
     @classmethod
     def decode_boxes(cls, outputs: list[Any], width: int, height: int) -> np.ndarray:

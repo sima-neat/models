@@ -25,9 +25,9 @@ def test_drain_checks_eos_counts_and_accepts_optional_sample(performance_script)
         def pull(self, timeout):
             return next(self.outputs)
 
-    assert list(performance_script.drain(Run(), "decoder", {"decoder": 1})) == [[1]]
+    assert list(performance_script.drain(Run(), "decoder", {"decoder": 1}, 10)) == [[1]]
     with pytest.raises(RuntimeError, match="1 of 2"):
-        list(performance_script.drain(Run(), "decoder", {"decoder": 2}))
+        list(performance_script.drain(Run(), "decoder", {"decoder": 2}, 10))
 
 
 @pytest.mark.parametrize("count", [0, 1, 3])
@@ -42,7 +42,9 @@ def run_main(performance_script, monkeypatch, tmp_path, detector_class):
     """Run main() on two staged MPKs with the selected frame and a stand-in detector class."""
     frame = np.zeros((720, 1280, 3), np.uint8)
     monkeypatch.setattr(performance_script, "DfineN", detector_class)
-    monkeypatch.setattr(performance_script, "load_inputs", lambda dataset: (Path("frame.jpg"), frame))
+    monkeypatch.setattr(
+        performance_script, "load_inputs", lambda dataset, images_dir="val2017": (Path("frame.jpg"), frame)
+    )
     args = ["--dataset", f"coco-2017-val={tmp_path}", "--output", str(tmp_path / "report")]
     for role in ("backbone", "decoder"):
         mpk = tmp_path / f"dfine_n_w16a16_{role}_mpk.tar.gz"
@@ -54,12 +56,12 @@ def run_main(performance_script, monkeypatch, tmp_path, detector_class):
 def test_failed_prediction_stops_before_timing(performance_script, monkeypatch, tmp_path):
     detector_class = MagicMock()
     detector_class.return_value.__enter__.return_value.infer.side_effect = RuntimeError("decoder timed out")
-    monkeypatch.setattr(performance_script, "benchmark", MagicMock())
+    monkeypatch.setattr(performance_script, "measure_latency", MagicMock())
 
     with pytest.raises(RuntimeError, match="decoder timed out"):
         run_main(performance_script, monkeypatch, tmp_path, detector_class)
 
-    performance_script.benchmark.assert_not_called()
+    performance_script.measure_latency.assert_not_called()
 
 
 def test_workload_names_the_frame_and_query_count(performance_script, monkeypatch, tmp_path):
@@ -140,3 +142,65 @@ def test_forwarding_failure_closes_both_inputs_and_joins_every_stage(performance
         thread.is_alive() and thread.name in {"push_inputs", "forward_queries", "pull_outputs"}
         for thread in threading.enumerate()
     )
+
+
+def test_component_benchmarks_use_real_inputs_preserving_decoder_layout(performance_script, monkeypatch):
+    created = []
+
+    class FakeTensor:
+        def __init__(self, array, layout):
+            self.array = array
+            self.layout = layout
+
+        def to_numpy(self, copy=True):
+            return self.array.copy() if copy else self.array
+
+    def from_numpy(array, *, copy=True, layout=None):
+        tensor = FakeTensor(np.array(array), layout)
+        created.append((copy, layout))
+        return tensor
+
+    backbone_runner = MagicMock()
+    backbone_runner.run.return_value = ["raw"]
+    raw_decoder = [
+        FakeTensor(np.zeros((1, 2000, 128), np.float32), "HWC"),
+        FakeTensor(np.zeros((1, 300, 128), np.float32), "Unknown"),
+        FakeTensor(np.zeros((1, 300, 4), np.float32), "Unknown"),
+    ]
+    detector = MagicMock()
+    detector.frame_tensor.return_value = "frame-tensor"
+    detector.backbone.build.return_value = backbone_runner
+    detector.decoder_inputs.return_value = raw_decoder
+
+    monkeypatch.setattr(
+        performance_script.pyneat, "RunOptions", lambda: types.SimpleNamespace(output_memory=None), raising=False
+    )
+    monkeypatch.setattr(
+        performance_script.pyneat, "OutputMemory", types.SimpleNamespace(ZeroCopy="zero"), raising=False
+    )
+    monkeypatch.setattr(
+        performance_script.pyneat, "Tensor", types.SimpleNamespace(from_numpy=from_numpy), raising=False
+    )
+
+    inputs = performance_script.component_inputs(detector, np.zeros((720, 1280, 3), np.uint8), timeout_ms=1_000)
+
+    backbone_runner.close.assert_called_once()
+    assert inputs["backbone"] == ["frame-tensor"]
+    assert len(inputs["decoder"]) == 3
+    assert created == [(True, "HWC"), (True, "Unknown"), (True, "Unknown")]
+
+    seen = {}
+    monkeypatch.setattr(performance_script.pyneat, "BenchmarkOptions", types.SimpleNamespace, raising=False)
+    monkeypatch.setattr(
+        performance_script.model_report,
+        "from_performance",
+        lambda bench, models, workload: seen.setdefault("workload", workload),
+    )
+    model = MagicMock()
+    model.benchmark.return_value = types.SimpleNamespace(fps=240.0, latency_ms=8.1)
+
+    performance_script.measure_component("decoder", model, inputs["decoder"])
+
+    options = model.benchmark.call_args.args[0]
+    assert options.inputs == inputs["decoder"]
+    assert "real inputs" in seen["workload"] and "synthetic" not in seen["workload"]

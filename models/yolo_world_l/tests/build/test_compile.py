@@ -55,28 +55,26 @@ def test_calibration_selects_only_cal2017_and_preserves_order(tmp_path, load_scr
     assert len(selected) == len(set(selected)) == 64
     assert all(Path(name).parent.name == "cal2017" for name in selected)
     monkeypatch.setattr(calibration, "preprocess_image", lambda content: np.array([int(content)], np.float32))
-    images = calibration.calibration_images(dataset, 64)
-    np.testing.assert_array_equal(images[:, 0], [int(Path(name).stem) for name in selected])
+    feeds = calibration.prepare_calibration_data(dataset, 64, np.zeros((80, 512), np.float32))
+    assert [feed["images"].item() for feed in feeds] == [int(Path(name).stem) for name in selected]
     with pytest.raises(ValueError, match="cannot select"):
         calibration.calibration_names(dataset, 69)
 
 
 def test_calibration_pairs_every_image_with_all_coco_prompts(load_script, monkeypatch):
-    import sys
-
     calibration = load_script("calibration")
-    monkeypatch.setattr(sys.modules["afe.apis.defines"], "InputName", str)
+    prompts = calibration.COCO_PROMPTS
+    assert len(prompts) == len(set(prompts)) == 80
+    assert (prompts[0], prompts[-1]) == ("person", "toothbrush")
     images = np.arange(36, dtype=np.float32).reshape(3, 2, 2, 3)
     vectors = np.eye(512, dtype=np.float32)[:80]
-    monkeypatch.setattr(calibration, "calibration_images", lambda dataset, count: images)
+    monkeypatch.setattr(calibration, "calibration_names", lambda dataset, count: list(range(count)))
+    monkeypatch.setattr(calibration, "read_images", lambda dataset, names: images)
+    monkeypatch.setattr(calibration, "preprocess_image", lambda image: image)
 
-    def cached(prompts, *args):
-        assert len(prompts) == len(set(prompts)) == 80
-        assert (prompts[0], prompts[-1]) == ("person", "toothbrush")
-        return vectors
+    samples = calibration.prepare_calibration_data(Path("dataset.tgz"), 3, vectors)
 
-    monkeypatch.setattr(calibration, "cached_prompt_vectors", cached)
-    samples = calibration.prepare_calibration_data(Path("dataset.tgz"), 3, None, None, None, None)
+    assert len(samples) == 3
     for index, sample in enumerate(samples):
         np.testing.assert_array_equal(sample["images"], images[index : index + 1])
         np.testing.assert_array_equal(sample["text_embeddings"], vectors[None])
@@ -207,17 +205,22 @@ def test_regions_require_the_three_class_projections(load_script):
 def test_prompt_rows_preserve_order_and_share_a_content_bound_cache(tmp_path, load_script, monkeypatch):
     import contextlib
     import sys
-    from types import SimpleNamespace
 
-    calibration = load_script("calibration")
+    compiler, surgery, calibration = load_script("compile"), load_script("surgery"), load_script("calibration")
     jax = SimpleNamespace(default_matmul_precision=lambda _: contextlib.nullcontext())
     monkeypatch.setitem(sys.modules, "jax", jax)
-    monkeypatch.setattr(sys.modules["afe.apis.defines"], "InputName", str)
+    monkeypatch.setattr(compiler, "InputName", str)
     prompts = [str(i) for i in range(65)]
-    table = np.zeros((1, 512), np.float32)
+    monkeypatch.setattr(compiler, "COCO_PROMPTS", prompts)
     graph, tokenizer = tmp_path / "text.onnx", tmp_path / "tokenizer.json"
     graph.write_bytes(b"first-graph")
     tokenizer.write_bytes(b"tokenizer")
+    np.save(tmp_path / "table.npy", np.zeros((1, 512), np.float32))
+    converted = {
+        surgery.TEXT_CALIBRATION_GRAPH: graph,
+        surgery.TOKENIZER_FILE: tokenizer,
+        surgery.TOKEN_TABLE_FILE: tmp_path / "table.npy",
+    }
     monkeypatch.setattr(
         calibration,
         "tokenize",
@@ -226,35 +229,40 @@ def test_prompt_rows_preserve_order_and_share_a_content_bound_cache(tmp_path, lo
             np.zeros((len(prompts), 1, 96, 1), np.float32),
         ),
     )
+    assert calibration.CALIBRATION_PROMPT_ROWS == 32
     calls = []
 
     class Encoder:
         def execute(self, *, inputs, use_jax):
-            values = next(iter(inputs.values()))
+            values = inputs["token_embeddings"]
             assert values.shape == (1, 32, 1, 1) and use_jax
             calls.append(values.copy())
             return [np.eye(512, dtype=np.float32)[values.reshape(-1).astype(int)][None, :, None, :]]
 
-    arguments = (prompts, graph, tokenizer, table, Encoder)
-    first = calibration.cached_prompt_vectors(*arguments, cache_dir=tmp_path / "cache")
+    compiler.load_model.return_value.quantize.return_value = Encoder()
+
+    def encode():
+        return compiler.encode_calibration_prompts(converted, {"precision": "w16a16"}, cache_dir=tmp_path / "cache")
+
+    first = encode()
     np.testing.assert_array_equal(first, np.eye(512, dtype=np.float32)[:65])
     assert len(calls) == 3
     np.testing.assert_array_equal(calls[-1].reshape(-1), np.full(32, 64))
-    np.testing.assert_array_equal(calibration.cached_prompt_vectors(*arguments, cache_dir=tmp_path / "cache"), first)
+    np.testing.assert_array_equal(encode(), first)
     assert len(calls) == 3  # A second model never executes the shared encoder.
     graph.write_bytes(b"changed-graph")
-    calibration.cached_prompt_vectors(*arguments, cache_dir=tmp_path / "cache")
+    encode()
     assert len(calls) == 6
 
 
 def test_compiled_components_keep_one_mla_segment_and_the_converted_interface(compiled: Path, load_script):
     from model_utils.compile import read_mpk_manifest
 
-    compiler = load_script("compile")
+    compiler, helpers = load_script("compile"), load_script("utils.compile_helpers")
     names = {}
     for component in compiler.COMPONENTS:
         (archive,) = (compiled / component).glob("*_mpk.tar.gz")
-        compiler.audit_single_mla_mpk(archive, **compiler.INTERFACES[component])
+        helpers.audit_mpk(archive, component)
         names[component] = [row["name"] for row in read_mpk_manifest(archive)[1]["input_nodes"]]
     assert names == {
         "text_encoder": ["token_embeddings", "eos_selector"],
@@ -302,19 +310,19 @@ def _component_mpk(path: Path, interface: dict, *, extra: dict[str, bytes] | Non
 
 
 def test_interfaces_follow_the_converted_float32_graphs(load_script):
-    compiler = load_script("compile")
-    assert compiler.INTERFACES["text_encoder"]["input_bytes"] == {"token_embeddings": 157696, "eos_selector": 384}
-    assert compiler.INTERFACES["detector"]["input_bytes"] == {
+    helpers = load_script("utils.compile_helpers")
+    assert helpers.INTERFACES["text_encoder"]["input_bytes"] == {"token_embeddings": 157696, "eos_selector": 384}
+    assert helpers.INTERFACES["detector"]["input_bytes"] == {
         "images": 4915200,
         "text_embeddings": 163840,
         "prompt_mask": 320,
     }
     # The DFL heads come before the class probabilities, the order inference.py's decoder reads them.
-    assert compiler.INTERFACES["detector"]["output_bytes"] == [1638400, 409600, 102400, 2048000, 512000, 128000]
-    assert compiler.INTERFACES["detector"]["output_kernel"] == "pass_through"
+    assert helpers.INTERFACES["detector"]["output_bytes"] == [1638400, 409600, 102400, 2048000, 512000, 128000]
+    assert helpers.INTERFACES["detector"]["output_kernel"] == "pass_through"
     # The text encoder casts its BF16 MLA result back to one float32 512-value vector.
-    assert compiler.INTERFACES["text_encoder"]["output_bytes"] == [2048]
-    assert compiler.INTERFACES["text_encoder"]["output_kernel"] == "cast_transform"
+    assert helpers.INTERFACES["text_encoder"]["output_bytes"] == [2048]
+    assert helpers.INTERFACES["text_encoder"]["output_kernel"] == "cast_transform"
 
 
 def test_compile_recipe_records_grouped_graphs_and_final_archives(tmp_path, load_script, monkeypatch, afe_defines):
@@ -323,6 +331,7 @@ def test_compile_recipe_records_grouped_graphs_and_final_archives(tmp_path, load
     from model_registry.artifact import validate_compile_outputs
 
     compiler = load_script("compile")
+    helpers = load_script("utils.compile_helpers")
     quantize = load_script("quantize")
     surgery = load_script("surgery")
     # Content-addressed files, as a CI cache supplies them: compile.py keys them by declared name.
@@ -351,22 +360,28 @@ def test_compile_recipe_records_grouped_graphs_and_final_archives(tmp_path, load
             assert options["layer_norm_use_fp32_intermediates"] is True
             directory = Path(output_path)
             directory.mkdir(parents=True)
-            archive = _component_mpk(directory / "fixture_mpk.tar.gz", compiler.INTERFACES[directory.name])
+            archive = _component_mpk(directory / "fixture_mpk.tar.gz", helpers.INTERFACES[directory.name])
             compiler_archives[directory.name] = archive.read_bytes()
 
     def importer(graph, **options):
         imported.append((Path(graph).name, hashlib.sha256(Path(graph).read_bytes()).hexdigest()))
         return graph
 
-    def calibration_data(dataset, count, text_graph, tokenizer, table, create_text_model):
-        calibrated.append((dataset, count, text_graph, tokenizer, table.shape))
-        return "calibration data"
+    def encode_prompts(files, parameters):
+        assert (files, parameters["precision"]) == (converted, "w16a16")
+        return "prompt vectors"
+
+    def calibration_data(dataset, count, prompt_vectors):
+        calibrated.append((dataset, count, prompt_vectors))
+        return [{"images": "first"}, {"images": "second"}]
 
     monkeypatch.setattr(compiler, "onnx_source", importer)
     monkeypatch.setattr(compiler, "load_model", lambda graph, target: Backend(graph))
+    monkeypatch.setattr(compiler, "InputName", lambda name: ("input", name))
+    monkeypatch.setattr(compiler, "encode_calibration_prompts", encode_prompts)
     monkeypatch.setattr(compiler, "prepare_calibration_data", calibration_data)
     checked = []
-    monkeypatch.setattr(compiler, "_check_precision", lambda model, marks: checked.append((model.graph, marks)))
+    monkeypatch.setattr(compiler, "require_mixed_precision", lambda model, marks: checked.append((model.graph, marks)))
 
     output = tmp_path / "build"
     profile = "w16a16_w8a8_mixed"
@@ -394,13 +409,15 @@ def test_compile_recipe_records_grouped_graphs_and_final_archives(tmp_path, load
     # Only the detector's quantized model is checked against its marks, read back from the graph it compiled.
     ((checked_graph, checked_marks),) = checked
     assert Path(checked_graph).name == surgery.DETECTOR_GRAPH
-    assert checked_marks == compiler.annotated_precisions(quantize.apply_mixed_precision(_detector_graph(), profile))
-    # Only the detector calibrates, on the profile's sample count with the prompt-encoding inputs.
+    assert checked_marks == helpers.annotated_precisions(quantize.apply_mixed_precision(_detector_graph(), profile))
+    # Only the detector calibrates, on the profile's sample count with the encoded prompts, wrapped per sample.
     assert quantized["sha256_0"]["calibration_data"] is None
-    assert quantized[surgery.DETECTOR_GRAPH]["calibration_data"] == "calibration data"
+    assert quantized[surgery.DETECTOR_GRAPH]["calibration_data"] == [
+        {("input", "images"): "first"},
+        {("input", "images"): "second"},
+    ]
     assert quantized[surgery.DETECTOR_GRAPH]["model_name"] == "yolo_world_l_w16a16_w8a8_mixed_detector"
-    text_graph, tokenizer = converted[surgery.TEXT_CALIBRATION_GRAPH], converted[surgery.TOKENIZER_FILE]
-    assert calibrated == [(tmp_path / "calibration.tgz", 20, text_graph, tokenizer, (1, 512))]
+    assert calibrated == [(tmp_path / "calibration.tgz", 20, "prompt vectors")]
     # Preserve the compiler bytes; CPU files travel beside the archives in the outer package.
     for component, payload in compiler_archives.items():
         assert (output / component / "fixture_mpk.tar.gz").read_bytes() == payload
@@ -461,10 +478,10 @@ def _detector_graph():
 
 
 def test_detector_marks_name_the_marked_operations_but_not_the_text_input(load_script):
-    compiler, quantize = load_script("compile"), load_script("quantize")
+    helpers, quantize = load_script("utils.compile_helpers"), load_script("quantize")
     marked = quantize.apply_mixed_precision(_detector_graph(), "w16a16_w8a8_mixed")
 
-    marks = compiler.annotated_precisions(marked)
+    marks = helpers.annotated_precisions(marked)
 
     # The text_embeddings handoff annotates a graph input, which no AFE operation names as its source.
     assert "text_embeddings" not in marks
@@ -517,7 +534,7 @@ def test_precision_check_accepts_marked_operations_at_their_precision(load_scrip
         ("reshape", None, ["/neck/attn_block/Mul"]),
     )
 
-    compiler._check_precision(quantized, MARKS)
+    compiler.require_mixed_precision(quantized, MARKS)
 
 
 def test_precision_check_names_each_operation_off_its_mark(load_script, monkeypatch):
@@ -532,7 +549,7 @@ def test_precision_check_names_each_operation_off_its_mark(load_script, monkeypa
     )
 
     with pytest.raises(RuntimeError, match="marked precision") as failed:
-        compiler._check_precision(quantized, MARKS)
+        compiler.require_mixed_precision(quantized, MARKS)
 
     assert str(failed.value).splitlines()[1:] == [
         "attention (Op): int8, expected ['bfloat16'] from ['/neck/attn_block/Mul']",
@@ -557,4 +574,4 @@ def test_precision_check_fails_when_no_bf16_mark_matches(load_script, monkeypatc
     quantized = _quantized(*((name, _Precision(precision), sources) for name, precision, sources in nodes))
 
     with pytest.raises(RuntimeError, match="no quantized detector operation came from a BF16-marked source"):
-        compiler._check_precision(quantized, MARKS)
+        compiler.require_mixed_precision(quantized, MARKS)

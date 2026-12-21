@@ -43,10 +43,6 @@ different detections.
 
 Use the zero-based class index to look up the COCO category ID in the sorted list of category IDs.
 
-To compare with the converted model on a CPU or GPU, run `scripts/baseline_accuracy.py`
-on the same COCO images. It uses NumPy to approximate BoxDecode and shares the
-DevKit evaluation's category mapping and scorer. Resizing and rounding can differ.
-
 ## Building applications
 
 Run the package with the [Neat Model API](https://developer.sima.ai/software/develop-apps/development-workflow/model).

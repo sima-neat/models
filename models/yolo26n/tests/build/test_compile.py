@@ -15,7 +15,24 @@ from model_registry.dependencies import onnx_opset_version
 OPSET = onnx_opset_version()
 
 
-def test_w8a8_quantizes_the_seeded_cal2017_images_at_the_model_input(
+def test_calibration_returns_the_seeded_cal2017_images_without_the_compiler(
+    numbered_coco: Path, load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in [name for name in sys.modules if name.partition(".")[0] in {"afe", "sima_utils"}]:
+        monkeypatch.setitem(sys.modules, name, None)
+
+    images = load_script("calibration").prepare_calibration_data(numbered_coco, 20)
+
+    assert images.shape == (20, 640, 640, 3) and images.dtype == np.float32
+    # The seeded draw leaves out 2. A fixed prefix would give 0 to 19, and no val2017 number (21 to 24) appears.
+    centres = [14, 12, 7, 9, 16, 13, 15, 0, 20, 17, 4, 18, 6, 19, 8, 11, 3, 5, 10, 1]
+    assert np.rint(images[:, 320, 320, 2] * 255).astype(int).tolist() == centres
+    # Letterboxing scales each 6x4 image to 640x427: fill rows 105 and 533 border sample 14, red first as RGB.
+    border = np.rint(images[0, [105, 106, 532, 533], 320] * 255).astype(int).tolist()
+    assert border == [[114] * 3, [255, 0, 14], [255, 0, 14], [114] * 3]
+
+
+def test_w8a8_quantizes_the_calibration_images_at_the_model_input(
     numbered_coco: Path, tmp_path: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
     recipe = load_script("compile")
@@ -31,14 +48,8 @@ def test_w8a8_quantizes_the_seeded_cal2017_images_at_the_model_input(
 
     batches = quantize.call_args.kwargs["calibration_data"]
     assert list(batches) == ["images"]
-    images = batches["images"]
-    assert images.shape == (20, 640, 640, 3) and images.dtype == np.float32
-    # The seeded draw leaves out 2; a fixed prefix would give 0 to 19, and no val2017 number (21 to 24) appears.
-    centres = [14, 12, 7, 9, 16, 13, 15, 0, 20, 17, 4, 18, 6, 19, 8, 11, 3, 5, 10, 1]
-    assert np.rint(images[:, 320, 320, 2] * 255).astype(int).tolist() == centres
-    # Letterboxing scales each 6x4 image to 640x427: fill rows 105 and 533 border sample 14, red first as RGB.
-    border = np.rint(images[0, [105, 106, 532, 533], 320] * 255).astype(int).tolist()
-    assert border == [[114] * 3, [255, 0, 14], [255, 0, 14], [114] * 3]
+    expected = load_script("calibration").prepare_calibration_data(numbered_coco, 20)
+    np.testing.assert_array_equal(batches["images"], expected, strict=True)
 
 
 def _source_graph(load_script: Callable[[str], ModuleType], constant_weight: bool = False) -> onnx.ModelProto:
@@ -174,4 +185,4 @@ def test_compiled_build_holds_one_audited_mpk(
     archives = sorted((compiled / "model").glob("*_mpk.tar.gz"))
 
     assert [archive.name for archive in archives] == [f"{model_dir.name}_{build_profile}_mpk.tar.gz"]
-    load_script("compile").audit_mpk(archives[0])
+    load_script("utils.compile_helpers").audit_mpk(archives[0])

@@ -4,31 +4,23 @@ Only cal2017 images are eligible, using the same selection seed as YOLOv8n.
 Every image receives the complete 80-class COCO prompt bank and an all-active
 mask; the image/prompt pairing therefore includes every COCO category.
 
-The BF16 simulator processes 32 independent prompt rows per call. A cache bound
-to the graph, tokenizer, lookup table, prompts and compiler versions shares the
-vectors across model sizes. Set YOLO_WORLD_PROMPT_CACHE to share its directory.
-
-compile.py calibrates the detector on prepare_calibration_data, which alone imports AFE, so the FP32 baseline and
-host tests import the preprocessing without the Model Compiler.
+compile.py encodes COCO_PROMPTS with the quantized text encoder. prompt_batches prepares that encoder's inputs, and
+prepare_calibration_data pairs the resulting vectors with the images. compile.py then wraps the arrays for the Model
+Compiler. The FP32 baseline and host tests import the preprocessing and tokenizer without it.
 """
 
-import fcntl
-import hashlib
-import importlib.metadata
-import json
 import logging
-import os
 import random
-import tempfile
+from collections.abc import Iterator, Sequence
 from pathlib import Path, PurePosixPath
 
 import cv2
 import numpy as np
 from model_inputs.images import image_names, read_images
+from surgery import CALIBRATION_PROMPT_ROWS
 
 IMAGE_SIZE = 640
 FILL = 114
-PROMPT_ROWS = 32
 CALIBRATION_SEED = 20260930
 CALIBRATION_SPLIT = "cal2017"
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".webp")
@@ -118,27 +110,23 @@ LOGGER = logging.getLogger(__name__)
 LOGGER.setLevel(logging.INFO)
 
 
-def prepare_calibration_data(dataset, sample_count, text_graph, tokenizer_json, table, create_text_model):
-    """Return the detector's AFE calibration data: each seeded cal2017 image with the BF16 vectors of all 80 COCO
-    prompts, which create_text_model's quantized text graph computes once per content-bound cache entry."""
-    from afe.apis.defines import InputName
+def prepare_calibration_data(
+    dataset: Path, sample_count: int, prompt_vectors: np.ndarray
+) -> list[dict[str, np.ndarray]]:
+    """Return one detector feed per seeded cal2017 image, each with the vectors of all COCO prompts.
 
-    images = calibration_images(dataset, sample_count)
-    embeddings = cached_prompt_vectors(list(COCO_PROMPTS), text_graph, tokenizer_json, table, create_text_model)[None]
-    mask = np.ones((1, len(COCO_PROMPTS)), np.float32)
+    prompt_vectors holds one unit vector per row, in COCO_PROMPTS order. Images are NHWC, while the ONNX input is NCHW,
+    because the Model Compiler takes calibration data channels-last.
+    """
+    names = calibration_names(dataset, sample_count)
+    images = read_images(dataset, names)
+    embeddings = prompt_vectors[None]
+    mask = np.ones((1, len(prompt_vectors)), np.float32)
 
     return [
-        {InputName("images"): image[None], InputName("text_embeddings"): embeddings, InputName("prompt_mask"): mask}
-        for image in images
+        {"images": preprocess_image(images[name])[None], "text_embeddings": embeddings, "prompt_mask": mask}
+        for name in names
     ]
-
-
-def calibration_images(dataset: Path, count: int) -> np.ndarray:
-    """Return the selected calibration images as one NHWC float32 batch."""
-    names = calibration_names(dataset, count)
-    images = read_images(dataset, names)
-
-    return np.stack([preprocess_image(images[name]) for name in names])
 
 
 def calibration_names(dataset: Path, count: int) -> list[str]:
@@ -155,6 +143,7 @@ def calibration_names(dataset: Path, count: int) -> list[str]:
 
 
 def preprocess_image(content):
+    """Return the detector input for one encoded image: letterboxed RGB scaled to [0, 1], HWC float32."""
     image = cv2.imdecode(np.frombuffer(content, np.uint8), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
     if image is None:
         raise ValueError("cannot decode image")
@@ -170,6 +159,7 @@ def preprocess_image(content):
 
 
 def letterbox_geometry(width, height):
+    """Return the letterbox gain, resized (width, height) and (left, top, right, bottom) padding."""
     gain = min(IMAGE_SIZE / height, IMAGE_SIZE / width)
     resized = round(width * gain), round(height * gain)
 
@@ -183,97 +173,30 @@ def letterbox_geometry(width, height):
     return gain, resized, (left, top, right, bottom)
 
 
-def cached_prompt_vectors(prompts, graph, tokenizer_json, table, create_model, cache_dir=None):
-    """S/M/L share the text tower; one process creates this content-bound cache."""
-    key = prompt_cache_key(prompts, graph, tokenizer_json, table)
-    root = Path(cache_dir or os.environ.get("YOLO_WORLD_PROMPT_CACHE", Path.home() / ".cache/yolo-world/prompts"))
-    root.mkdir(parents=True, exist_ok=True)
-    path = root / (key + ".npy")
-    LOGGER.info("Calibration prompt cache: %s", path)
+def prompt_batches(
+    prompts: Sequence[str], tokenizer_json: Path, table: np.ndarray
+) -> Iterator[tuple[int, dict[str, np.ndarray]]]:
+    """Yield the text calibration graph's channels-last inputs in prompt order, with the number of prompts in each.
 
-    with (root / (key + ".lock")).open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if path.exists():
-            vectors = np.load(path, allow_pickle=False)
-            if (
-                vectors.shape != (len(prompts), 512)
-                or vectors.dtype != np.float32
-                or not np.isfinite(vectors).all()
-                or np.any(abs(np.linalg.norm(vectors, axis=1) - 1) > 1e-5)
-            ):
-                raise ValueError(f"invalid calibration prompt cache: {path}")
-
-            LOGGER.info("Reusing %d cached BF16 prompt embeddings", len(prompts))
-            return vectors
-
-        vectors = execute_prompt_rows(create_model(), prompts, tokenizer_json, table)
-        with tempfile.NamedTemporaryFile(dir=root, prefix=key + ".", delete=False) as stream:
-            np.save(stream, vectors, allow_pickle=False)
-            temporary = Path(stream.name)
-        temporary.replace(path)
-
-        return vectors
-
-
-def prompt_cache_key(prompts, graph, tokenizer_json, table):
-    versions = {}
-    for package in ("sima-frontend", "sima-mlc", "sima-kernels", "jax", "jaxlib"):
-        try:
-            versions[package] = importlib.metadata.version(package)
-        except importlib.metadata.PackageNotFoundError:
-            versions[package] = None
-
-    def file_hash(path):
-        with Path(path).open("rb") as stream:
-            return hashlib.file_digest(stream, "sha256").hexdigest()
-
-    identity = {
-        "version": 1,
-        "rows": PROMPT_ROWS,
-        "precision": "bf16-sima",
-        "matmul_precision": "highest",
-        "graph": file_hash(graph),
-        "tokenizer": file_hash(tokenizer_json),
-        "versions": versions,
-        "table": hashlib.sha256(memoryview(np.ascontiguousarray(table)).cast("B")).hexdigest(),
-        "prompts": prompts,
-    }
-
-    return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
-
-
-def execute_prompt_rows(model, prompts, tokenizer_json, table):
-    """Run fixed groups of independent prompt rows through the public BF16 simulator."""
-    import jax
-    from afe.apis.defines import InputName
-
+    The graph encodes CALIBRATION_PROMPT_ROWS independent prompts per run.
+    """
     lookup, selectors = tokenize(prompts, tokenizer_json, table)
-    vectors = []
 
-    with jax.default_matmul_precision("highest"):
-        for start in range(0, len(prompts), PROMPT_ROWS):
-            count = min(PROMPT_ROWS, len(prompts) - start)
-            # Repeat the last prompt to retain one static shape, including the final partial group.
-            indices = np.minimum(np.arange(start, start + PROMPT_ROWS), len(prompts) - 1)
-            inputs = {
-                InputName("token_embeddings"): np.ascontiguousarray(lookup[indices].transpose(1, 0, 2, 3)),
-                InputName("eos_selector"): np.ascontiguousarray(selectors[indices].transpose(1, 0, 2, 3)),
-            }
-
-            (result,) = model.execute(inputs=inputs, use_jax=True)
-            vectors.append(np.asarray(result, np.float32).reshape(PROMPT_ROWS, 512)[:count])
-            LOGGER.info("Calibration prompt embeddings: %d/%d", start + count, len(prompts))
-
-    vectors = np.concatenate(vectors)
-    norms = np.linalg.norm(vectors, axis=1, keepdims=True)
-    if not np.isfinite(vectors).all() or np.any(abs(norms - 1) > 0.02):
-        raise ValueError("invalid BF16 calibration prompt embeddings")
-
-    # Preserve the original per-prompt FP32 normalization order.
-    return np.stack([vector / np.linalg.norm(vector) for vector in vectors])
+    for start in range(0, len(prompts), CALIBRATION_PROMPT_ROWS):
+        count = min(CALIBRATION_PROMPT_ROWS, len(prompts) - start)
+        # Repeat the last prompt to retain one static shape, including the final partial group.
+        indices = np.minimum(np.arange(start, start + CALIBRATION_PROMPT_ROWS), len(prompts) - 1)
+        yield (
+            count,
+            {
+                "token_embeddings": np.ascontiguousarray(lookup[indices].transpose(1, 0, 2, 3)),
+                "eos_selector": np.ascontiguousarray(selectors[indices].transpose(1, 0, 2, 3)),
+            },
+        )
 
 
 def tokenize(prompts, tokenizer_json, table):
+    """Return each prompt's token vectors [N, 1, 77, 512] and its one-hot end-of-text selector [N, 1, 96, 1]."""
     from tokenizers import Tokenizer
 
     tokenizer = Tokenizer.from_file(str(tokenizer_json))
@@ -289,3 +212,13 @@ def tokenize(prompts, tokenizer_json, table):
     selectors[np.arange(len(ids)), 0, ids.argmax(axis=1), 0] = 1
 
     return table[ids][:, None, :, :].astype(np.float32), selectors
+
+
+def normalize_prompts(vectors: np.ndarray) -> np.ndarray:
+    """Return the BF16 vectors at unit length, rejecting any the encoder left further than 2% from it."""
+    norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+    if not np.isfinite(vectors).all() or np.any(abs(norms - 1) > 0.02):
+        raise ValueError("invalid BF16 calibration prompt embeddings")
+
+    # Preserve the original per-prompt FP32 normalization order.
+    return np.stack([vector / np.linalg.norm(vector) for vector in vectors])

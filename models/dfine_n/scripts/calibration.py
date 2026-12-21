@@ -1,15 +1,16 @@
 """Select and preprocess D-FINE images, and select the decoder's top proposals.
 
 compile.py imports the calibration and fidelity image selection, the preprocessing, prepare_calibration_data and
-decoder_inputs, the host step between the backbone and the decoder. The benchmark tests compare inference.py's copy
-of that step with this one on a host, so this module loads without the Model Compiler.
+decoder_inputs, the host step between the backbone and the decoder. Everything here takes and returns plain NumPy
+arrays, and compile.py wraps them for the Model Compiler. The benchmark tests compare inference.py's copy of the host
+step with this one, so this module loads on any host.
 """
 
 from __future__ import annotations
 
 import io
 import random
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -21,7 +22,7 @@ IMAGE_SIZE = 640
 QUERY_COUNT = 300
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".webp")
 # A COCO root can hold val2017/ beside cal2017/. Calibration and fidelity then draw only from cal2017/ and its
-# subfolders, so no scored val2017 image calibrates or measures the model; a dataset without cal2017/ supplies all
+# subfolders, so no scored val2017 image calibrates or measures the model. A dataset without cal2017/ supplies all
 # of its images.
 CALIBRATION_SPLIT = "cal2017"
 # D-FINE takes RGB scaled to [0, 1] with no ImageNet mean or std.
@@ -29,16 +30,13 @@ MEAN = np.zeros(3, np.float32)
 STD = np.ones(3, np.float32)
 
 
-def prepare_calibration_data(dataset: Path, names: Sequence[str], input_name: str) -> Iterable[Any]:
-    """The backbone's calibration images as the compiler's NHWC input stream."""
-    from afe.apis.defines import InputName
-    from afe.core.utils import convert_data_generator_to_iterable
-    from sima_utils.data.data_generator import DataGenerator
-
+def prepare_calibration_data(dataset: Path, names: Sequence[str]) -> np.ndarray:
+    """Return the backbone's calibration images as one finite float32 NHWC batch, in the order of names."""
     images = load_images(dataset, names)
     if images.dtype != np.float32 or not np.isfinite(images).all():
         raise ValueError("Expected finite float32 calibration tensors")
-    return convert_data_generator_to_iterable(DataGenerator({InputName(input_name): to_afe_layout(images)}))
+
+    return channels_last(images)
 
 
 def load_images(dataset: Path, names: Sequence[str]) -> np.ndarray:
@@ -55,10 +53,9 @@ def preprocess_image(content: bytes) -> np.ndarray:
     return (array - MEAN[:, None, None]) / STD[:, None, None]
 
 
-def to_afe_layout(array: np.ndarray) -> np.ndarray:
-    if array.ndim == 4:
-        array = array.transpose(0, 2, 3, 1)
-    return np.ascontiguousarray(array)
+def channels_last(images: np.ndarray) -> np.ndarray:
+    """Return an NCHW batch as the contiguous NHWC batch the compiled backbone takes."""
+    return np.ascontiguousarray(images.transpose(0, 2, 3, 1))
 
 
 def calibration_names(

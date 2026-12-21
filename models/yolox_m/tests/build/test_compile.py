@@ -135,7 +135,7 @@ def test_the_int8_build_requires_a_calibration_dataset_before_writing(tmp_path, 
 
 def test_a_failed_audit_publishes_no_mpk(tmp_path, monkeypatch, load_script):
     recipe = load_script("compile")
-    monkeypatch.setattr(recipe, "prepare_calibration_data", lambda dataset, count, name: None)
+    monkeypatch.setattr(recipe, "prepare_calibration_data", lambda dataset, count: None)
 
     def compile(output_path, log_level):
         # An MPK whose manifest has no MLA segment, as a fallback to the host would leave.
@@ -157,4 +157,4 @@ def test_a_failed_audit_publishes_no_mpk(tmp_path, monkeypatch, load_script):
 def test_real_compiled_component_has_the_declared_interface(compiled, load_script):
     archives = list(compiled.rglob("*_mpk.tar.gz"))
     assert len(archives) == 1
-    load_script("compile").audit_mpk(archives[0])
+    load_script("utils.compile_helpers").audit_mpk(archives[0])

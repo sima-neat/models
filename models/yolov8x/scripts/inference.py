@@ -17,7 +17,14 @@ from typing import Any
 
 import cv2
 import numpy as np
-import pyneat
+
+# The host baseline uses the detector defaults without loading a DevKit model.
+try:
+    import pyneat
+except ModuleNotFoundError as error:
+    if error.name != "pyneat" or __name__ == "__main__":
+        raise
+    pyneat = None
 
 
 class Yolov8x:
@@ -33,6 +40,10 @@ class Yolov8x:
     """
 
     NUM_CLASSES = 80
+    # Ultralytics' COCO validation limits: up to 300 detections scoring at least 0.001, NMS at IoU 0.7.
+    TOP_K = 300
+    SCORE_THRESHOLD = 0.001
+    NMS_IOU_THRESHOLD = 0.7
 
     def __init__(
         self,
@@ -40,10 +51,9 @@ class Yolov8x:
         *,
         max_frame_width: int = 1280,
         max_frame_height: int = 720,
-        # Ultralytics' COCO validation limits: up to 300 detections scoring at least 0.001, NMS at IoU 0.7.
-        top_k: int = 300,
-        score_threshold: float = 0.001,
-        nms_iou_threshold: float = 0.7,
+        top_k: int = TOP_K,
+        score_threshold: float = SCORE_THRESHOLD,
+        nms_iou_threshold: float = NMS_IOU_THRESHOLD,
     ) -> None:
         """Loads the model package and configures Neat preprocessing and box decode.
 

@@ -17,7 +17,14 @@ from typing import Any
 
 import cv2
 import numpy as np
-import pyneat
+
+# The host baseline uses the detector defaults without loading a DevKit model.
+try:
+    import pyneat
+except ModuleNotFoundError as error:
+    if error.name != "pyneat" or __name__ == "__main__":
+        raise
+    pyneat = None
 
 
 class YoloxM:
@@ -32,6 +39,9 @@ class YoloxM:
     """
 
     NUM_CLASSES = 80
+    # Keep low-confidence detections for COCO precision-recall curves, as upstream YOLOX evaluation does.
+    TOP_K = 1000
+    SCORE_THRESHOLD = 0.001
     # Upstream YOLOX evaluates COCO with class-aware NMS at this IoU.
     NMS_IOU_THRESHOLD = 0.65
 
@@ -41,9 +51,8 @@ class YoloxM:
         *,
         max_frame_width: int = 1280,
         max_frame_height: int = 720,
-        # Keep low-confidence detections for COCO precision-recall curves, as upstream YOLOX evaluation does.
-        top_k: int = 1000,
-        score_threshold: float = 0.001,
+        top_k: int = TOP_K,
+        score_threshold: float = SCORE_THRESHOLD,
     ) -> None:
         """Loads the model package and configures Neat preprocessing and box decode.
 

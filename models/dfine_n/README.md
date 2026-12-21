@@ -42,6 +42,8 @@ Preprocessing:
 
 Postprocessing:
 
+[BoxDecode](https://developer.sima.ai/software/reference/boxdecode_decode_types) with decode type `DetrFocal` runs steps 1–3 with `top_k=300` and `score_threshold=0.0` on a 65,536×65,536 canvas, and the application runs steps 4–5:
+
 1. Apply a sigmoid to `pred_logits` to get class scores.
 2. Rank all 300×80 box-class pairs by score and keep the 300 best. One box can appear with several classes.
 3. The box corners are (cx - w/2, cy - h/2) and (cx + w/2, cy + h/2).

@@ -79,7 +79,9 @@ def test_queued_predictions_match_infer_through_the_partial_tail(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     runners(boxes_for)
-    accuracy, calibration, inference = load_script("accuracy"), load_script("calibration"), load_script("inference")
+    accuracy = load_script("accuracy")
+    helpers = load_script("utils.accuracy_helpers")
+    calibration, inference = load_script("calibration"), load_script("inference")
     categories = np.array([*range(1, 80), 90])
     # Mixed geometry and an image without detections; five images fill the queue of four and leave a tail.
     records = write_images((32, 48, 1), (40, 24, 0), (20, 30, 7), (64, 16, 2), (33, 47, 5))
@@ -89,7 +91,7 @@ def test_queued_predictions_match_infer_through_the_partial_tail(
         rows, _ = accuracy.predict(model, image_dir, records, categories)
         frames = [calibration.decode_image((image_dir / record["file_name"]).read_bytes()) for record in records]
         expected = [
-            accuracy.coco_rows(model.infer(frame), record["id"], categories) for record, frame in zip(records, frames)
+            helpers.coco_rows(model.infer(frame), record["id"], categories) for record, frame in zip(records, frames)
         ]
 
     np.testing.assert_array_equal(rows, np.concatenate(expected), strict=True)

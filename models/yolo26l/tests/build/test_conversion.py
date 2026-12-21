@@ -19,6 +19,11 @@ def converter(load_script: Callable[[str], ModuleType]) -> ModuleType:
     return load_script("convert")
 
 
+@pytest.fixture
+def helpers(load_script: Callable[[str], ModuleType]) -> ModuleType:
+    return load_script("utils.convert_helpers")
+
+
 class Reference:
     """Stands in for the torch tensors Ultralytics returns: compare_heads only calls numpy()."""
 
@@ -43,8 +48,9 @@ def _heads():
 
 
 @pytest.mark.parametrize("case", ["valid", "level_order", "shape", "nan"])
-def test_head_agreement(case, converter: ModuleType):
+def test_head_agreement(case, converter: ModuleType, helpers: ModuleType):
     expected, actual = _heads()
+    tolerance = {"rtol": converter.RTOL, "atol": converter.ATOL}
     error, match = ValueError, "Unexpected or non-finite"
     if case == "level_order":
         actual[3], actual[4] = actual[4], actual[3]
@@ -56,18 +62,17 @@ def test_head_agreement(case, converter: ModuleType):
         actual[5][0, 0, 0, 0] = np.nan
     else:
         actual = [value + 1e-5 for value in actual]
-        converter.compare_heads(expected, actual)
+        helpers.compare_heads(expected, actual, **tolerance)
         return
     with pytest.raises(error, match=match):
-        converter.compare_heads(expected, actual)
+        helpers.compare_heads(expected, actual, **tolerance)
 
 
 @pytest.mark.parametrize("case", ["valid", "opset", "order", "dtype", "shape"])
-def test_fixed_onnx_interface(tmp_path, case, converter: ModuleType):
+def test_fixed_onnx_interface(tmp_path, case, helpers: ModuleType):
     helper = onnx.helper
     values = [
-        helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape)
-        for name, shape in converter.INTERFACE.items()
+        helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape) for name, shape in helpers.INTERFACE.items()
     ]
     if case == "order":
         values.reverse()
@@ -86,10 +91,10 @@ def test_fixed_onnx_interface(tmp_path, case, converter: ModuleType):
     path = tmp_path / "model.onnx"
     onnx.save(model, path)
     if case == "valid":
-        converter.validate_export(path)
+        helpers.validate_export(path)
     else:
         with pytest.raises(ValueError):
-            converter.validate_export(path)
+            helpers.validate_export(path)
 
 
 def test_converted_graph_is_cut_at_the_six_raw_heads(converted: Path, load_script: Callable[[str], ModuleType]):

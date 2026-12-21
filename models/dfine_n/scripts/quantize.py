@@ -11,7 +11,6 @@ decoder keeps no INT8 lookup after surgery, so its BF16 activations need no rang
 from __future__ import annotations
 
 import copy
-import hashlib
 import logging
 from collections import Counter
 from pathlib import Path
@@ -19,12 +18,12 @@ from typing import TYPE_CHECKING
 
 import onnx
 from model_registry.model import load_model as load_metadata
+from utils.compile_helpers import COMPONENTS, annotate_backbone, graph_sha256
 
 if TYPE_CHECKING:
     from afe.apis.defines import QuantizationParams
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
-COMPONENTS = ("backbone", "decoder")
 PRECISIONS = ("w16a16", "w8a8")
 BF16_REGIONS = ("backbone", "nonconv", "outputs")
 LAYOUT_OPS = {
@@ -137,10 +136,6 @@ def validate_bf16_regions(regions):
         raise ValueError(f"Expected distinct BF16 regions from {BF16_REGIONS}")
 
 
-def graph_sha256(model):
-    return hashlib.sha256(model.SerializeToString()).hexdigest()
-
-
 def region_precision_map(model, regions):
     """Freeze a compact mixed policy onto the exact prepared graph, as RF-DETR does.
 
@@ -193,29 +188,3 @@ def region_precision_map(model, regions):
     if set(nodes.values()) != {"int8", "bfloat16"}:
         raise ValueError("BF16 regions must retain mixed arithmetic")
     return {"graph_sha256": graph_sha256(model), "nodes": nodes}
-
-
-def annotate_backbone(model, precision_map):
-    """Apply a frozen INC map, in place, to exactly the graph it was selected for, using the bundled exporter."""
-    if (
-        not isinstance(precision_map, dict)
-        or set(precision_map) != {"graph_sha256", "nodes"}
-        or precision_map["graph_sha256"] != graph_sha256(model)
-        or not isinstance(precision_map["nodes"], dict)
-        or not precision_map["nodes"]
-        or not all(isinstance(value, str) for value in precision_map["nodes"].values())
-        or set(precision_map["nodes"].values()) != {"int8", "bfloat16"}
-    ):
-        raise ValueError("Expected a mixed INC precision map bound to this prepared backbone")
-    names = [node.name for node in model.graph.node]
-    if len(names) != len(set(names)) or not set(precision_map["nodes"]) <= set(names):
-        raise ValueError("INC precision map has unknown or ambiguous operation names")
-    from neural_compressor.annotate_precision import annotate_graph
-
-    # The bundled exporter groups fused chains but rebuilds the graph without value_info.
-    # Replace only nodes, retaining the original shapes, metadata and public contract.
-    annotated = annotate_graph(model.graph, precision_map["nodes"])
-    model.graph.ClearField("node")
-    model.graph.node.extend(annotated.node)
-    model.opset_import.append(onnx.helper.make_opsetid("ai.sima", 1))
-    onnx.checker.check_model(model)

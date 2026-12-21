@@ -37,6 +37,9 @@ class RfDetrNano:
     RANKED_PAIRS = 300
     # Keep low-confidence detections for COCO recall.
     SCORE_THRESHOLD = 0.001
+    # Neat's DetrFocal BoxDecode returns integer corners, so a 65,536x65,536 virtual canvas preserves
+    # exact BF16 coordinates in [0, 1] and rescales to any frame size without rebuilding the decoder runner.
+    BOX_DECODE_CANVAS = 65_536
 
     def __init__(
         self,
@@ -77,8 +80,19 @@ class RfDetrNano:
         options.preprocess.resize.enable = pyneat.AutoFlag.On
         options.preprocess.preset = pyneat.NormalizePreset.ImageNet
 
+        decoder_options = pyneat.ModelOptions()
+
+        decoder_options.preprocess.kind = pyneat.InputKind.Tensor
+        decoder_options.decode_type = pyneat.BoxDecodeType.DetrFocal
+        decoder_options.num_classes = self.CLASSES
+        decoder_options.top_k = self.RANKED_PAIRS
+        decoder_options.score_threshold = 0.0
+        decoder_options.boxdecode_original_width = self.BOX_DECODE_CANVAS
+        decoder_options.boxdecode_original_height = self.BOX_DECODE_CANVAS
+        decoder_options.boxdecode_resize_mode = pyneat.ResizeMode.Stretch
+
         self.backbone = pyneat.Model(str(backbone), options)
-        self.decoder = pyneat.Model(str(decoder))
+        self.decoder = pyneat.Model(str(decoder), decoder_options)
 
         self._backbone_runner: Any | None = None
         self._decoder_runner: Any | None = None
@@ -139,13 +153,31 @@ class RfDetrNano:
             raise
 
     def detections(self, outputs: list[Any], width: int, height: int) -> np.ndarray:
-        """Decode one frame's decoder outputs into the boxes infer() returns, with this model's limits."""
-        if len(outputs) != 2:
-            raise RuntimeError(f"RF-DETR Nano decoder expected 2 outputs, got {len(outputs)}")
+        """Read Neat's DetrFocal BoxDecode result, rescale to image pixels, and filter classes and scores."""
+        decoded = pyneat.decode_bbox(outputs, strict=True)
+        if len(decoded) != 1:
+            raise RuntimeError(f"RF-DETR Nano decoder expected one detection tensor, got {len(decoded)}")
 
-        dets, labels = (output.to_numpy(copy=False) for output in outputs)
+        boxes = decoded[0].to_numpy(copy=True)
+        if boxes.ndim != 2 or boxes.shape[1] != 6:
+            raise RuntimeError(f"expected detections with shape [N, 6], got {boxes.shape}")
 
-        return self.decode_boxes(dets, labels, width, height, top_k=self.top_k, score_threshold=self.score_threshold)
+        if not np.isfinite(boxes).all():
+            raise ValueError("MPK output contains non-finite values")
+
+        boxes = boxes.astype(np.float32, copy=False)
+        boxes[:, [0, 2]] = np.clip(boxes[:, [0, 2]] * (width / self.BOX_DECODE_CANVAS), 0, width)
+        boxes[:, [1, 3]] = np.clip(boxes[:, [1, 3]] * (height / self.BOX_DECODE_CANVAS), 0, height)
+
+        labels = boxes[:, 5]
+        if ((labels < 0) | (labels >= self.CLASSES) | (labels != np.floor(labels))).any():
+            raise ValueError("RF-DETR Nano returned an invalid class index")
+
+        valid_categories = ~np.isin(labels.astype(np.int64), self.UNUSED_CATEGORIES)
+        above_threshold = boxes[:, 4] >= self.score_threshold
+        non_empty = (boxes[:, 2] > boxes[:, 0]) & (boxes[:, 3] > boxes[:, 1])
+
+        return boxes[valid_categories & above_threshold & non_empty][: self.top_k]
 
     @classmethod
     def decoder_inputs(cls, outputs: list[Any]) -> list[Any]:
@@ -267,7 +299,7 @@ class RfDetrNano:
         if not isinstance(top_k, int) or isinstance(top_k, bool) or not 1 <= top_k <= cls.RANKED_PAIRS:
             raise ValueError(f"top_k must be an integer from 1 to {cls.RANKED_PAIRS}, got {top_k!r}")
 
-        if not 0 <= score_threshold <= 1:
+        if isinstance(score_threshold, bool) or not 0 <= score_threshold <= 1:
             raise ValueError(f"score_threshold must be between 0 and 1, got {score_threshold!r}")
 
     @staticmethod

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 r"""Compile the converted YOLOv8s ONNX, which convert.py cut at its raw heads, into one Modalix MPK.
 
-Run it from the repository root in a Model Compiler environment (step 5 of docs/getting-started.md), on the ONNX step 4
-wrote. $calibration is the coco-2017-cal archive from step 3, or a directory whose cal2017/ folder holds at least 20
-.jpg, .jpeg or .webp images.
+Run it from the repository root in a Model Compiler environment with this checkout's tools installed (step 5 of
+docs/getting-started.md). --model is the ONNX that step 4 writes. $calibration is the coco-2017-cal archive from step 3,
+or a directory with at least 20 .jpg, .jpeg or .webp images in a cal2017/ folder.
 
     python models/yolov8s/scripts/compile.py \
         --model build/yolov8s/onnx/model.onnx \
@@ -11,25 +11,24 @@ wrote. $calibration is the coco-2017-cal archive from step 3, or a directory who
         --dataset "$calibration" \
         --output-dir build/yolov8s/w8a8
 
-w8a8 calibrates on 20 cal2017 images drawn with a fixed seed. The model declares no numerical fidelity, so no build
-draws fidelity images. The run writes build/yolov8s/w8a8/model/yolov8s_w8a8_mpk.tar.gz: inference.py reads that folder
-as the model package, and the benchmarks take the MPK as --mpk. w16a16 and w8a16 read no images: leave out --dataset and
-use a fresh output directory.
+The w8a8 build calibrates on 20 seeded cal2017 images and saves its MPK as
+build/yolov8s/w8a8/model/yolov8s_w8a8_mpk.tar.gz. inference.py takes that model/ folder as its model package, and the
+benchmarks take the MPK as --mpk. w16a16 and w8a16 read no calibration images: leave out --dataset. Use a new
+--output-dir for each build.
 """
 
 from __future__ import annotations
 
 import logging
-import math
 import shutil
 from pathlib import Path
 
-from afe.apis.defines import gen2_target
+from afe.apis.defines import InputName, gen2_target
 from afe.apis.loaded_net import load_model
+from afe.core.utils import convert_data_generator_to_iterable
 from afe.load.importers.general_importer import onnx_source
 from calibration import prepare_calibration_data
 from model_utils.compile import (
-    audit_single_mla_mpk,
     compiler_log_level,
     component_parameters,
     find_one_mpk,
@@ -37,14 +36,13 @@ from model_utils.compile import (
     temporary_build_dir,
 )
 from quantize import quantization_config
-from surgery import INPUT, INPUT_SHAPE, OUTPUT_SHAPES, OUTPUTS
+from sima_utils.data.data_generator import DataGenerator
+from surgery import INPUT, INPUT_SHAPE
+from utils.compile_helpers import audit_mpk
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = "yolov8s"
 COMPONENT_ID = "model"
-# MPK manifests record each public tensor's size in bytes; the MPK keeps the ONNX float32 interface.
-INPUT_BYTES = {INPUT: math.prod(INPUT_SHAPE) * 4}
-OUTPUT_BYTES = [math.prod(OUTPUT_SHAPES[name]) * 4 for name in OUTPUTS]
 
 
 def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path | None) -> Path:
@@ -58,7 +56,8 @@ def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path
 
         sample_count = int(parameters["calibration_samples"])
         logging.info("Calibrating %s with %d sample(s)", profile_id, sample_count)
-        calibration_data = prepare_calibration_data(dataset, sample_count, INPUT)
+        images = prepare_calibration_data(dataset, sample_count)
+        calibration_data = convert_data_generator_to_iterable(DataGenerator({InputName(INPUT): images}))
 
     component_dir = output_dir / COMPONENT_ID
     component_dir.mkdir(parents=True, exist_ok=False)
@@ -95,14 +94,6 @@ def main() -> int:
     print(f"Compiled MPK: {archive}", flush=True)
 
     return 0
-
-
-def audit_mpk(archive: Path) -> None:
-    """Require the whole network on one MLA segment, with no host code, and the converted graph's float32 interface.
-
-    Every build profile ends in pass_through: the MPK returns the graph's float32 outputs unchanged.
-    """
-    audit_single_mla_mpk(archive, input_bytes=INPUT_BYTES, output_bytes=OUTPUT_BYTES, output_kernel="pass_through")
 
 
 if __name__ == "__main__":

@@ -16,22 +16,18 @@ import shutil
 import tempfile
 from pathlib import Path, PurePosixPath
 
-import numpy as np
-import onnx
-from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
+from model_registry.dependencies import onnx_opset_version
 from model_utils.convert import fetch_source, parse_arguments
-from surgery import INPUT, INPUT_SHAPE, OUTPUTS, prepare_model
+from surgery import IMAGE_SIZE, INPUT, OUTPUTS, prepare_model
+from utils.convert_helpers import compare_heads, open_session, synthetic_input, validate_export
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
 CHECKPOINT = "yolov8x.pt"
 EXPORTER = "8.4.0"
-IMAGE_SIZE = 640
-CLASS_COUNT = 80
-ANCHOR_COUNT = sum((IMAGE_SIZE // stride) ** 2 for stride in (8, 16, 32))
-# The export's interface, before surgery.py cuts it at the raw heads.
-INTERFACE = {"images": [1, 3, IMAGE_SIZE, IMAGE_SIZE], "output0": [1, 4 + CLASS_COUNT, ANCHOR_COUNT]}
+# Random images in [0, 1], and how far each raw head may be from PyTorch on them.
 SEEDS = range(123, 133)
+RTOL, ATOL = 1e-3, 1e-3
 
 
 def convert(source, output_dir):
@@ -40,21 +36,22 @@ def convert(source, output_dir):
     output_dir.mkdir(parents=True, exist_ok=False)
     output_graph = output_dir / "model.onnx"
     torch.set_num_threads(4)
+
     with tempfile.TemporaryDirectory(prefix="yolov8x-") as temporary:
-        detector = load_detector(source, Path(temporary))
-        export = export_detector(detector)
-        # The conversion output is the export cut at its raw heads, which is the graph compile.py compiles.
-        cut_graph = prepare_model(export, Path(temporary) / "graphs")
-        compare_graph_with_pytorch(detector, cut_graph)
+        work = Path(temporary)
+        detector = load_model(source, work)
+
+        export = export_model(detector)
+        validate_export(export)
+
+        # compile.py compiles the graph cut at its raw heads, so that graph is the one checked and published.
+        cut_graph = prepare_model(export, work / "graphs")
+        compare_outputs(detector, cut_graph)
         shutil.move(cut_graph, output_graph)
+
     print(f"Synthetic-input PyTorch/ONNX head check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}: {output_graph}")
+
     return output_graph
-
-
-def main():
-    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
-    validate_source(source)
-    convert(fetch_source(source), output_dir)
 
 
 def validate_source(source):
@@ -63,33 +60,7 @@ def validate_source(source):
         raise ValueError(f"Expected the checkpoint file {CHECKPOINT}, model.yaml declares {declared}")
 
 
-def validate_export(path):
-    model = onnx.load(path, load_external_data=False)
-    onnx.checker.check_model(model)
-    require_onnx_opset_version(model)
-    values = [*model.graph.input, *model.graph.output]
-    if [value.name for value in values] != list(INTERFACE):
-        raise ValueError("Expected input images and output output0")
-    for value in values:
-        tensor = value.type.tensor_type
-        shape = [d.dim_value for d in tensor.shape.dim]
-        if tensor.elem_type != onnx.TensorProto.FLOAT or shape != INTERFACE[value.name]:
-            raise ValueError(f"Unexpected dtype or shape for {value.name}")
-    if any(tensor.data_location == onnx.TensorProto.EXTERNAL for tensor in model.graph.initializer):
-        raise ValueError("This conversion workflow requires one self-contained ONNX file")
-
-
-def compare_heads(expected, actual):
-    """Compare Ultralytics' raw boxes and scores with the converted ONNX's three levels joined per role."""
-    for key, levels in (("boxes", actual[:3]), ("scores", actual[3:])):
-        joined = np.concatenate([value.reshape(1, value.shape[1], -1) for value in levels], axis=2)
-        reference = expected[key].numpy()
-        if joined.shape != reference.shape or not np.isfinite(joined).all():
-            raise ValueError(f"Unexpected or non-finite {key}: {joined.shape} vs {reference.shape}")
-        np.testing.assert_allclose(joined, reference, rtol=1e-3, atol=1e-3, err_msg=key)
-
-
-def load_detector(source, directory):
+def load_model(source, directory):
     """Load a private copy of the checkpoint in directory with the pinned Ultralytics, offline."""
     # Ultralytics must not install packages or reach the network, and keeps its settings here.
     os.environ.update({"YOLO_AUTOINSTALL": "False", "YOLO_OFFLINE": "True", "YOLO_CONFIG_DIR": str(directory)})
@@ -98,47 +69,53 @@ def load_detector(source, directory):
 
     if ultralytics.__version__ != EXPORTER:
         raise RuntimeError(f"Expected Ultralytics {EXPORTER}, found {ultralytics.__version__}")
+
     # The exporter writes next to the checkpoint, so it gets a private copy.
     checkpoint = directory / CHECKPOINT
     shutil.copyfile(source, checkpoint)
+
     return YOLO(str(checkpoint))
 
 
-def export_detector(detector):
-    """Export the detector to ONNX beside its checkpoint and check the export's interface."""
-    export = Path(
-        detector.export(
-            format="onnx",
-            imgsz=IMAGE_SIZE,
-            batch=1,
-            device="cpu",
-            opset=onnx_opset_version(),
-            half=False,
-            dynamic=False,
-            simplify=False,
-            nms=False,
-        )
+def export_model(detector):
+    """Export the detector to ONNX beside its checkpoint, with its in-graph DFL, box decode and class sigmoid."""
+    export = detector.export(
+        format="onnx",
+        imgsz=IMAGE_SIZE,
+        batch=1,
+        device="cpu",
+        opset=onnx_opset_version(),
+        half=False,
+        dynamic=False,
+        simplify=False,
+        nms=False,
     )
-    validate_export(export)
-    return export
+
+    return Path(export)
 
 
-def compare_graph_with_pytorch(detector, graph):
+def compare_outputs(detector, graph):
     """Compare the six raw heads of the cut graph with Ultralytics' raw boxes and scores on each seed."""
-    import onnxruntime as ort
     import torch
 
     reference = detector.model.cpu().eval()
     # Detect then also returns its raw boxes and scores, before the DFL, box decode and class sigmoid.
     reference.model[-1].export = False
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 4
-    session = ort.InferenceSession(str(graph), sess_options=options, providers=["CPUExecutionProvider"])
+    session = open_session(graph)
+
     for seed in SEEDS:
-        sample = np.random.RandomState(seed).uniform(0, 1, INPUT_SHAPE).astype(np.float32)
+        sample = synthetic_input(seed)
         with torch.inference_mode():
             expected = reference(torch.from_numpy(sample))[1]
-        compare_heads(expected, session.run(OUTPUTS, {INPUT: sample}))
+
+        actual = session.run(OUTPUTS, {INPUT: sample})
+        compare_heads(expected, actual, rtol=RTOL, atol=ATOL)
+
+
+def main():
+    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
+    validate_source(source)
+    convert(fetch_source(source), output_dir)
 
 
 if __name__ == "__main__":

@@ -1,9 +1,9 @@
 r"""Benchmark RF-DETR Large with Neat Core and save its report.
 
 The script times one COCO image in a 720p frame, from RGB pixels to final boxes: Neat's preprocessing and the backbone,
-the top 300 proposals on the CPU, the decoder, and the CPU box decoding. Latency times infer() on one frame at a time.
-Throughput runs the stages on different frames at the same time. The script then measures each component alone on Core's
-synthetic inputs.
+the top 300 proposals on the CPU, the decoder with Neat's DetrFocal box decoder, and CPU box scaling and category
+filtering. Latency times infer() on one frame at a time. Throughput runs the stages on different frames at the same
+time. The script then measures each component alone on real inputs from the same frame.
 
 Set up the DevKit shell as in step 7 of docs/getting-started.md. Run from /media/nvme/neat-tests/rf_detr_large.
 
@@ -22,21 +22,28 @@ w8a16_w16a16 in the paths.
 
 from __future__ import annotations
 
-import argparse
-import random
 import threading
 import time
-from collections.abc import Callable, Iterator
-from contextlib import ExitStack
-from dataclasses import dataclass
 from pathlib import Path
 
 import model_report
 import numpy as np
 import pyneat
 from inference import RfDetrLarge
-from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH, letterbox_to_720p, read_rgb
+from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH
 from model_inputs.package import model_package
+from utils.performance_helpers import (
+    Throughput,
+    component_inputs,
+    core_report,
+    drain,
+    load_inputs,
+    parse_args,
+    parse_mpks,
+    push,
+    queued_runners,
+    run_together,
+)
 
 IMAGE_SIZE = 704
 QUERY_COUNT = RfDetrLarge.QUERY_COUNT
@@ -51,30 +58,15 @@ TIMEOUT_MS = 10_000
 IMAGES = "val2017"
 
 
-def percentile_ms(seconds: list[float], percentile: float) -> float:
-    return float(np.percentile(seconds, percentile) * 1000)
+def benchmark(detector: RfDetrLarge, frame: np.ndarray) -> tuple[list[float], Throughput]:
+    """The whole model's latency and throughput on the frame, on runners closed before this returns."""
+    with detector:
+        latencies = measure_latency(detector, frame)
 
+    with queued_runners(detector, frame, queue_depth=QUEUE_DEPTH, timeout_ms=TIMEOUT_MS) as (backbone, decoder):
+        throughput = measure_throughput(detector, frame, backbone, decoder)
 
-def measure_component(name: str, model: pyneat.Model) -> model_report.Report:
-    """One component on its own, after the whole model: Core's benchmark of the Model the whole model ran, with its
-    options and Core's synthetic inputs, giving its latency, throughput, power and MLA stats. These never enter the
-    whole model's numbers."""
-    options = pyneat.BenchmarkOptions()
-    options.num_samples = COMPONENT_SAMPLES
-    options.min_duration_ms = MIN_DURATION_S * 1000
-    options.include_mla_layer_stats = True
-    options.include_mla_stage_stats = True
-
-    model_report.log(f"measuring {name} alone")
-    benchmark = model.benchmark(options)
-    model_report.log(f"{name} alone: {benchmark.fps:.1f} inferences/s, mean latency {benchmark.latency_ms:.2f} ms")
-
-    return model_report.from_performance(
-        benchmark,
-        {name: model},
-        workload=f"{name} alone: Core's synthetic inputs through the options the whole model loads it with, without "
-        "the CPU work between components",
-    )
+    return latencies, throughput
 
 
 def measure_latency(detector: RfDetrLarge, frame: np.ndarray) -> list[float]:
@@ -90,87 +82,6 @@ def measure_latency(detector: RfDetrLarge, frame: np.ndarray) -> list[float]:
         seconds.append(time.perf_counter() - started)
 
     return seconds
-
-
-def build_runners(
-    detector: RfDetrLarge, frame: np.ndarray, runners: ExitStack
-) -> tuple[pyneat.ModelRunner, pyneat.ModelRunner]:
-    """A queued runner for each component. The decoder's is built from one real backbone output."""
-    options = pyneat.RunOptions()
-    options.queue_depth = QUEUE_DEPTH
-
-    image = detector.frame_tensor(frame)
-    backbone = detector.backbone.build([image], run_options=options)
-    runners.callback(backbone.close)
-
-    outputs = backbone.run([image], timeout_ms=TIMEOUT_MS)
-    decoder = detector.decoder.build(detector.decoder_inputs(outputs), run_options=options)
-    runners.callback(decoder.close)
-
-    return backbone, decoder
-
-
-@dataclass(frozen=True)
-class Throughput:
-    """The measured span of the throughput pass: the frames decoded to final boxes, how long they took, and the
-    board telemetry sampled over the same span."""
-
-    frames: int
-    seconds: float
-    telemetry: pyneat.Telemetry
-
-    @property
-    def fps(self) -> float:
-        return self.frames / self.seconds
-
-
-def push(runner: pyneat.ModelRunner, inputs: list[pyneat.Tensor], name: str) -> None:
-    if not runner.push(inputs):
-        raise RuntimeError(f"the {name} rejected a frame")
-
-
-def drain(runner: pyneat.ModelRunner, name: str, pushed: dict[str, int]) -> Iterator[list[pyneat.Tensor]]:
-    """Each output until the runner's end of stream. Fewer outputs than frames pushed means a stall.
-
-    Core's pull returns no tensors both at end of stream and on a timeout, so the count tells them apart.
-    """
-    pulled = 0
-    while True:
-        sample = runner.pull(TIMEOUT_MS)
-        if sample is None or not sample.tensors:
-            break
-
-        pulled += 1
-        yield sample.tensors
-        # Return the outputs to the runner before waiting for the next frame.
-        del sample
-
-    if pulled != pushed[name]:
-        raise RuntimeError(f"the {name} stalled: {pulled} of {pushed[name]} frames came out within {TIMEOUT_MS} ms")
-
-
-def run_together(*stages: Callable[[], None], runners: tuple[pyneat.ModelRunner, ...]) -> None:
-    """Run each stage on its own thread. The first failure ends every runner's input, which unblocks a stage
-    waiting to push, and is raised once all stages stop. Each stage waits in Core with the GIL released."""
-    errors: list[BaseException] = []
-
-    def run(stage: Callable[[], None]) -> None:
-        try:
-            stage()
-        except BaseException as error:
-            errors.append(error)
-            for runner in runners:
-                runner.close_input()
-
-    threads = [threading.Thread(target=run, args=(stage,), name=stage.__name__) for stage in stages]
-    for thread in threads:
-        thread.start()
-
-    for thread in threads:
-        thread.join()
-
-    if errors:
-        raise errors[0]
 
 
 def measure_throughput(
@@ -195,7 +106,7 @@ def measure_throughput(
 
     def forward_proposals() -> None:
         try:
-            for outputs in drain(backbone, "backbone", pushed):
+            for outputs in drain(backbone, "backbone", pushed, TIMEOUT_MS):
                 push(decoder, detector.decoder_inputs(outputs), "decoder")
                 pushed["decoder"] += 1
                 # The decoder holds its inputs now, so the backbone gets its output buffers back.
@@ -207,7 +118,7 @@ def measure_throughput(
         nonlocal throughput
         decoded, started = 0, 0.0
 
-        for outputs in drain(decoder, "decoder", pushed):
+        for outputs in drain(decoder, "decoder", pushed, TIMEOUT_MS):
             detector.detections(outputs, width, height)
             decoded += 1
             # Return the decoder's output buffers before the next pull.
@@ -235,6 +146,32 @@ def measure_throughput(
     return throughput
 
 
+def measure_component(name: str, model: pyneat.Model, inputs: list[pyneat.Tensor] | None = None) -> model_report.Report:
+    """One component on its own, after the whole model: Core's benchmark of the Model the whole model ran, with its
+    options, on real inputs when given or Core's synthetic inputs otherwise, giving its latency, throughput, power and
+    MLA stats. These never enter the whole model's numbers."""
+    options = pyneat.BenchmarkOptions()
+    source = "Core's synthetic inputs"
+    if inputs is not None:
+        options.inputs = inputs
+        source = f"real inputs from the {FRAME_WIDTH}x{FRAME_HEIGHT} frame"
+    options.num_samples = COMPONENT_SAMPLES
+    options.min_duration_ms = MIN_DURATION_S * 1000
+    options.include_mla_layer_stats = True
+    options.include_mla_stage_stats = True
+
+    model_report.log(f"measuring {name} alone")
+    benchmark = model.benchmark(options)
+    model_report.log(f"{name} alone: {benchmark.fps:.1f} inferences/s, mean latency {benchmark.latency_ms:.2f} ms")
+
+    return model_report.from_performance(
+        benchmark,
+        {name: model},
+        workload=f"{name} alone: {source} through the options the whole model loads it with, without "
+        "the CPU work between components",
+    )
+
+
 def save_report(
     output: Path,
     image: str,
@@ -243,23 +180,15 @@ def save_report(
     models: dict[str, pyneat.Model],
     components: dict[str, model_report.Report],
 ) -> None:
-    benchmark_report = pyneat.BenchmarkReport()
-    benchmark_report.latency_ms = float(np.mean(latencies) * 1000)
-    benchmark_report.latency_p50_ms = percentile_ms(latencies, 50)
-    benchmark_report.latency_p95_ms = percentile_ms(latencies, 95)
-    benchmark_report.latency_p99_ms = percentile_ms(latencies, 99)
-
-    benchmark_report.fps = throughput.fps
-    benchmark_report.throughput_duration_ms = throughput.seconds * 1000
-    benchmark_report.throughput_samples = throughput.frames
-
+    benchmark_report = core_report(latencies, throughput)
     report = model_report.from_performance(
         benchmark_report,
         models,
         workload=(
             f"{image} in a {FRAME_WIDTH}x{FRAME_HEIGHT} RGB frame, Neat preprocessing stretched to "
-            f"{IMAGE_SIZE}x{IMAGE_SIZE}, backbone, top {QUERY_COUNT} proposals on the CPU, decoder, and CPU box "
-            f"decoding. Throughput overlaps these stages on different frames, {QUEUE_DEPTH} queued per component. "
+            f"{IMAGE_SIZE}x{IMAGE_SIZE}, backbone, top {QUERY_COUNT} proposals on the CPU, decoder with Neat "
+            f"DetrFocal box decode, and CPU box scaling and category filtering. Throughput overlaps these stages "
+            f"on different frames, {QUEUE_DEPTH} queued per component. "
             "Not timed: CPU image decoding and 720p letterboxing."
         ),
         telemetry=throughput.telemetry,
@@ -273,58 +202,10 @@ def save_report(
     )
 
 
-def parse_args(argv: list[str] | None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--mpk", action="append", required=True, help="component=path, for each component")
-    parser.add_argument("--dataset", required=True, help="coco-2017-val=<extracted directory>")
-    parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--resources", help="directory holding the package's licenses folder (unused)")
-    args = parser.parse_args(argv)
-
-    args.dataset_id, _, dataset_dir = args.dataset.partition("=")
-    if not args.dataset_id or not dataset_dir:
-        parser.error("--dataset must be <id>=<extracted directory>")
-    args.dataset_dir = Path(dataset_dir)
-
-    return args
-
-
-def parse_mpks(values: list[str]) -> dict[str, Path]:
-    mpks = dict(value.split("=", 1) for value in values if "=" in value)
-    if len(values) != 2 or not mpks.get("backbone") or not mpks.get("decoder"):
-        raise SystemExit("--mpk must name exactly backbone=<path> and decoder=<path>")
-
-    return {name: Path(path) for name, path in mpks.items()}
-
-
-def load_inputs(dataset_dir: Path) -> tuple[Path, np.ndarray]:
-    """Choose a reproducible image and letterbox it into a 720p frame."""
-    images = sorted((dataset_dir / IMAGES).glob("*.jpg"))
-    if not images:
-        raise SystemExit(f"{dataset_dir} has no images under {IMAGES}/")
-
-    image = random.Random(0).choice(images)
-    frame = letterbox_to_720p(read_rgb(image))
-
-    return image, frame
-
-
-def benchmark(detector: RfDetrLarge, frame: np.ndarray) -> tuple[list[float], Throughput]:
-    """The whole model's latency and throughput on the frame, on runners closed before this returns."""
-    with detector:
-        latencies = measure_latency(detector, frame)
-
-    with ExitStack() as runners:
-        backbone, decoder = build_runners(detector, frame, runners)
-        throughput = measure_throughput(detector, frame, backbone, decoder)
-
-    return latencies, throughput
-
-
 def main(argv: list[str] | None = None) -> None:
-    args = parse_args(argv)
+    args = parse_args(argv, __doc__)
     mpks = parse_mpks(args.mpk)
-    image, frame = load_inputs(args.dataset_dir)
+    image, frame = load_inputs(args.dataset_dir, IMAGES)
 
     # The package stays in place until every measurement that may read its MPKs has finished.
     with model_package("rf_detr_large", mpks) as model_package_dir:
@@ -334,8 +215,9 @@ def main(argv: list[str] | None = None) -> None:
         latencies, throughput = benchmark(detector, frame)
 
         # Each component alone, once the whole model's runners have closed, so nothing else runs on the MLA.
+        inputs = component_inputs(detector, frame, timeout_ms=TIMEOUT_MS)
         models = {"backbone": detector.backbone, "decoder": detector.decoder}
-        components = {name: measure_component(name, model) for name, model in models.items()}
+        components = {name: measure_component(name, model, inputs[name]) for name, model in models.items()}
 
         save_report(args.output, f"{args.dataset_id} {image.name}", latencies, throughput, models, components)
 

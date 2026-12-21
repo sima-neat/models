@@ -25,23 +25,27 @@ evaluation (https://cocodataset.org/#detection-eval):
 
 from __future__ import annotations
 
-import argparse
 import contextlib
 import io
-import json
 import time
-from collections import deque
-from collections.abc import Callable, Iterator, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-import model_report
 import numpy as np
 from faster_coco_eval import COCO, COCOeval_faster
 from model_inputs import subset
 from model_inputs.package import model_package
 from model_report import log
 from PIL import Image, features
+from utils.accuracy_helpers import (
+    RunnerQueue,
+    coco_rows,
+    coco_stats,
+    log_progress,
+    parse_args,
+    parse_mpks,
+    prefetched,
+    save_report,
+)
 
 # Host scoring can load without the DevKit runtime.
 try:
@@ -70,12 +74,61 @@ METRICS = {
     "coco_ar_large": "AR_large",
 }
 MAX_DETECTIONS = [1, 10, 100]
-# Images decode on worker threads while the MPK runs. Pillow releases the GIL while it decodes.
-WORKERS = 4
-PREFETCH = 8
 # Overlap transfers with execution while retaining at most four submitted inputs.
 QUEUE_DEPTH = 4
-PULL_TIMEOUT_MS = 120_000
+
+
+def load_dataset(dataset_dir: Path, limit: int | None) -> tuple[COCO, list[int], int]:
+    """Return the ground truth, the sampled image IDs, and the available count."""
+    with contextlib.redirect_stdout(io.StringIO()):
+        ground_truth = COCO(str(dataset_dir / ANNOTATIONS))
+
+    available = sorted(ground_truth.getImgIds())
+    image_ids = subset.sample(available, limit)
+
+    return ground_truth, image_ids, len(available)
+
+
+def predict(model: DetrResnet50, image_dir: Path, records: list[dict]) -> tuple[np.ndarray, float]:
+    """Return COCO rows in dataset order and the seconds the loop took.
+
+    The timed loop includes image loading, the runner build, inference and decoding.
+    """
+
+    def load_image(record: dict) -> np.ndarray:
+        path = image_dir / record["file_name"]
+        return read_rgb(path, record)
+
+    def collect() -> None:
+        """Decode the oldest queued result into COCO rows."""
+        record, sample = queue.pull()
+        boxes = model.detections(sample.tensors)
+        rows.append(coco_rows(boxes, record["id"]))
+        log_progress(len(rows), len(records), started)
+
+    options = pyneat.RunOptions()
+    options.queue_depth = QUEUE_DEPTH
+
+    rows = []
+    started = time.monotonic()
+    with RunnerQueue(model.model, options) as queue:
+        with contextlib.closing(prefetched(load_image, records)) as images:
+            for record, image in zip(records, images, strict=True):
+                tensor = model.frame_tensor(image)
+                if queue.full:
+                    collect()
+                queue.push(tensor, record)
+
+        queue.close_input()
+        while queue.in_flight:
+            collect()
+
+        elapsed = time.monotonic() - started
+
+    if not any(len(row) for row in rows):
+        raise SystemExit("the model produced no detections")
+
+    return np.concatenate(rows), elapsed
 
 
 def read_rgb(path: Path, record: dict) -> np.ndarray:
@@ -94,144 +147,6 @@ def read_rgb(path: Path, record: dict) -> np.ndarray:
     return rgb
 
 
-def prefetched(load: Callable, items: Sequence) -> Iterator:
-    """Yield load(item) in order, keeping at most PREFETCH items in flight."""
-    with ThreadPoolExecutor(WORKERS) as pool:
-        pending = deque(pool.submit(load, item) for item in items[:PREFETCH])
-
-        for item in items[PREFETCH:]:
-            yield pending.popleft().result()
-            pending.append(pool.submit(load, item))
-
-        while pending:
-            yield pending.popleft().result()
-
-
-def coco_rows(boxes: np.ndarray, image_id: int) -> np.ndarray:
-    """Convert float32 [x1, y1, x2, y2, score, class_id] boxes into COCO [image_id, x, y, w, h, score, category]."""
-    x1, y1, x2, y2, scores, labels = boxes.astype(np.float64).T
-    ids = np.full(len(boxes), image_id)
-
-    return np.column_stack((ids, x1, y1, x2 - x1, y2 - y1, scores, labels))
-
-
-def parse_args(argv: list[str] | None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--mpk", action="append", required=True, help="model=<path>")
-    parser.add_argument("--dataset", required=True, help="coco-2017-val=<extracted directory>")
-    parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--limit", type=int, help="score a seeded sample of this many images")
-    args = parser.parse_args(argv)
-
-    args.dataset_id, _, dataset_dir = args.dataset.partition("=")
-    if not args.dataset_id or not dataset_dir:
-        parser.error("--dataset must be <id>=<extracted directory>")
-    args.dataset_dir = Path(dataset_dir)
-
-    return args
-
-
-def parse_mpks(values: list[str]) -> Path:
-    if len(values) != 1 or not values[0].startswith("model=") or values[0] == "model=":
-        raise SystemExit("--mpk must name exactly model=<path>")
-
-    return Path(values[0].removeprefix("model="))
-
-
-def load_dataset(dataset_dir: Path, limit: int | None) -> tuple[COCO, list[int], int]:
-    """Return the ground truth, the sampled image IDs, and the available count."""
-    with contextlib.redirect_stdout(io.StringIO()):
-        ground_truth = COCO(str(dataset_dir / ANNOTATIONS))
-
-    available = sorted(ground_truth.getImgIds())
-    image_ids = subset.sample(available, limit)
-
-    return ground_truth, image_ids, len(available)
-
-
-def predict(model: DetrResnet50, image_dir: Path, records: list[dict]) -> tuple[np.ndarray, float]:
-    """Queue images on the model's configured runner, collect rows in dataset order and time the loop.
-
-    The runner returns results in push order, so each result belongs to the oldest image in flight.
-    The timed loop includes image loading, the runner build, inference and decoding.
-    """
-
-    def load_image(record: dict) -> np.ndarray:
-        path = image_dir / record["file_name"]
-        return read_rgb(path, record)
-
-    def collect() -> None:
-        image_id = in_flight[0][0]
-        sample = runner.pull(PULL_TIMEOUT_MS)
-        if sample is None or not sample.tensors:
-            raise RuntimeError(f"no result for image {image_id} within {PULL_TIMEOUT_MS} ms")
-
-        # The runner has consumed the tensor once its result arrives.
-        in_flight.popleft()
-        boxes = model.detections(sample.tensors)
-        rows.append(coco_rows(boxes, image_id))
-
-        count = len(rows)
-        if count == 1 or count % 250 == 0 or count == total:
-            ms_per_image = (time.monotonic() - started) * 1000 / count
-            log(f"{count}/{total} images, {ms_per_image:.0f} ms/image")
-
-    options = pyneat.RunOptions()
-    options.queue_depth = QUEUE_DEPTH
-
-    rows = []
-    in_flight = deque()
-    total = len(records)
-    runner = None
-
-    started = time.monotonic()
-    try:
-        with contextlib.closing(prefetched(load_image, records)) as images:
-            for record, image in zip(records, images, strict=True):
-                tensor = model.frame_tensor(image)
-                if runner is None:
-                    runner = model.model.build([tensor], run_options=options)
-
-                if len(in_flight) == QUEUE_DEPTH:
-                    collect()
-
-                if not runner.push([tensor]):
-                    raise RuntimeError(f"the runner rejected image {record['id']}")
-                in_flight.append((record["id"], tensor))
-
-        if runner is not None:
-            runner.close_input()
-            while in_flight:
-                collect()
-
-        elapsed = time.monotonic() - started
-    finally:
-        if runner is not None:
-            runner.close()
-
-    if not any(len(row) for row in rows):
-        raise SystemExit("the model produced no detections")
-
-    detections = np.concatenate(rows)
-
-    return detections, elapsed
-
-
-def coco_stats(scorer: COCOeval_faster) -> dict[str, float]:
-    """Return every declared metric by its COCOeval label; COCOeval reports -1 for an empty object-size range."""
-    if list(scorer.params.maxDets) != MAX_DETECTIONS:
-        raise ValueError(f"expected COCOeval maxDets {MAX_DETECTIONS}, got {scorer.params.maxDets}")
-
-    labelled = scorer.stats_as_dict
-    stats = {name: float(labelled[label]) for name, label in METRICS.items()}
-
-    empty = [name for name, value in stats.items() if value < 0]
-    if empty:
-        raise SystemExit(f"no ground-truth objects to score for: {', '.join(empty)}")
-
-    return stats
-
-
 def evaluate(ground_truth: COCO, detections: np.ndarray, image_ids: list[int]) -> tuple[dict[str, float], float]:
     """Score COCO result rows on the sampled images, including those with no detection."""
     started = time.monotonic()
@@ -244,36 +159,14 @@ def evaluate(ground_truth: COCO, detections: np.ndarray, image_ids: list[int]) -
     scorer.accumulate()
     scorer.summarize()
 
-    stats = coco_stats(scorer)
+    stats = coco_stats(scorer, METRICS, MAX_DETECTIONS)
     scoring_seconds = time.monotonic() - started
 
     return stats, scoring_seconds
 
 
-def save_report(
-    args: argparse.Namespace, stats: dict[str, float], evaluated: int, available: int, details: dict
-) -> None:
-    """Save model-report.json and print the rounded metrics as the last line on stdout."""
-    report = model_report.from_accuracy(
-        {
-            args.dataset_id: {
-                "metrics": stats,
-                "split": IMAGES,
-                "evaluated_samples": evaluated,
-                "available_samples": available,
-                "details": details,
-            }
-        }
-    )
-    report.save(args.output)
-
-    measured = report.document["datasets"][args.dataset_id]["metrics"]
-    rounded = {name: round(value, 4) for name, value in measured.items()}
-    print(json.dumps(rounded))
-
-
 def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv)
+    args = parse_args(argv, __doc__)
     mpk = parse_mpks(args.mpk)
 
     image_decoder = f"Pillow {Image.__version__}, libjpeg {features.version('jpg')}"
@@ -287,12 +180,16 @@ def main(argv: list[str] | None = None) -> int:
 
     stats, scoring_seconds = evaluate(ground_truth, detections, image_ids)
 
-    details = {
-        "detections": len(detections),
-        "inference_seconds": round(inference_seconds, 1),
-        "scoring_seconds": round(scoring_seconds, 1),
-    }
-    save_report(args, stats, len(image_ids), available, details)
+    save_report(
+        args,
+        stats,
+        split=IMAGES,
+        evaluated_samples=len(image_ids),
+        available_samples=available,
+        detections=len(detections),
+        inference_seconds=inference_seconds,
+        scoring_seconds=scoring_seconds,
+    )
 
     return 0
 

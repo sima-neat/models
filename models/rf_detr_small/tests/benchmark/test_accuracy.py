@@ -81,10 +81,34 @@ def test_decode_clips_corners_and_drops_empty_boxes_before_the_limit(load_script
     np.testing.assert_array_equal(boxes[:, :4], [[0, 0, 100, 200]])
 
 
+def test_decode_rejects_boolean_score_threshold(load_script, outputs) -> None:
+    detector = getattr(load_script("inference"), CLASS)
+    dets, labels = outputs
+
+    with pytest.raises(ValueError, match="score_threshold"):
+        detector.decode_boxes(dets, labels, 100, 200, score_threshold=True)
+
+
 def test_package_rejects_components_from_different_builds(load_script, tmp_path) -> None:
     detector = getattr(load_script("inference"), CLASS)
     with pytest.raises(ValueError, match="different builds"):
         detector._find_mpks(write_package(tmp_path / "package", MPKS[0], OTHER_DECODER))
+
+
+def fake_detr_focal(outputs: list[Any]) -> list[Any]:
+    """Stand in for Neat's DetrFocal BoxDecode on the 65,536x65,536 virtual canvas."""
+    dets = outputs[0].to_numpy(copy=False)
+    labels = outputs[1].to_numpy(copy=False)
+    scores = (1.0 / (1.0 + np.exp(-np.clip(labels[0], -80, 80)))).ravel()
+    order = np.argsort(-scores, kind="stable")[:300]
+    cx, cy, w, h = dets[0, order // 91].T
+    canvas = 65_536
+    x1 = np.clip((cx - w / 2) * canvas, 0, canvas)
+    y1 = np.clip((cy - h / 2) * canvas, 0, canvas)
+    x2 = np.clip((cx + w / 2) * canvas, 0, canvas)
+    y2 = np.clip((cy + h / 2) * canvas, 0, canvas)
+    decoded = np.stack([x1, y1, x2, y2, scores[order], (order % 91).astype(np.float32)], axis=1)
+    return [FakeTensor(decoded.astype(np.float32))]
 
 
 @pytest.fixture
@@ -92,6 +116,7 @@ def runtime(monkeypatch, outputs):
     """PyNeat whose backbone and decoder runners return the same output arrays on every run."""
     pyneat = MagicMock(__version__="test")
     monkeypatch.setitem(sys.modules, "pyneat", pyneat)
+    pyneat.decode_bbox.side_effect = lambda tensors, strict=True: fake_detr_focal(tensors)
     models = {"backbone": MagicMock(), "decoder": MagicMock()}
     pyneat.Model.side_effect = lambda path, *args: models[path.removesuffix("_mpk.tar.gz").rpartition("_")[2]]
 
@@ -124,6 +149,10 @@ def test_cli_prints_the_detection_of_a_large_image(load_script, runtime, package
 
     options = runtime.Model.call_args_list[0].args[1].preprocess
     assert (options.input_max_width, options.input_max_height) == (1400, 800)
+    decoder = runtime.Model.call_args_list[1].args[1]
+    assert decoder.decode_type == runtime.BoxDecodeType.DetrFocal
+    assert (decoder.num_classes, decoder.top_k, decoder.score_threshold) == (91, 300, 0.0)
+    assert (decoder.boxdecode_original_width, decoder.boxdecode_original_height) == (65_536, 65_536)
     assert "class=1 score=0.953 box=[420.0, 320.0, 980.0, 480.0]" in capsys.readouterr().out
 
 
@@ -209,6 +238,7 @@ def queued(monkeypatch) -> None:
     pyneat = MagicMock()
     monkeypatch.setitem(sys.modules, "pyneat", pyneat)
     pyneat.Tensor.from_numpy.side_effect = lambda array, **_: FakeTensor(np.array(array))
+    pyneat.decode_bbox.side_effect = lambda tensors, strict=True: fake_detr_focal(tensors)
     compute = {"backbone": fake_backbone, "decoder": fake_decoder}
 
     def model(path: str, *_: object) -> MagicMock:

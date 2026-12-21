@@ -255,7 +255,7 @@ def test_mixed_policy_checks_applied_convolutions_not_annotations_or_ingress(com
 
 
 @pytest.mark.parametrize("backbone_calibrates", [False, True])
-def test_backbone_phase_calibrates_only_w8a8_and_saves_owned_evaluation_outputs(
+def test_compile_backbone_calibrates_only_w8a8_and_saves_owned_evaluation_outputs(
     compiler, tmp_path, monkeypatch, backbone_calibrates
 ):
     image = np.zeros((1, 3, 640, 640), np.float32)
@@ -267,11 +267,14 @@ def test_backbone_phase_calibrates_only_w8a8_and_saves_owned_evaluation_outputs(
     ]
     chosen = object()
     calls = []
-    data = object()
+    images = np.ones((1, 640, 640, 3), np.float32)
     monkeypatch.setattr(compiler, "load_images", lambda *args: image)
     monkeypatch.setattr(
-        compiler, "prepare_calibration_data", lambda *args: calls.append(("calibration", *args)) or data
+        compiler, "prepare_calibration_data", lambda *args: calls.append(("calibration", *args)) or images
     )
+    monkeypatch.setattr(compiler, "InputName", str)
+    monkeypatch.setattr(compiler, "DataGenerator", lambda data: [data])
+    monkeypatch.setattr(compiler, "convert_data_generator_to_iterable", list)
     monkeypatch.setattr(compiler, "quantize_component", lambda *args: calls.append(args) or chosen)
 
     def execute(model, pixels):
@@ -291,14 +294,15 @@ def test_backbone_phase_calibrates_only_w8a8_and_saves_owned_evaluation_outputs(
         parameters = {"precision": "w16a16"}
     names = ("cal",) if backbone_calibrates else ()
     graph = tmp_path / "backbone.onnx"
-    compiler.backbone_phase(graph, "profile", parameters, tmp_path, names, ("eval",), tmp_path)
+    compiler.compile_backbone(graph, "profile", parameters, tmp_path, names, ("eval",), tmp_path)
     if backbone_calibrates:
-        assert calls.pop(0) == ("calibration", tmp_path, names, "input")
+        assert calls.pop(0) == ("calibration", tmp_path, names)
     assert calls[0][0] == graph
     assert calls[0][1] == "dfine_n_profile_backbone"
     assert calls[0][2] is parameters
     if backbone_calibrates:
-        assert calls[0][3] is data
+        (data,) = calls[0][3]
+        assert list(data) == ["input"] and data["input"] is images
     else:
         assert calls[0][3] is None
     assert not (tmp_path / "decoder-calibration.npz").exists()
@@ -315,18 +319,12 @@ def test_calibration_data_is_the_finite_nhwc_backbone_input(calibration, monkeyp
     if not finite:
         images[0, 0, 0, 0] = np.nan
     monkeypatch.setattr(calibration, "load_images", lambda dataset, names: images)
-    monkeypatch.setitem(sys.modules, "afe.apis.defines", SimpleNamespace(InputName=str))
-    monkeypatch.setitem(sys.modules, "afe.core.utils", SimpleNamespace(convert_data_generator_to_iterable=list))
-    monkeypatch.setitem(
-        sys.modules, "sima_utils.data.data_generator", SimpleNamespace(DataGenerator=lambda data: [data])
-    )
     if not finite:
         with pytest.raises(ValueError, match="finite float32"):
-            calibration.prepare_calibration_data(Path("unused"), ("a", "b"), "input")
+            calibration.prepare_calibration_data(Path("unused"), ("a", "b"))
         return
-    (data,) = calibration.prepare_calibration_data(Path("unused"), ("a", "b"), "input")
-    assert list(data) == ["input"]
-    assert data["input"].shape == (2, 4, 5, 3) and data["input"].flags.c_contiguous
+    data = calibration.prepare_calibration_data(Path("unused"), ("a", "b"))
+    assert data.shape == (2, 4, 5, 3) and data.dtype == np.float32 and data.flags.c_contiguous
 
 
 def mixed_metadata(model_dir, regions):
@@ -338,10 +336,10 @@ def mixed_metadata(model_dir, regions):
 
 def test_compile_rejects_undeclared_regions_before_reading_data(compiler, model_dir, monkeypatch, tmp_path):
     def unexpected(*args, **kwargs):
-        raise AssertionError("read data or started a phase")
+        raise AssertionError("read data or started a subprocess")
 
     monkeypatch.setattr(compiler, "load_metadata", lambda directory: mixed_metadata(model_dir, ["typo"]))
-    for name in ("calibration_names", "select_images", "run_phase"):
+    for name in ("calibration_names", "select_images", "run_in_subprocess"):
         monkeypatch.setattr(compiler, name, unexpected)
     with pytest.raises(ValueError, match="BF16 regions"):
         compiler.compile_model(
@@ -356,10 +354,10 @@ def test_compile_rejects_undeclared_regions_before_reading_data(compiler, model_
 
 
 def test_compile_never_falls_back_to_the_unmarked_backbone(compiler, monkeypatch, tmp_path):
-    phases = []
+    calls = []
     monkeypatch.setattr(compiler, "calibration_names", lambda *args: ("cal",))
     monkeypatch.setattr(compiler, "select_images", lambda *args: ("eval",))
-    monkeypatch.setattr(compiler, "run_phase", lambda target, **arguments: phases.append(target.__name__))
+    monkeypatch.setattr(compiler, "run_in_subprocess", lambda target, **arguments: calls.append(target.__name__))
     with pytest.raises(RuntimeError, match="wrote no marked backbone"):
         compiler.compile_model(
             tmp_path / "backbone.onnx",
@@ -369,11 +367,11 @@ def test_compile_never_falls_back_to_the_unmarked_backbone(compiler, monkeypatch
             tmp_path,
             tmp_path / "out",
         )
-    assert phases == ["prepare_phase"]
+    assert calls == ["prepare_graphs"]
 
 
 @pytest.mark.parametrize("marks", [True, False])
-def test_prepare_phase_saves_only_a_marked_copy_of_the_backbone(compiler, monkeypatch, tmp_path, marks):
+def test_mixed_build_marks_only_a_copy_of_the_backbone(compiler, monkeypatch, tmp_path, marks):
     source = tmp_path / "backbone.onnx"
     onnx.save(regional_graph(), source)
     published = source.read_bytes()
@@ -404,11 +402,11 @@ def test_prepare_phase_saves_only_a_marked_copy_of_the_backbone(compiler, monkey
         parameters={"precision": "w8a8", "bf16_regions": ["outputs"]},
     )
     if marks:
-        compiler.prepare_phase(**arguments)
+        compiler.prepare_graphs(**arguments)
         assert onnx.load(graph).graph.node[0].name == "marked"
     else:
         with pytest.raises(RuntimeError, match="marked none"):
-            compiler.prepare_phase(**arguments)
+            compiler.prepare_graphs(**arguments)
         assert not graph.exists()
     assert profiles == ["w8a8_mixed_w16a16"]
     assert source.read_bytes() == published
@@ -679,19 +677,19 @@ def test_reference_rewrite_handles_saturation_but_is_not_claimed_bitwise_equal(s
     assert np.max(np.abs(before - after)) < 0.011
 
 
-def attention_graph(surgery, layers=None):
+def attention_graph(graph, layers):
     """Three upstream-style deformable-attention samplings, with the heads folded into the GridSample batch."""
     h, n = onnx.helper, onnx.numpy_helper
     heads, channels, queries, levels, points = (
-        surgery.HEADS,
-        surgery.HEAD_CHANNELS,
-        surgery.QUERY_COUNT,
-        surgery.LEVELS,
-        surgery.POINTS,
+        graph.HEADS,
+        graph.HEAD_CHANNELS,
+        graph.QUERY_COUNT,
+        graph.LEVELS,
+        graph.POINTS,
     )
-    tokens, total = surgery.TOKENS, sum(points)
+    tokens, total = graph.TOKENS, sum(points)
     inputs, outputs, nodes, initializers = [], [], [], []
-    for layer in range(surgery.DECODER_LAYERS if layers is None else layers):
+    for layer in range(layers):
         p = f"layer{layer}/"
         inputs += [
             h.make_tensor_value_info(p + "value", onnx.TensorProto.FLOAT, [1, tokens, heads, channels]),
@@ -781,15 +779,17 @@ def random_feed(model, seed):
     return feed
 
 
-def test_per_head_attention_samples_each_head_alone_without_changing_the_result(surgery):
+def test_per_head_attention_samples_each_head_alone_without_changing_the_result(surgery, load_script):
     ort = pytest.importorskip("onnxruntime")
-    original = attention_graph(surgery)
+    graph = load_script("utils.surgery_helpers")
+    original = attention_graph(graph, surgery.DECODER_LAYERS)
+    original_size = len(original.graph.node)
     rewritten = surgery.per_head_attention(original)
     samples = [node for node in rewritten.graph.node if node.op_type == "GridSample"]
-    assert len(samples) == surgery.DECODER_LAYERS * surgery.HEADS * len(surgery.LEVELS)
+    assert len(samples) == surgery.DECODER_LAYERS * graph.HEADS * len(graph.LEVELS)
     shapes = {tuple(d.dim_value for d in v.type.tensor_type.shape.dim) for v in rewritten.graph.value_info}
-    assert not any(dims and dims[0] == surgery.HEADS for dims in shapes)
-    assert len(original.graph.node) == len(attention_graph(surgery).graph.node), "caller graph was mutated"
+    assert not any(dims and dims[0] == graph.HEADS for dims in shapes)
+    assert len(original.graph.node) == original_size, "caller graph was mutated"
     options = ort.SessionOptions()
     options.intra_op_num_threads = 1
     sessions = [
@@ -803,11 +803,12 @@ def test_per_head_attention_samples_each_head_alone_without_changing_the_result(
 
 
 @pytest.mark.parametrize("case", ["layers", "points", "span", "interpolation", "weights"])
-def test_per_head_attention_rejects_other_attention_layouts(surgery, case):
+def test_per_head_attention_rejects_other_attention_layouts(surgery, load_script, case):
+    graph = load_script("utils.surgery_helpers")
     if case == "layers":
-        model = attention_graph(surgery, layers=2)
+        model = attention_graph(graph, layers=2)
     else:
-        model = attention_graph(surgery)
+        model = attention_graph(graph, surgery.DECODER_LAYERS)
         node = {n.name: n for n in model.graph.node}
         init = {i.name: i for i in model.graph.initializer}
         if case == "points":
@@ -894,12 +895,14 @@ def test_batch_preserving_integral_rejects_other_projections(surgery, case):
         surgery.batch_preserving_integral(model)
 
 
-def test_sdk_system_exit_cannot_look_like_a_successful_phase(compiler):
+def test_sdk_system_exit_cannot_look_like_a_successful_worker(load_script):
+    helpers = load_script("utils.compile_helpers")
+
     def sdk_failure():
         raise SystemExit()
 
     with pytest.raises(RuntimeError, match="failed"):
-        compiler.execute_phase(sdk_failure, {})
+        helpers.run_worker(sdk_failure, {})
 
 
 @pytest.mark.parametrize("invocation", ["w16a16", "other"])
@@ -970,10 +973,12 @@ def write_mpk(path, manifest, names=("model.elf",)):
     return path
 
 
-def package_manifest(compiler, component):
+def package_manifest(surgery, component):
     """A manifest with one MLA partition and a pass-through EV74 adapter that meets the component's contract."""
-    sizes = {name: int(np.prod(shape)) * 4 for name, shape in compiler.SHAPES[component].items()}
-    outputs = [{"size": int(np.prod(shape)) * 4} for shape in compiler.OUTPUT_SHAPES[component]]
+    inputs = {"input": surgery.INPUT_SHAPE} if component == "backbone" else surgery.DECODER_INPUTS
+    shapes = surgery.BACKBONE_OUTPUTS if component == "backbone" else surgery.OUTPUTS
+    sizes = {name: int(np.prod(shape)) * 4 for name, shape in inputs.items()}
+    outputs = [{"size": int(np.prod(shape)) * 4} for shape in shapes.values()]
     return {
         "input_nodes": [{"name": name, "size": size} for name, size in sizes.items()],
         "plugins": [
@@ -984,8 +989,8 @@ def package_manifest(compiler, component):
 
 
 @pytest.mark.parametrize("component", ["backbone", "decoder"])
-def test_audit_accepts_the_component_contract(compiler, tmp_path, component):
-    manifest = package_manifest(compiler, component)
+def test_audit_accepts_the_component_contract(compiler, surgery, tmp_path, component):
+    manifest = package_manifest(surgery, component)
     assert compiler.audit_mpk(write_mpk(tmp_path / "a_mpk.tar.gz", manifest), component) == manifest
 
 
@@ -998,8 +1003,8 @@ def test_audit_accepts_the_component_contract(compiler, tmp_path, component):
         ("kernel", "public input/output contract"),
     ],
 )
-def test_audit_rejects_fallback_and_contract_drift(compiler, tmp_path, case, message):
-    manifest, names = package_manifest(compiler, "decoder"), ["model.elf"]
+def test_audit_rejects_fallback_and_contract_drift(compiler, surgery, tmp_path, case, message):
+    manifest, names = package_manifest(surgery, "decoder"), ["model.elf"]
     if case == "versioned_library":
         names.append("lib/fallback.so.1")
     elif case == "cpu":

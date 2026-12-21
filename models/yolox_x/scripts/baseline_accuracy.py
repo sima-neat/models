@@ -1,30 +1,39 @@
-r"""Score YOLOX-x's converted FP32 heads on COCO val2017.
+r"""Score YOLOX-x's nine converted FP32 heads on COCO val2017.
 
-From the repository root, with the conversion output in converted/:
-
-    python -m pip install -e '.[dev]' -r models/yolox_x/scripts/requirements-accuracy.txt
+Run it on a host from the repository root, in the environment that "Baseline" in docs/local-accuracy-development.md
+sets up, with this model's requirements-accuracy.txt. --model-dir is the directory that step 4 of
+docs/getting-started.md writes. $dataset is a directory with val2017/ and annotations/instances_val2017.json.
 
     python models/yolox_x/scripts/baseline_accuracy.py \
-        --model-dir converted --dataset coco-2017-val=/path/to/coco --output results
+        --model-dir build/yolox_x/onnx \
+        --dataset "coco-2017-val=$dataset" \
+        --output build/yolox_x/baseline
 
-For CUDA, use onnxruntime-gpu in place of the CPU onnxruntime package.
-Use accuracy.py's image selection, category order and COCO scorer, and calibration.py's BGR reader. preproc.py and
-boxdecode.py stand in for Neat's letterbox and YoloX BoxDecode with inference.py's settings: BGR pixels from 0 to
-255, objectness times the best class probability of each cell, class-wise NMS and whole-pixel boxes. OpenCV's resize
-and FP64 decoding can round differently than the DevKit.
+It writes reference.json and reference-metrics.yaml to build/yolox_x/baseline.
+
+The image selection, category order and COCO scorer are accuracy.py's, and the BGR reader is calibration.py's.
+preproc.py and boxdecode.py stand in for Neat's letterbox and YoloX BoxDecode with inference.py's settings: BGR pixels
+from 0 to 255, objectness times the best class probability of each cell, class-wise NMS and whole-pixel boxes. OpenCV's
+resize and FP64 decoding can round differently than the DevKit.
 """
 
 from __future__ import annotations
 
+from functools import partial
+
 import accuracy
 import numpy as np
+import onnxruntime as ort
 import surgery
 from calibration import IMAGE_SIZE, decode_image
+from inference import YoloxX
 from model_report import boxdecode, onnx_baseline, preproc
 from model_report import yolo_detection_baseline as baseline
 
-# YoloxX's detection settings, which accuracy.py measures with.
-SELECTION = boxdecode.Selection(top_k=1000, score_threshold=0.001, iou_threshold=0.65)
+SELECTION = boxdecode.Selection(
+    top_k=YoloxX.TOP_K, score_threshold=YoloxX.SCORE_THRESHOLD, iou_threshold=YoloxX.NMS_IOU_THRESHOLD
+)
+CONDITIONS = f"{IMAGE_SIZE}x{IMAGE_SIZE} centered BGR letterbox, objectness times best class, {SELECTION}"
 
 
 def preprocess(content: bytes) -> np.ndarray:
@@ -32,21 +41,36 @@ def preprocess(content: bytes) -> np.ndarray:
     return preproc.letterbox(decode_image(content), IMAGE_SIZE).astype(np.float32)
 
 
+def detect(session: ort.InferenceSession, image: np.ndarray, width: int, height: int) -> np.ndarray:
+    """Return [x1, y1, x2, y2, score, class] rows in the pixels of the original width x height image."""
+    # bbox, objectness_logit and class_logit for each stride from 8 to 32.
+    heads = onnx_baseline.run_heads(session, surgery, image)
+    boxes = boxdecode.decode_yolox(heads, surgery.STRIDES, SELECTION)
+
+    return boxdecode.restore(boxes, IMAGE_SIZE, width, height)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = onnx_baseline.parse_args(__file__, __doc__, argv)
-    dataset = accuracy.load_dataset(args.dataset_dir, args.limit)
+
+    ground_truth, image_ids, available, categories = accuracy.load_dataset(args.dataset_dir, args.limit)
+    records = onnx_baseline.coco_records(ground_truth, image_ids, validate_only=args.validate_only)
 
     graph = args.model_dir / "model.onnx"
     session = onnx_baseline.open_session(graph)
 
-    def detect(image, width, height):
-        # bbox, objectness_logit and class_logit for each stride from 8 to 32.
-        heads = onnx_baseline.run_heads(session, surgery, image)
-        boxes = boxdecode.decode_yolox(heads, surgery.STRIDES, SELECTION)
-        return boxdecode.restore(boxes, IMAGE_SIZE, width, height)
+    detections = baseline.predict(args.dataset_dir, records, categories, accuracy, preprocess, partial(detect, session))
 
-    conditions = f"{IMAGE_SIZE}x{IMAGE_SIZE} centered BGR letterbox, objectness times best class, {SELECTION}"
-    return baseline.score(args, accuracy, dataset, {graph: session}, preprocess, detect, conditions)
+    if args.validate_only:
+        return 0
+
+    if not len(detections):
+        raise SystemExit(f"{args.model_id} produced no detections on the selected COCO images")
+
+    metrics, _ = accuracy.evaluate(ground_truth, detections, image_ids)
+    onnx_baseline.save(args, {graph: session}, image_ids, available, metrics, CONDITIONS)
+
+    return 0
 
 
 if __name__ == "__main__":

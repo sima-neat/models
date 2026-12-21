@@ -124,7 +124,9 @@ def test_queued_predictions_match_infer_through_the_partial_tail(
     load_script: Callable[[str], ModuleType], runners: Callable, write_images: Callable, package: Path
 ) -> None:
     runners(boxes_for)
-    accuracy, inference = load_script("accuracy"), load_script("inference")
+    accuracy = load_script("accuracy")
+    accuracy_helpers = load_script("utils.accuracy_helpers")
+    inference = load_script("inference")
     # Mixed geometry and an image without detections; five images fill the queue of four and leave a tail.
     records = write_images((32, 48, 1), (40, 24, 0), (20, 30, 7), (64, 16, 2), (33, 47, 5))
     image_dir = package.parent / "val2017"
@@ -133,7 +135,8 @@ def test_queued_predictions_match_infer_through_the_partial_tail(
         rows, _ = accuracy.predict(model, image_dir, records, CATEGORIES)
         frames = [accuracy.decode_image((image_dir / record["file_name"]).read_bytes()) for record in records]
         expected = [
-            accuracy.coco_rows(model.infer(frame), record["id"], CATEGORIES) for record, frame in zip(records, frames)
+            accuracy_helpers.coco_rows(model.infer(frame), record["id"], CATEGORIES)
+            for record, frame in zip(records, frames)
         ]
 
     np.testing.assert_array_equal(rows, np.concatenate(expected), strict=True)

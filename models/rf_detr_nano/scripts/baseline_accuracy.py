@@ -1,13 +1,16 @@
 r"""Score RF-DETR Nano's converted FP32 backbone and decoder on COCO val2017.
 
-From the repository root, with the conversion output in converted/:
-
-    python -m pip install -e '.[dev]' -r models/rf_detr_nano/scripts/requirements-accuracy.txt
+Run it on a host from the repository root, in the environment that "Baseline" in docs/local-accuracy-development.md
+sets up, with this model's requirements-accuracy.txt. --model-dir is the directory that step 4 of
+docs/getting-started.md writes. $dataset is a directory with val2017/ and annotations/instances_val2017.json.
 
     python models/rf_detr_nano/scripts/baseline_accuracy.py \
-        --model-dir converted --dataset coco-2017-val=/path/to/coco --output results
+        --model-dir build/rf_detr_nano/onnx \
+        --dataset "coco-2017-val=$dataset" \
+        --output build/rf_detr_nano/baseline
 
-For CUDA, use onnxruntime-gpu in place of the CPU onnxruntime package.
+It writes reference.json and reference-metrics.yaml to build/rf_detr_nano/baseline.
+
 Use accuracy.py's image selection, RGB reader and COCO scorer, and RfDetrNano's proposal selection
 and box decoding with its default limits. OpenCV's bilinear stretch and NumPy's ImageNet normalization stand in
 for Neat's preprocessing, so resize rounding can differ from the DevKit. The two sessions exchange NumPy arrays
@@ -16,15 +19,68 @@ where infer() copies the backbone outputs to the decoder.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import accuracy
-import calibration
+import numpy as np
+import onnxruntime as ort
 import surgery
+from calibration import MEAN, STD
 from inference import RfDetrNano
-from model_report import detr_baseline
+from model_report import detr_baseline, onnx_baseline
+
+CONDITIONS = "384x384 stretch, ImageNet normalization, 300 proposals, top 300 box-class pairs, threshold 0.001"
+
+
+def predict(
+    backbone: ort.InferenceSession, decoder: ort.InferenceSession, dataset_dir: Path, records: list[dict]
+) -> np.ndarray | list:
+    """Run the two ONNX components with the same proposal selection and box decoding as the DevKit."""
+    limits = detr_baseline.model_settings(RfDetrNano)
+    rows = []
+
+    def prepare(image: np.ndarray) -> np.ndarray:
+        return detr_baseline.stretch(image, surgery.IMAGE_SIZE, surgery.IMAGE_SIZE, MEAN, STD)
+
+    def detect(record: dict, image: np.ndarray) -> None:
+        features, scores, boxes = backbone.run(
+            [surgery.FEATURES, surgery.SCORES, surgery.BOXES], {surgery.INPUT: image}
+        )
+        proposals = RfDetrNano.select_top_proposals(scores, boxes)
+        dets, labels = decoder.run(surgery.OUTPUTS, {surgery.FEATURES: features, surgery.PROPOSALS: proposals})
+
+        detections = RfDetrNano.decode_boxes(dets, labels, record["width"], record["height"], **limits)
+        rows.append(accuracy.coco_rows(detections, record["id"]))
+
+    detr_baseline.predict(accuracy, dataset_dir, records, prepare, detect)
+
+    return np.concatenate(rows) if rows else []
 
 
 def main(argv: list[str] | None = None) -> int:
-    return detr_baseline.rf_detr_main(__file__, __doc__, argv, RfDetrNano, accuracy, calibration, surgery)
+    args = onnx_baseline.parse_args(__file__, __doc__, argv)
+
+    ground_truth, image_ids, available = accuracy.load_dataset(args.dataset_dir, args.limit)
+    records = onnx_baseline.coco_records(ground_truth, image_ids, validate_only=args.validate_only)
+
+    backbone_graph = args.model_dir / "backbone.onnx"
+    decoder_graph = args.model_dir / "decoder.onnx"
+    backbone = onnx_baseline.open_session(backbone_graph)
+    decoder = onnx_baseline.open_session(decoder_graph)
+
+    detections = predict(backbone, decoder, args.dataset_dir, records)
+    if args.validate_only:
+        return 0
+
+    if not len(detections):
+        raise SystemExit(f"{args.model_id} produced no detections on the selected COCO images")
+
+    metrics, _ = accuracy.evaluate(ground_truth, detections, image_ids)
+    onnx_baseline.save(
+        args, {backbone_graph: backbone, decoder_graph: decoder}, image_ids, available, metrics, CONDITIONS
+    )
+
+    return 0
 
 
 if __name__ == "__main__":
