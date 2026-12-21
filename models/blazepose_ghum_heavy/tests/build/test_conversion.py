@@ -101,7 +101,8 @@ def test_repeated_conversions_name_constants_alike(tmp_path, converter: ModuleTy
     model = onnx.load(first)
     assert model.graph.doc_string == ""
     assert [(node.op_type, list(node.input)) for node in model.graph.node] == [
-        ("Add", ["x", "constant_0"]), ("Mul", ["shifted", "constant_1"])
+        ("Add", ["x", "constant_0"]),
+        ("Mul", ["shifted", "constant_1"]),
     ]
     assert [value.name for value in model.graph.initializer] == ["constant_0", "constant_1"]
     assert onnx.numpy_helper.to_array(model.graph.initializer[1]).tolist() == [[2, 2, 2]]

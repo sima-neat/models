@@ -1,65 +1,73 @@
-"""Benchmark one compiled BlazePose GHUM Heavy 3D MPK on a COCO image and save its report."""
+"""Benchmark one compiled BlazePose GHUM Heavy 3D MPK on a 720p COCO person frame and save its report.
 
-import argparse
+See docs/getting-started.md for DevKit setup and commands.
+"""
+
+from __future__ import annotations
+
 import json
 import random
 from pathlib import Path
 
 import model_report
+import numpy as np
 import pyneat
+from inference import BlazeposeGhumHeavy
 from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH, letterbox_to_720p, read_rgb
+from model_inputs.package import model_package
+from model_report.performance import parse_performance_args
 
 ANNOTATIONS = "annotations/person_keypoints_val2017.json"
 IMAGES = "val2017"
 
 
-def sample_image(dataset: Path) -> Path:
+def load_inputs(dataset: Path) -> tuple[Path, np.ndarray]:
     """One val2017 image with a labelled person, as accuracy scores, chosen with a fixed seed so every run measures
-    the same input."""
+    the same input, letterboxed into a 720p RGB frame."""
     coco = json.loads((dataset / ANNOTATIONS).read_text(encoding="utf-8"))
     labelled = sorted({annotation["image_id"] for annotation in coco["annotations"] if annotation["num_keypoints"]})
     if not labelled:
         raise SystemExit(f"{dataset / ANNOTATIONS} labels no person keypoints")
     file_names = {record["id"]: record["file_name"] for record in coco["images"]}
-    return dataset / IMAGES / file_names[random.Random(0).choice(labelled)]
+    image = dataset / IMAGES / file_names[random.Random(0).choice(labelled)]
+    return image, letterbox_to_720p(read_rgb(image))
 
 
-parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--mpk", required=True, help="compiled model archive")
-parser.add_argument("--dataset", required=True, help="coco-2017-val=<extracted directory>")
-parser.add_argument("--output", required=True, help="directory for model-report.json")
-parser.add_argument("--resources", help="directory holding the package's licenses folder (unused)")
-args = parser.parse_args()
-dataset_id, dataset_dir = args.dataset.split("=", 1)
-image = sample_image(Path(dataset_dir))
+def benchmark(model: BlazeposeGhumHeavy, inputs: list[pyneat.Tensor], image_name: str) -> model_report.Report:
+    options = pyneat.BenchmarkOptions()
+    options.num_samples = 1_000
+    options.min_duration_ms = 60_000
+    options.include_mla_layer_stats = True
+    options.include_mla_stage_stats = True
+    options.inputs = inputs
 
-options = pyneat.ModelOptions()
-# Neat stretches the frame to 256x256, scales pixels to [0, 1], quantizes and tessellates it inside the measured
-# pipeline.
-options.preprocess.kind = pyneat.InputKind.Image
-# Size Neat's input buffers for the benchmark frame, not the 1920x1080 default.
-options.preprocess.input_max_width = FRAME_WIDTH
-options.preprocess.input_max_height = FRAME_HEIGHT
-options.preprocess.resize.mode = pyneat.ResizeMode.Stretch
-options.preprocess.resize.enable = pyneat.AutoFlag.On
-# The default mean 0 and stddev 1, marked explicit, turn normalization on: pixels / 255.
-options.preprocess.normalize.has_explicit_stats = True
-model = pyneat.Model(args.mpk, options)
-# Request 1000 samples and a 60 s minimum measurement duration.
-benchmark_options = pyneat.BenchmarkOptions()
-benchmark_options.num_samples = 1000
-benchmark_options.min_duration_ms = 60000
-benchmark_options.include_mla_layer_stats = True
-benchmark_options.include_mla_stage_stats = True
-frame = letterbox_to_720p(read_rgb(image))
-benchmark_options.inputs = [pyneat.Tensor.from_numpy(frame, copy=True, image_format=pyneat.PixelFormat.RGB)]
-report = model_report.from_performance(
-    model.benchmark(benchmark_options),
-    {"model": model},
-    workload=(
-        f"{dataset_id} {image.name} in a {FRAME_WIDTH}x{FRAME_HEIGHT} RGB frame, Neat preprocessing stretched to "
-        "the 256x256 model input and pixels / 255 (the whole frame, not a person crop), raw landmark, pose logit and "
-        "world landmark outputs (no Neat decoder handles them)"
-    ),
-)
-report.save(args.output)
+    return model_report.from_performance(
+        model.model.benchmark(options),
+        {"model": model.model},
+        workload=(
+            f"{image_name} in a {FRAME_WIDTH}x{FRAME_HEIGHT} RGB frame, Neat preprocessing stretched to the "
+            f"{model.INPUT_SIZE}x{model.INPUT_SIZE} model input and pixels / 255 (the whole frame, not a person crop), "
+            "raw landmark, pose logit and world landmark outputs (no Neat decoder handles them). Not timed: CPU image "
+            "decoding and 720p letterboxing, copying the outputs to NumPy, validating and decoding them."
+        ),
+    )
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = parse_performance_args(__doc__, argv)
+    image, frame = load_inputs(args.dataset_dir)
+
+    with model_package("blazepose_ghum_heavy", {"model": args.mpk}) as model_package_dir:
+        # Size Neat's input buffers for the benchmark frame.
+        with BlazeposeGhumHeavy(model_package_dir, max_image_width=FRAME_WIDTH, max_image_height=FRAME_HEIGHT) as model:
+            # The class's output checks stop the stage before timing if the runner fails.
+            model.infer(frame)
+
+        # The runner is closed. Core can benchmark the model while its package stays in place.
+        report = benchmark(model, [model.image_tensor(frame)], f"{args.dataset_id} {image.name}")
+
+    report.save(args.output)
+
+
+if __name__ == "__main__":
+    main()

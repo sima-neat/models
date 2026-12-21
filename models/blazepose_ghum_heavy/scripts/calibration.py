@@ -16,6 +16,7 @@ from pathlib import Path, PurePosixPath
 import numpy as np
 from model_inputs.images import image_names, read_images
 
+MODEL_DIR = Path(__file__).resolve().parents[1]
 INPUT_SIZE = 256
 IMAGE_SUFFIXES = (".jpg",)
 ROI_SCALE = 1.65
@@ -34,16 +35,20 @@ def crop_square(box: Sequence[float]) -> tuple[float, float, float]:
     return x + (width - side) / 2, y + (height - side) / 2, side
 
 
-def crop(image: np.ndarray, left: float, top: float, side: float) -> np.ndarray:
-    """The model input for one square of an RGB image: 256x256 HWC float32 in [0, 1], its corners on the square's."""
+def crop_pixels(image: np.ndarray, left: float, top: float, side: float) -> np.ndarray:
+    """One square of an RGB image as 256x256 HWC uint8, its corners on the square's."""
     import cv2
 
     scale = INPUT_SIZE / side
     matrix = np.array([[scale, 0, -left * scale], [0, scale, -top * scale]])
-    pixels = cv2.warpAffine(
+    return cv2.warpAffine(
         image, matrix, (INPUT_SIZE, INPUT_SIZE), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE
     )
-    return pixels.astype(np.float32) / np.float32(255)
+
+
+def crop(image: np.ndarray, left: float, top: float, side: float) -> np.ndarray:
+    """The model input for one square of an RGB image: 256x256 HWC float32 in [0, 1], its corners on the square's."""
+    return crop_pixels(image, left, top, side).astype(np.float32) / np.float32(255)
 
 
 def decode_image(content: bytes) -> np.ndarray:
@@ -118,11 +123,21 @@ def person_crops(dataset: Path, people: list[dict]) -> np.ndarray:
     if missing:
         raise ValueError(f"{dataset} lacks {CALIBRATION_SPLIT} images {missing}")
     images = read_images(dataset, {paths[person["file_name"]] for person in people})
-    return np.stack([
-        crop(decode_image(images[paths[person["file_name"]]]), *crop_square(person["bbox"])) for person in people
-    ])
+    return np.stack(
+        [crop(decode_image(images[paths[person["file_name"]]]), *crop_square(person["bbox"])) for person in people]
+    )
 
 
-def calibration_images(dataset: Path, count: int) -> np.ndarray:
+def prepare_calibration_data(dataset: Path, count: int) -> np.ndarray:
     """The selected calibration people, each cropped as the model is fed, as one NHWC float32 batch."""
     return person_crops(dataset, calibration_people(dataset, count))
+
+
+def fidelity_samples(dataset: Path) -> np.ndarray:
+    """The person crops model.yaml selects for the fidelity comparison, as one NHWC float32 batch."""
+    # Deferred so DevKit callers (accuracy.py) can import this module without model_registry.
+    from model_registry.model import load_model
+
+    selection = load_model(MODEL_DIR)["numerical_fidelity"]["selection"]
+    people = fidelity_people(dataset, int(selection["seed"]), int(selection["offset"]), int(selection["samples"]))
+    return person_crops(dataset, people)

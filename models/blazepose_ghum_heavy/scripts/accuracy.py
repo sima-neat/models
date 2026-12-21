@@ -1,43 +1,56 @@
 """Measure BlazePose GHUM Heavy 3D's COCO keypoint AP and AR with its MPK on a Modalix board.
 
-Each non-crowd val2017 person with labelled keypoints is cropped from its ground-truth box as calibration.crop_square
-and calibration.crop describe, so the score leaves out person detection, the crop's rotation and the heatmap
-refinement. The 17 COCO keypoints are the BlazePose landmarks in COCO_LANDMARKS (PoseLandmark in
-mediapipe/python/solutions/pose.py), mapped from the crop back to the image. Each carries sigmoid(visibility logit),
-which COCO's keypoint similarity does not score: the compile's numerical fidelity checks the visibility and landmark
-presence logits. The CPU applies an FP32 sigmoid to the pose logit to score each person without filtering crops.
-COCOeval_faster scores the keypoints with yolo26n_pose's settings.
+See docs/getting-started.md for DevKit setup and commands.
+
+- Population: every non-crowd val2017 person with labelled keypoints, in the 2,346 images that hold one. --limit
+  draws images.
+- Transform: on the CPU, each person is cropped from its ground-truth box as a square 1.65 times the box's longer
+  side, edge pixels repeated, and resized bilinearly to 256x256 RGB (calibration.crop_square, crop_pixels). Neat
+  scales the crop's pixels to [0, 1]. The score leaves out person detection, the crop's rotation and the heatmap
+  refinement.
+- Metrics: COCOeval_faster keypoint AP and AR, with yolo26n_pose's settings, of the 17 COCO keypoints. They are the
+  BlazePose landmarks in COCO_LANDMARKS (PoseLandmark in mediapipe/python/solutions/pose.py), mapped from the crop
+  back to the image, each with its visibility probability, which COCO's keypoint similarity does not score. Each
+  person is scored by its pose probability, without filtering crops.
 """
 
 from __future__ import annotations
 
-import argparse
 import contextlib
 import io
-import json
 import time
-from collections import deque
-from collections.abc import Callable, Iterator, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Sequence
+from contextlib import closing
 from pathlib import Path
+from typing import Any
 
-import model_report
 import numpy as np
-from calibration import INPUT_SIZE, crop, crop_square, decode_image
+from calibration import INPUT_SIZE, crop_pixels, crop_square, decode_image
 from faster_coco_eval import COCO, COCOeval_faster
+from inference import BlazeposeGhumHeavy, Pose
 from model_inputs import subset
+from model_inputs.package import model_package
 from model_report import log
-from scores import pose_probability, sigmoid
+from model_report.accuracy import (
+    RunnerQueue,
+    log_progress,
+    parse_accuracy_args,
+    parse_mpk,
+    prefetched,
+    save_accuracy_report,
+)
 
-DATASET = "coco-2017-val"
+# Host scoring can load without the DevKit runtime.
+try:
+    import pyneat
+except ModuleNotFoundError as error:
+    if error.name != "pyneat" or __name__ == "__main__":
+        raise
+
 ANNOTATIONS = "annotations/person_keypoints_val2017.json"
 IMAGES = "val2017"
 # Ultralytics' COCO-pose validation set: the val2017 images with at least one person whose keypoints are labelled.
 SCORED_IMAGES = 2346
-# Identity holds 39 records of x, y, z, visibility logit and presence logit. The second output is the pose logit.
-# Identity_4 holds 39 world x, y, z records.
-RECORDS = 39
-OUTPUT_SIZES = [RECORDS * 5, 1, RECORDS * 3]
 # BlazePose's nose, left and right eye, ear, shoulder, elbow, wrist, hip, knee and ankle, in COCO's keypoint order.
 COCO_LANDMARKS = [0, 2, 5, 7, 8, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28]
 # Metric name in model.yaml -> COCOeval_faster stats_as_dict label. Keypoint scoring keeps the 20 highest-scoring
@@ -55,27 +68,18 @@ METRICS = {
     "coco_keypoint_ar_large": "AR_large",
 }
 MAX_DETECTIONS = [20]
-# Images decode and crop on worker threads while the model runs; OpenCV releases the GIL while it decodes and warps.
-WORKERS = 4
-PREFETCH = 8
+# Crops on the board at once. At the bound, the oldest result is pulled before the next push.
+QUEUE_DEPTH = 4
 
-Infer = Callable[[np.ndarray], Sequence[np.ndarray]]
-
-
-def prefetched(load: Callable, items: Sequence) -> Iterator:
-    """Yield load(item) in order, keeping at most PREFETCH items in flight."""
-    with ThreadPoolExecutor(WORKERS) as pool:
-        pending = deque(pool.submit(load, item) for item in items[:PREFETCH])
-        for item in items[PREFETCH:]:
-            yield pending.popleft().result()
-            pending.append(pool.submit(load, item))
-        while pending:
-            yield pending.popleft().result()
+Crop = tuple[float, float, float, np.ndarray]
 
 
-def load_ground_truth(dataset: Path) -> COCO:
+def load_dataset(dataset: Path, limit: int | None) -> tuple[COCO, list[int], int]:
+    """The ground truth, the seeded sample of scored images, and how many images the protocol scores."""
     with contextlib.redirect_stdout(io.StringIO()):
-        return COCO(str(dataset / ANNOTATIONS))
+        ground_truth = COCO(str(dataset / ANNOTATIONS))
+    available = scored_image_ids(ground_truth)
+    return ground_truth, subset.sample(available, limit), len(available)
 
 
 def scored_image_ids(ground_truth: COCO) -> list[int]:
@@ -87,17 +91,6 @@ def scored_image_ids(ground_truth: COCO) -> list[int]:
     return sorted(labelled)
 
 
-def decode(outputs: Sequence[np.ndarray], left: float, top: float, side: float) -> tuple[np.ndarray, float]:
-    """The 17 COCO keypoints as image x, y and visibility, and the presence score, from one crop's outputs."""
-    if [output.size for output in outputs] != OUTPUT_SIZES:
-        raise ValueError(f"unexpected model outputs: {[output.shape for output in outputs]}")
-    if not all(np.isfinite(output).all() for output in outputs):
-        raise ValueError("model output contains non-finite values")
-    records = outputs[0].reshape(RECORDS, 5)[COCO_LANDMARKS].astype(np.float64)
-    points = np.array([left, top]) + records[:, :2] * (side / INPUT_SIZE)
-    return np.column_stack([points, sigmoid(records[:, 3])]), pose_probability(outputs[1]).item()
-
-
 def people(annotations: list[dict], image_ids: list[int]) -> dict[int, list[dict]]:
     """The scored people of each image: non-crowd person annotations with labelled keypoints."""
     scored: dict[int, list[dict]] = {image_id: [] for image_id in image_ids}
@@ -107,13 +100,76 @@ def people(annotations: list[dict], image_ids: list[int]) -> dict[int, list[dict
     return scored
 
 
-def read_crops(path: Path, persons: list[dict]) -> list[tuple[float, float, float, np.ndarray]]:
-    """Each person's square and its model input, from one image read as RGB without EXIF rotation, as COCO is."""
+def read_crops(path: Path, persons: list[dict]) -> list[Crop]:
+    """Each person's square and its 256x256 uint8 crop, from one image read as RGB without EXIF rotation, as COCO is."""
     image = decode_image(path.read_bytes())
-    return [(*square, crop(image, *square)) for square in (crop_square(person["bbox"]) for person in persons)]
+    return [(*square, crop_pixels(image, *square)) for square in (crop_square(person["bbox"]) for person in persons)]
 
 
-def score(ground_truth: COCO, detections: list[dict], image_ids: list[int]) -> dict[str, float]:
+def detection(image_id: int, category_id: int, pose: Pose, left: float, top: float, side: float) -> dict[str, Any]:
+    """One person's COCO result: the 17 COCO keypoints mapped from its crop to the image, and its pose probability."""
+    points = np.array([left, top]) + pose.landmarks[COCO_LANDMARKS, :2] * (side / INPUT_SIZE)
+    keypoints = np.column_stack([points, pose.visibility[COCO_LANDMARKS]])
+    return {
+        "image_id": image_id,
+        "category_id": category_id,
+        "keypoints": keypoints.reshape(-1).tolist(),
+        "score": pose.score,
+    }
+
+
+def person_category(ground_truth: COCO) -> int:
+    categories = [record["id"] for record in ground_truth.dataset["categories"]]
+    if len(categories) != 1:
+        raise SystemExit(f"expected the single COCO person category, found {categories}")
+    return categories[0]
+
+
+def predict(
+    model: BlazeposeGhumHeavy, dataset: Path, ground_truth: COCO, image_ids: Sequence[int]
+) -> tuple[list[dict[str, Any]], float]:
+    """Each scored person's COCO result, in image and annotation order, and the seconds the predictions took."""
+    coco = ground_truth.dataset
+    persons = people(coco["annotations"], list(image_ids))
+    files = {record["id"]: record["file_name"] for record in coco["images"]}
+    category_id = person_category(ground_truth)
+    total = sum(len(persons[image_id]) for image_id in image_ids)
+
+    def load_inputs(image_id: int) -> list[tuple[tuple[int, float, float, float], pyneat.Tensor]]:
+        crops = read_crops(dataset / IMAGES / files[image_id], persons[image_id])
+        return [((image_id, left, top, side), model.image_tensor(pixels)) for left, top, side, pixels in crops]
+
+    def collect() -> None:
+        (image_id, left, top, side), sample = queue.pull()
+        outputs = [output.to_numpy(copy=True) for output in sample.tensors]
+        pose = model.pose(outputs, INPUT_SIZE, INPUT_SIZE)
+        detections.append(detection(image_id, category_id, pose, left, top, side))
+        log_progress(len(detections), total, started, every=1000, unit="crops")
+
+    detections: list[dict[str, Any]] = []
+    options = pyneat.RunOptions()
+    options.queue_depth = QUEUE_DEPTH
+
+    started = time.monotonic()
+    with RunnerQueue(model.model, options, timeout_ms=model.INFERENCE_TIMEOUT_MS) as queue:
+        with closing(prefetched(load_inputs, list(image_ids))) as inputs:
+            for crops in inputs:
+                for item, tensor in crops:
+                    if queue.full:
+                        collect()
+                    queue.push(tensor, item)
+
+        queue.close_input()
+        while queue.in_flight:
+            collect()
+
+    if len(detections) != total:
+        raise RuntimeError(f"scored {len(detections)} of {total} people")
+
+    return detections, time.monotonic() - started
+
+
+def evaluate(ground_truth: COCO, detections: list[dict], image_ids: list[int]) -> dict[str, float]:
     """Score the keypoints and return the declared metrics; COCOeval reports -1 for an empty object-size range."""
     with contextlib.redirect_stdout(io.StringIO()):
         results = ground_truth.loadRes(detections)
@@ -131,84 +187,36 @@ def score(ground_truth: COCO, detections: list[dict], image_ids: list[int]) -> d
     return stats
 
 
-def evaluate(dataset: Path, ground_truth: COCO, image_ids: list[int], infer: Infer) -> tuple[dict[str, float], list]:
-    """Score infer, which maps one 256x256 crop to the model's three outputs, on every scored person of the images;
-    return the metrics and the COCO results."""
-    coco = ground_truth.dataset
-    persons = people(coco["annotations"], image_ids)
-    files = {record["id"]: record["file_name"] for record in coco["images"]}
-    category = [record["id"] for record in coco["categories"]]
-    if len(category) != 1:
-        raise SystemExit(f"expected the single COCO person category, found {category}")
-    detections: list[dict] = []
-    started = time.monotonic()
-    image_dir = dataset / IMAGES
-    crops = prefetched(lambda image_id: read_crops(image_dir / files[image_id], persons[image_id]), image_ids)
-    for count, (image_id, squares) in enumerate(zip(image_ids, crops), start=1):
-        for left, top, side, pixels in squares:
-            points, presence = decode(infer(pixels), left, top, side)
-            detections.append({
-                "image_id": image_id, "category_id": category[0],
-                "keypoints": points.reshape(-1).tolist(), "score": presence,
-            })
-        if count == 1 or count % 250 == 0 or count == len(image_ids):
-            log(f"{count}/{len(image_ids)} images, {len(detections)} people, "
-                f"{(time.monotonic() - started) / len(detections) * 1000:.0f} ms/person")
-    return score(ground_truth, detections, image_ids), detections
-
-
-def parse_mpks(values: list[str]) -> Path:
-    mpks = dict(value.split("=", 1) for value in values)
-    if set(mpks) != {"model"}:
-        raise SystemExit("--mpk must name exactly model=<path>")
-    return Path(mpks["model"])
-
-
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--mpk", action="append", required=True, help="model=<path>")
-    parser.add_argument("--dataset", required=True, help=f"{DATASET}=<extracted directory>")
-    parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--limit", type=int, help="score the shared seeded sample of this many images")
-    args = parser.parse_args(argv)
-    dataset_id, directory = args.dataset.split("=", 1)
-    if dataset_id != DATASET:
-        raise SystemExit(f"--dataset must be {DATASET}, got {dataset_id}")
-    dataset = Path(directory)
-    ground_truth = load_ground_truth(dataset)
-    available = scored_image_ids(ground_truth)
-    image_ids = subset.sample(available, args.limit)
+    args = parse_accuracy_args(__doc__, argv)
+    mpk = parse_mpk(args.mpk)
 
-    import pyneat
+    ground_truth, image_ids, available = load_dataset(args.dataset_dir, args.limit)
 
-    # The crops arrive as model input, float32 in [0, 1]; with default options Neat only quantizes and tessellates.
-    model = pyneat.Model(str(parse_mpks(args.mpk)))
-    runner = None
+    with (
+        model_package("blazepose_ghum_heavy", {"model": mpk}) as model_package_dir,
+        # Each crop is 256x256.
+        BlazeposeGhumHeavy(model_package_dir, max_image_width=INPUT_SIZE, max_image_height=INPUT_SIZE) as model,
+    ):
+        detections, inference_seconds = predict(model, args.dataset_dir, ground_truth, image_ids)
 
-    def infer(pixels: np.ndarray) -> list[np.ndarray]:
-        nonlocal runner
-        tensor = pyneat.Tensor.from_numpy(pixels, copy=False)
-        if runner is None:
-            runner = model.build([tensor])
-        return [output.to_numpy(copy=False) for output in runner.run([tensor], timeout_ms=120000)]
-
-    started = time.monotonic()
-    metrics, detections = evaluate(dataset, ground_truth, image_ids, infer)
+    metrics = evaluate(ground_truth, detections, image_ids)
     scores = [person["score"] for person in detections]
-    report = model_report.from_accuracy({
-        dataset_id: {
-            "metrics": metrics,
-            "split": IMAGES, "evaluated_samples": len(image_ids), "available_samples": len(available),
-            "details": {
-                "people": len(detections),
-                "inference_seconds": round(time.monotonic() - started, 1),
-                "distinct_pose_scores": len(set(scores)),
-                "pose_scores_at_one": scores.count(1.0),
-            },
+    save_accuracy_report(
+        args.output,
+        args.dataset_id,
+        metrics,
+        split=IMAGES,
+        evaluated_samples=len(image_ids),
+        available_samples=available,
+        details={
+            "people": len(detections),
+            "inference_seconds": round(inference_seconds, 1),
+            "distinct_pose_scores": len(set(scores)),
+            "pose_scores_at_one": scores.count(1.0),
         },
-    })
-    report.save(args.output)
-    print(json.dumps({name: round(value, 4) for name, value in metrics.items()}))
+    )
+
     return 0
 
 

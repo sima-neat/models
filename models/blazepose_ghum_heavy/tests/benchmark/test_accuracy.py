@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 import types
@@ -14,15 +15,57 @@ from model_registry.model_tests import measured_shortfalls
 
 # MediaPipe's PoseLandmark order (mediapipe/python/solutions/pose.py) and COCO's keypoint order.
 MEDIAPIPE_LANDMARKS = [
-    "nose", "left_eye_inner", "left_eye", "left_eye_outer", "right_eye_inner", "right_eye", "right_eye_outer",
-    "left_ear", "right_ear", "mouth_left", "mouth_right", "left_shoulder", "right_shoulder", "left_elbow",
-    "right_elbow", "left_wrist", "right_wrist", "left_pinky", "right_pinky", "left_index", "right_index",
-    "left_thumb", "right_thumb", "left_hip", "right_hip", "left_knee", "right_knee", "left_ankle", "right_ankle",
-    "left_heel", "right_heel", "left_foot_index", "right_foot_index",
+    "nose",
+    "left_eye_inner",
+    "left_eye",
+    "left_eye_outer",
+    "right_eye_inner",
+    "right_eye",
+    "right_eye_outer",
+    "left_ear",
+    "right_ear",
+    "mouth_left",
+    "mouth_right",
+    "left_shoulder",
+    "right_shoulder",
+    "left_elbow",
+    "right_elbow",
+    "left_wrist",
+    "right_wrist",
+    "left_pinky",
+    "right_pinky",
+    "left_index",
+    "right_index",
+    "left_thumb",
+    "right_thumb",
+    "left_hip",
+    "right_hip",
+    "left_knee",
+    "right_knee",
+    "left_ankle",
+    "right_ankle",
+    "left_heel",
+    "right_heel",
+    "left_foot_index",
+    "right_foot_index",
 ]
 COCO_KEYPOINTS = [
-    "nose", "left_eye", "right_eye", "left_ear", "right_ear", "left_shoulder", "right_shoulder", "left_elbow",
-    "right_elbow", "left_wrist", "right_wrist", "left_hip", "right_hip", "left_knee", "right_knee", "left_ankle",
+    "nose",
+    "left_eye",
+    "right_eye",
+    "left_ear",
+    "right_ear",
+    "left_shoulder",
+    "right_shoulder",
+    "left_elbow",
+    "right_elbow",
+    "left_wrist",
+    "right_wrist",
+    "left_hip",
+    "right_hip",
+    "left_knee",
+    "right_knee",
+    "left_ankle",
     "right_ankle",
 ]
 
@@ -40,66 +83,85 @@ def test_coco_keypoints_are_the_same_named_mediapipe_landmarks(load_script: Call
 
 
 def test_keypoints_map_the_coco_landmarks_from_the_crop_to_the_image(load_script: Callable[[str], ModuleType]) -> None:
-    accuracy = load_script("accuracy")
+    accuracy, model = load_script("accuracy"), load_script("inference").BlazeposeGhumHeavy
     records = np.zeros((39, 5), np.float32)
     # Landmark i sits at (i, 2i) in the 256 px input with visibility logit 2; records 33-38 are auxiliary.
     records[:, 0] = np.arange(39)
     records[:, 1] = 2 * np.arange(39)
     records[:, 3] = 2.0
     records[33:, :2] = 1000.0
+    pose = model.pose(_outputs(records, logit=np.log(4.0)), 256, 256)
 
-    points, presence = accuracy.decode(_outputs(records, logit=np.log(4.0)), 70.0, 40.0, 512.0)
+    person = accuracy.detection(7, 1, pose, 70.0, 40.0, 512.0)
 
     # The 512 px square starts at (70, 40), so an input pixel is 2 image pixels: the nose (landmark 0) is at
     # (70, 40) and the right ankle (landmark 28) at (70 + 2 * 28, 40 + 4 * 28).
-    assert points.shape == (17, 3)
+    points = np.reshape(person["keypoints"], (17, 3))
     np.testing.assert_allclose(points[0], [70, 40, 1 / (1 + np.exp(-2.0))], rtol=1e-6)
     np.testing.assert_allclose(points[16, :2], [126, 152])
     landmarks = np.array(accuracy.COCO_LANDMARKS)
     np.testing.assert_allclose(points[:, :2], np.column_stack([70 + 2 * landmarks, 40 + 4 * landmarks]))
-    assert presence == pytest.approx(0.8)
+    assert (person["image_id"], person["category_id"], person["score"]) == (7, 1, pytest.approx(0.8))
+
+
+def test_pose_scales_the_landmarks_to_the_image_and_keeps_the_33_body_landmarks(
+    load_script: Callable[[str], ModuleType],
+) -> None:
+    model = load_script("inference").BlazeposeGhumHeavy
+    records = np.zeros((39, 5), np.float32)
+    records[:, :3] = [64.0, 128.0, -32.0]
+    records[:, 4] = -3.0
+    world = np.tile(np.float32([0.1, -0.2, 0.3]), (39, 1))
+    outputs = [records.reshape(1, 195), np.zeros((1, 1), np.float32), world.reshape(1, 117)]
+
+    # A 512x128 image stretched to 256x256: x and z scale by 2 and y by 0.5.
+    pose = model.pose(outputs, 512, 128)
+
+    assert pose.landmarks.shape == (33, 3) and pose.world_landmarks.shape == (33, 3)
+    np.testing.assert_allclose(pose.landmarks, [[128, 64, -64]] * 33)
+    np.testing.assert_allclose(pose.presence, 1 / (1 + np.exp(3.0)))
+    np.testing.assert_allclose(pose.world_landmarks, [[0.1, -0.2, 0.3]] * 33, rtol=1e-6)
 
 
 def test_pose_scores_keep_the_order_of_logits_that_tie_in_bf16(load_script: Callable[[str], ModuleType]) -> None:
-    accuracy = load_script("accuracy")
+    model = load_script("inference").BlazeposeGhumHeavy
 
-    scores = [accuracy.decode(_outputs(logit=x), 0, 0, 256)[1] for x in (-6, 0, 6, 8)]
+    scores = [model.pose(_outputs(logit=x), 256, 256).score for x in (-6, 0, 6, 8)]
 
     assert 0 < scores[0] < scores[1] == 0.5 < scores[2] < scores[3] < 1
     np.testing.assert_allclose(scores, 1 / (1 + np.exp(-np.array([-6, 0, 6, 8], np.float64))), rtol=1e-6)
 
 
-def test_keypoints_read_the_outputs_in_order_in_any_layout(load_script: Callable[[str], ModuleType]) -> None:
-    accuracy = load_script("accuracy")
+def test_pose_reads_the_outputs_in_order_in_any_layout(load_script: Callable[[str], ModuleType]) -> None:
+    model = load_script("inference").BlazeposeGhumHeavy
     records = np.arange(195, dtype=np.float32).reshape(39, 5) / 10
     flat = _outputs(records, logit=np.log(7 / 3))
 
-    expected = accuracy.decode(flat, 5.0, 7.0, 300.0)
-    points, presence = accuracy.decode([output.reshape(1, 1, 1, -1) for output in flat], 5.0, 7.0, 300.0)
+    expected = model.pose(flat, 300, 300)
+    pose = model.pose([output.reshape(1, 1, 1, -1) for output in flat], 300, 300)
 
-    np.testing.assert_array_equal(points, expected[0])
-    assert presence == pytest.approx(0.7) == expected[1]
+    np.testing.assert_array_equal(pose.landmarks, expected.landmarks)
+    np.testing.assert_array_equal(pose.visibility, expected.visibility)
+    assert pose.score == pytest.approx(0.7) == expected.score
 
 
 @pytest.mark.parametrize(("output", "value"), [(0, np.nan), (0, np.inf), (1, np.nan), (2, -np.inf)])
-def test_keypoints_reject_non_finite_outputs(
-    output: int, value: float, load_script: Callable[[str], ModuleType]
-) -> None:
-    accuracy = load_script("accuracy")
+def test_pose_rejects_non_finite_outputs(output: int, value: float, load_script: Callable[[str], ModuleType]) -> None:
+    model = load_script("inference").BlazeposeGhumHeavy
     outputs = _outputs()
     outputs[output].reshape(-1)[0] = value
 
-    with pytest.raises(ValueError, match="non-finite"):
-        accuracy.decode(outputs, 0.0, 0.0, 256.0)
+    with pytest.raises(RuntimeError, match="non-finite"):
+        model.pose(outputs, 256, 256)
 
 
 @pytest.mark.parametrize("order", [[2, 1, 0], [0, 1], [1, 0, 2]])
-def test_keypoints_reject_other_outputs(order: list[int], load_script: Callable[[str], ModuleType]) -> None:
-    accuracy = load_script("accuracy")
+def test_pose_rejects_other_outputs(order: list[int], load_script: Callable[[str], ModuleType]) -> None:
+    model = load_script("inference").BlazeposeGhumHeavy
     outputs = _outputs()
 
-    with pytest.raises(ValueError, match="unexpected model outputs"):
-        accuracy.decode([outputs[index] for index in order], 0.0, 0.0, 256.0)
+    with pytest.raises(RuntimeError, match="unexpected model outputs"):
+        model.pose([outputs[index] for index in order], 256, 256)
 
 
 def test_scored_people_are_non_crowd_with_labelled_keypoints(load_script: Callable[[str], ModuleType]) -> None:
@@ -121,10 +183,16 @@ def test_scored_images_are_those_with_labelled_keypoints_and_must_number_2346(
     monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
 ) -> None:
     accuracy = load_script("accuracy")
-    ground_truth = types.SimpleNamespace(dataset={"annotations": [
-        {"image_id": 5, "num_keypoints": 3}, {"image_id": 5, "num_keypoints": 0},
-        {"image_id": 2, "num_keypoints": 17}, {"image_id": 9, "num_keypoints": 0},
-    ]})
+    ground_truth = types.SimpleNamespace(
+        dataset={
+            "annotations": [
+                {"image_id": 5, "num_keypoints": 3},
+                {"image_id": 5, "num_keypoints": 0},
+                {"image_id": 2, "num_keypoints": 17},
+                {"image_id": 9, "num_keypoints": 0},
+            ]
+        }
+    )
     monkeypatch.setattr(accuracy, "SCORED_IMAGES", 2)
 
     assert accuracy.scored_image_ids(ground_truth) == [2, 5]
@@ -144,16 +212,18 @@ PEOPLE = [
 
 
 def _coco(directory: Path) -> types.SimpleNamespace:
-    # Imported here because the DevKit's test environment has no OpenCV, and the stage test below needs none.
-    import cv2
+    # Skipped where OpenCV is missing, as in the DevKit's test environment; the stage test below needs none.
+    cv2 = pytest.importorskip("cv2")
 
     (directory / "val2017").mkdir(parents=True)
     cv2.imwrite(str(directory / "val2017/000000000001.png"), np.full((480, 640, 3), 51, np.uint8))
-    return types.SimpleNamespace(dataset={
-        "images": [{"id": 1, "file_name": "000000000001.png"}, {"id": 2, "file_name": "000000000002.jpg"}],
-        "annotations": PEOPLE,
-        "categories": [{"id": 1, "name": "person"}],
-    })
+    return types.SimpleNamespace(
+        dataset={
+            "images": [{"id": 1, "file_name": "000000000001.png"}, {"id": 2, "file_name": "000000000002.jpg"}],
+            "annotations": PEOPLE,
+            "categories": [{"id": 1, "name": "person"}],
+        }
+    )
 
 
 def _model(crops: list[np.ndarray]) -> Callable[[np.ndarray], list[np.ndarray]]:
@@ -173,19 +243,19 @@ def _scored(monkeypatch: pytest.MonkeyPatch, accuracy: ModuleType, ground_truth:
     """Replace COCO scoring, which the board's faster-coco-eval does, and record what it receives."""
     calls: list = []
 
-    def score(truth: Any, detections: list[dict], image_ids: list[int]) -> dict[str, float]:
+    def evaluate(truth: Any, detections: list[dict], image_ids: list[int]) -> dict[str, float]:
         calls.append((truth, detections, image_ids))
         return dict.fromkeys(accuracy.METRICS, 0.5)
 
-    monkeypatch.setattr(accuracy, "load_ground_truth", lambda dataset: ground_truth)
+    monkeypatch.setattr(accuracy, "COCO", lambda path: ground_truth)
     monkeypatch.setattr(accuracy, "SCORED_IMAGES", 1)
-    monkeypatch.setattr(accuracy, "score", score)
+    monkeypatch.setattr(accuracy, "evaluate", evaluate)
     return calls
 
 
 def _assert_people_cropped_and_mapped_back(crops: list[np.ndarray], calls: list) -> None:
-    # Only the two labelled non-crowd people run, each as a 256x256 crop of the gray image in [0, 1]; past the
-    # image's edges, the second person's 50 px square repeats the gray.
+    # Only the two labelled non-crowd people run, each as a 256x256 crop of the gray image; past the image's edges,
+    # the second person's 50 px square repeats the gray.
     assert [(pixels.shape, pixels.dtype) for pixels in crops] == [((256, 256, 3), np.float32)] * 2
     for pixels in crops:
         np.testing.assert_allclose(pixels, 51 / 255, atol=1e-6)
@@ -193,43 +263,49 @@ def _assert_people_cropped_and_mapped_back(crops: list[np.ndarray], calls: list)
     assert image_ids == [1]
     # A landmark at the crop center maps to the box center: (130, 140) and (620, 460).
     assert [(person["image_id"], person["category_id"], person["score"]) for person in detections] == [
-        (1, 1, pytest.approx(0.75, abs=1e-7)), (1, 1, 0.5)
+        (1, 1, pytest.approx(0.75, abs=1e-7)),
+        (1, 1, 0.5),
     ]
     for person, center in zip(detections, [(130, 140), (620, 460)]):
         np.testing.assert_allclose(np.reshape(person["keypoints"], (17, 3)), [[*center, 0.5]] * 17)
 
 
 def test_accuracy_crops_each_person_for_the_mpk_and_reports_the_scored_metrics(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    load_script: Callable[[str], ModuleType],
+    pyneat_runners: Callable,
+    build_mpk: Path,
 ) -> None:
     accuracy = load_script("accuracy")
     calls = _scored(monkeypatch, accuracy, _coco(tmp_path / "coco"))
     crops: list[np.ndarray] = []
     infer = _model(crops)
+    # Neat takes each 256x256 uint8 crop as an image and scales its pixels to [0, 1].
+    runners = pyneat_runners(lambda pixels: infer(pixels.astype(np.float32) / np.float32(255)))
 
-    class Runner:
-        def run(self, tensors: list[np.ndarray], timeout_ms: int) -> list[types.SimpleNamespace]:
-            (pixels,) = tensors
-            return [types.SimpleNamespace(to_numpy=lambda copy, output=output: output) for output in infer(pixels)]
+    accuracy.main(
+        [
+            "--mpk",
+            f"model={build_mpk}",
+            "--dataset",
+            f"coco-2017-val={tmp_path / 'coco'}",
+            "--output",
+            str(tmp_path / "output"),
+        ]
+    )
 
-    class Model:
-        def __init__(self, path: str) -> None:
-            # No options argument: the crops arrive as model input, so a script that passed options would fail.
-            assert path == "blazepose_ghum_heavy_mpk.tar.gz"
-
-        def build(self, tensors: list[np.ndarray]) -> Runner:
-            return Runner()
-
-    monkeypatch.setitem(sys.modules, "pyneat", types.SimpleNamespace(
-        __version__="3.0.0", build_info=lambda: {"version": "3.0.0"},
-        Model=Model, Tensor=types.SimpleNamespace(from_numpy=lambda array, copy: array),
-    ))
-
-    accuracy.main([
-        "--mpk", "model=blazepose_ghum_heavy_mpk.tar.gz", "--dataset", f"coco-2017-val={tmp_path / 'coco'}",
-        "--output", str(tmp_path / "output"),
-    ])
-
+    pyneat = sys.modules["pyneat"]
+    ((path, options),) = [call.args for call in pyneat.Model.call_args_list]
+    preprocess = options.preprocess
+    assert Path(path).name == build_mpk.name
+    assert (preprocess.kind, preprocess.input_max_width, preprocess.input_max_height) == (
+        pyneat.InputKind.Image,
+        256,
+        256,
+    )
+    assert (preprocess.resize.mode, preprocess.normalize.has_explicit_stats) == (pyneat.ResizeMode.Stretch, True)
+    assert [[(pixels.shape, pixels.dtype)] for (pixels,) in runners[0].inputs] == [[((256, 256, 3), np.uint8)]] * 2
     _assert_people_cropped_and_mapped_back(crops, calls)
     report = json.loads((tmp_path / "output/model-report.json").read_text(encoding="utf-8"))
     result = report["datasets"]["coco-2017-val"]
@@ -240,10 +316,108 @@ def test_accuracy_crops_each_person_for_the_mpk_and_reports_the_scored_metrics(
     assert result["metrics"] == dict.fromkeys(accuracy.METRICS, 0.5)
 
 
-def test_fp32_baseline_scores_the_onnx_as_accuracy_scores_the_mpk(
+def _landmarks(pixels: np.ndarray) -> list[np.ndarray]:
+    """Outputs seeded by every input byte, so a wrong or reordered input changes the prediction."""
+    seed = int.from_bytes(hashlib.sha256(pixels.tobytes()).digest()[:8], "little")
+    rng = np.random.default_rng(seed)
+    return [
+        rng.uniform(0, 256, (1, 195)).astype(np.float32),
+        rng.normal(0, 4, (1, 1)).astype(np.float32),
+        rng.normal(0, 1, (1, 117)).astype(np.float32),
+    ]
+
+
+def test_queued_accuracy_scores_each_person_as_synchronous_infer(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    load_script: Callable[[str], ModuleType],
+    pyneat_runners: Callable,
+    build_mpk: Path,
+) -> None:
+    cv2 = pytest.importorskip("cv2")
+    accuracy, inference = load_script("accuracy"), load_script("inference")
+    # Six people on a noise image, more than the queue holds, each crop different from the others.
+    image = np.random.default_rng(1).integers(0, 256, (480, 640, 3), np.uint8)
+    (tmp_path / "coco/val2017").mkdir(parents=True)
+    assert cv2.imwrite(str(tmp_path / "coco/val2017/000000000001.png"), image[..., ::-1])
+    persons = [
+        {"id": 20 + index, "image_id": 1, "iscrowd": 0, "num_keypoints": 3, "bbox": [90.0 * index, 50.0, 80.0, 160.0]}
+        for index in range(6)
+    ]
+    ground_truth = types.SimpleNamespace(
+        dataset={
+            "images": [{"id": 1, "file_name": "000000000001.png"}],
+            "annotations": persons,
+            "categories": [{"id": 1, "name": "person"}],
+        }
+    )
+    calls = _scored(monkeypatch, accuracy, ground_truth)
+    pyneat_runners(_landmarks)
+    squares = accuracy.read_crops(tmp_path / "coco/val2017/000000000001.png", persons)
+    assert len({pixels.tobytes() for *_, pixels in squares}) == 6
+    with inference.BlazeposeGhumHeavy(build_mpk.parent) as model:
+        expected = [
+            accuracy.detection(1, 1, model.infer(pixels), left, top, side) for left, top, side, pixels in squares
+        ]
+
+    accuracy.main(
+        [
+            "--mpk",
+            f"model={build_mpk}",
+            "--dataset",
+            f"coco-2017-val={tmp_path / 'coco'}",
+            "--output",
+            str(tmp_path / "output"),
+        ]
+    )
+
+    ((_, detections, _),) = calls
+    assert detections == expected
+    assert len({person["score"] for person in detections}) == 6
+
+
+def test_infer_rejects_an_image_neat_cannot_take(
+    load_script: Callable[[str], ModuleType], pyneat_runners: Callable, build_mpk: Path
+) -> None:
+    pyneat_runners(_landmarks)
+    model = load_script("inference").BlazeposeGhumHeavy(build_mpk.parent, max_image_width=300, max_image_height=200)
+
+    with pytest.raises(ValueError, match="HWC uint8 RGB"):
+        model.infer(np.zeros((100, 100, 3), np.float32))
+    with pytest.raises(ValueError, match="exceeds the configured 300x200"):
+        model.infer(np.zeros((201, 100, 3), np.uint8))
+
+
+def test_inference_cli_prints_the_landmarks_of_the_image(
+    load_script: Callable[[str], ModuleType],
+    pyneat_runners: Callable,
+    build_mpk: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    cv2 = pytest.importorskip("cv2")
+    runners = pyneat_runners(_landmarks)
+    image = np.random.default_rng(0).integers(0, 256, (300, 200, 3), np.uint8)
+    path = tmp_path / "person.png"
+    assert cv2.imwrite(str(path), image[..., ::-1])
+    inference = load_script("inference")
+
+    assert inference.main(["--model-package-dir", str(build_mpk.parent), "--input", str(path)]) == 0
+
+    ((pixels,),) = runners[0].inputs
+    np.testing.assert_array_equal(pixels, image)
+    pose = inference.BlazeposeGhumHeavy.pose(_landmarks(image), 200, 300)
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == f"pose score={pose.score:.3f}"
+    assert len(lines) == 34
+    x, y, z = pose.landmarks[32]
+    assert lines[33] == f"landmark=32 x={x:.1f} y={y:.1f} z={z:.1f} visibility={pose.visibility[32]:.3f}"
+
+
+def test_baseline_scores_the_onnx_as_accuracy_scores_the_mpk(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
 ) -> None:
-    baseline = load_script("fp32_baseline_accuracy")
+    baseline = load_script("baseline_accuracy")
     accuracy = baseline.accuracy
     calls = _scored(monkeypatch, accuracy, _coco(tmp_path / "coco"))
     crops: list[np.ndarray] = []
@@ -251,25 +425,40 @@ def test_fp32_baseline_scores_the_onnx_as_accuracy_scores_the_mpk(
     requests: list[tuple[list[str], tuple[int, ...]]] = []
 
     class Session:
-        def __init__(self, path: str, providers: list[str]) -> None:
-            assert path == "model.onnx"
-
         def run(self, names: list[str], inputs: dict[str, np.ndarray]) -> list[np.ndarray]:
             (pixels,) = inputs.values()
             requests.append((names, pixels.shape))
             return infer(pixels[0])
 
-    monkeypatch.setitem(sys.modules, "onnxruntime", types.SimpleNamespace(InferenceSession=Session))
-    output = tmp_path / "fp32-baseline.json"
+        def get_providers(self) -> list[str]:
+            return ["CPUExecutionProvider"]
 
-    baseline.main(["--onnx", "model.onnx", "--dataset", f"coco-2017-val={tmp_path / 'coco'}", "--output", str(output)])
+    graph = tmp_path / "onnx/model.onnx"
+    graph.parent.mkdir()
+    graph.write_bytes(b"graph")
+    monkeypatch.setattr(baseline.onnx_baseline, "open_session", lambda path: Session() if path == graph else None)
+    output = tmp_path / "baseline"
 
-    # The ONNX takes the crop channels-last with a batch axis, input_1 [1, 256, 256, 3], and returns the three
-    # outputs the package keeps, in its order.
+    baseline.main(
+        [
+            "--model-dir",
+            str(graph.parent),
+            "--dataset",
+            f"coco-2017-val={tmp_path / 'coco'}",
+            "--output",
+            str(output),
+        ]
+    )
+
+    # The ONNX takes the crop channels-last, as the MPK does, with a batch axis, input_1 [1, 256, 256, 3], and
+    # returns the three outputs the package keeps, in its order.
     assert requests == [(["Identity", "pose_presence_logit", "Identity_4"], (1, 256, 256, 3))] * 2
     _assert_people_cropped_and_mapped_back(crops, calls)
-    result = json.loads(output.read_text(encoding="utf-8"))
-    assert result == {"images": 1, "people": 2, "metrics": dict.fromkeys(accuracy.METRICS, 0.5)}
+    result = json.loads((output / "reference.json").read_text(encoding="utf-8"))
+    assert (result["evaluated_samples"], result["available_samples"]) == (1, 1)
+    (reference,) = result["reference_metrics"]
+    assert (reference["origin"], reference["script"]) == ("baseline", "scripts/baseline_accuracy.py")
+    assert reference["metrics"] == dict.fromkeys(accuracy.METRICS, 0.5)
 
 
 def test_accuracy_meets_its_expected_values(accuracy: dict[str, Any], model_dir: Path, build_profile: str) -> None:
