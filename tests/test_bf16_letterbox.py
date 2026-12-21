@@ -7,6 +7,7 @@ import sys
 import types
 from pathlib import Path
 
+import model_report
 import numpy as np
 import pytest
 
@@ -282,10 +283,11 @@ def test_performance_workload_discloses_cpu_letterboxing_only_on_bf16(
 ) -> None:
     _install_fake_pyneat(monkeypatch, output_dtype)
     captured: dict[str, str] = {}
-    fake_model_report = types.SimpleNamespace(
-        from_performance=lambda bench, models, workload: captured.setdefault("workload", workload),
+    monkeypatch.setattr(
+        model_report,
+        "from_performance",
+        lambda bench, models, workload: captured.setdefault("workload", workload),
     )
-    monkeypatch.setitem(sys.modules, "model_report", fake_model_report)
     package_dir = _stage_dummy_package(tmp_path, model_id, output_dtype)
     frame = np.zeros((720, 1280, 3), dtype=np.uint8)
 

@@ -291,11 +291,15 @@ def test_runtime_inputs_are_deterministic_and_length_selected(load_script: Calla
 
 def test_performance_takes_both_components_in_run_order(load_script: Callable[[str], ModuleType]) -> None:
     performance = load_script("performance")
-    mpks = performance.parse_mpks(["vector_estimator=/a.tar.gz", "vocoder=/b.tar.gz"])
+    components = ("vector_estimator", "vocoder")
+    mpks = performance.parse_mpks(["vector_estimator=/a.tar.gz", "vocoder=/b.tar.gz"], components)
     assert mpks == {"vector_estimator": Path("/a.tar.gz"), "vocoder": Path("/b.tar.gz")}
-    for wrong in (["vocoder=/b", "vector_estimator=/a"], ["vector_estimator=/a"], ["vector_estimator", "vocoder=/b"]):
+    assert list(performance.parse_mpks(["vocoder=/b.tar.gz", "vector_estimator=/a.tar.gz"], components)) == list(
+        components
+    )
+    for wrong in (["vector_estimator=/a"], ["vector_estimator", "vocoder=/b"]):
         with pytest.raises(SystemExit):
-            performance.parse_mpks(wrong)
+            performance.parse_mpks(wrong, components)
 
 
 def test_build_holds_both_mpks_at_their_batch_sizes_and_the_runtime_data(

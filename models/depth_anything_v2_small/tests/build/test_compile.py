@@ -96,13 +96,13 @@ def test_the_benchmarks_read_the_directory_the_runners_pass(
     tmp_path: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
     """The runners look through the archive's one top-level directory, so the split sits directly under --dataset."""
-    arguments = ["--mpk", "model=m.tar.gz", "--dataset", f"nyu-depth-v2-val={tmp_path}", "--output", str(tmp_path)]
-    message = f"{tmp_path} has no images under test/"
+    accuracy_args = ["--mpk", "model=m.tar.gz", "--dataset", f"nyu-depth-v2-val={tmp_path}", "--output", str(tmp_path)]
+    perf_args = ["--mpk", "m.tar.gz", "--dataset", f"nyu-depth-v2-val={tmp_path}", "--output", str(tmp_path)]
 
-    with pytest.raises(SystemExit, match=message):
-        load_script("accuracy").main(arguments)
-    with pytest.raises(SystemExit, match=message):
-        load_script("performance").main(arguments)
+    with pytest.raises(SystemExit, match=re.escape(f"{tmp_path} has no images under test/")):
+        load_script("accuracy").main(accuracy_args)
+    with pytest.raises(SystemExit, match=re.escape(f"{tmp_path} has no rgb_*.jpg images under test/")):
+        load_script("performance").main(perf_args)
 
 
 @pytest.mark.parametrize("profile_id", ["w16a16", "w8a8_mixed", "w8a16"])
