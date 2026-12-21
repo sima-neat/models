@@ -47,7 +47,8 @@ models/<model-id>/
   model.yaml
   README.md
   hero.png      1200x480 catalog card image
-  scripts/      compile.py (or compile.sh for LLiMa), performance.py, accuracy.py, convert.py, and helpers
+  scripts/      convert.py, compile.py (or compile.sh for LLiMa), inference.py, performance.py,
+                accuracy.py, baseline_accuracy.py, and helpers, as the model needs them
   tests/        tests.yaml and the model's stage tests
 ```
 
@@ -516,9 +517,10 @@ performance: {}
 ```
 
 The optional `build_profiles` selects the measured profiles, as for `accuracy`.
-The optional `scope` is `model` by default: one measurement of the whole model,
-including composed pipelines such as RF-DETR, whose report also measures each
-component alone beside it. Independent encoders declare:
+The optional `scope` is `model` by default: one measurement of the whole model, from
+the input to the final predictions ([what one sample
+covers](benchmarking.md#what-one-sample-covers)). A pipeline of several components, such
+as RF-DETR, also reports each component alone. Independent encoders declare:
 
 ```yaml
 performance:
@@ -563,18 +565,17 @@ feeds the fingerprints.
   pinned checkpoint ([baseline](local-accuracy-development.md#baseline)). An ONNX
   model runs in FP32. An LLM or VLM runs its original checkpoint in BF16
   ([GenAI baseline](local-accuracy-development.md#genai-baseline)).
-  Copy it from a reviewed `reference-metrics.yaml`, never by hand. Each ONNX model
+  Copy the entry from a reviewed `reference-metrics.yaml`. Each ONNX model
   that declares `accuracy` needs one per dataset, as its only reference score. Record the precision and protocol in `conditions`.
 - `published` (the default): scores the source model's authors published,
   copied by hand from a pinned page. They are engineering diagnostics of
   conversion, surgery or runtime differences: the model browser never shows them,
   and an ONNX model's checks never use them.
 
-Match the deployment's protocol when possible. When a baseline uses a different
-protocol (such as OpenAI beam decoding beside a greedy deployment), set
-`accuracy_gate: false` with a `note` and code owner approval so it displays
-without gating the 8% reference check. No stage runs the script, and it is not
-a compile input.
+Match the deployment's protocol when possible. When a baseline uses a different one,
+such as OpenAI beam decoding beside a greedy deployment, set `accuracy_gate` as the table
+below describes. Baseline measurement is a separate manual step. Editing the script
+does not trigger compilation or a DevKit benchmark.
 
 The model page shows each measured score with its difference from the baseline on
 the same dataset, and no difference when the dataset has no baseline. The developer
@@ -600,10 +601,12 @@ reference_metrics:
   metrics: {coco_keypoint_map: 0.572, coco_keypoint_ap50: 0.833}
 - origin: baseline
   script: scripts/baseline_accuracy.py
-  dataset: {id: yfcc100m-keypoints, split: val}
-  conditions: FP32 ONNX on ONNX Runtime CPU, 512 keypoints from a 640x480 image
-  metrics: {pose_auc_5: 0.2865}
+  dataset: {id: coco-2017, split: val}
+  conditions: FP32 ONNX Runtime, 2346 samples, 640x640 letterbox, top 300, threshold 0.001, no NMS
+  metrics: {coco_keypoint_map: 0.5686643751875842, coco_keypoint_ap50: 0.8249793130054385}
 ```
+
+The example shows two of the baseline metrics YOLO26n Pose records.
 
 Metric names are accuracy metrics from `tools/model_report/metrics.json`, the
 names `accuracy.py` reports, and every value is in its metric's unit. Record

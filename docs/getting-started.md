@@ -451,12 +451,15 @@ Model package folder: the MPK of each component and any runtime files
   ├── main() or your code + one image       → infer()                       → detections
   ├── performance.py      + one COCO image  → infer() once, then timing     → performance report
   └── accuracy.py         + COCO validation → read ahead, queue predictions → COCO score
+
+On a host, by hand:
+ONNX model → baseline_accuracy.py + COCO validation → FP32 score → reference_metrics in model.yaml
 ```
 
 All three callers use the class with the same defaults, so the benchmarks
-measure the predictions your application gets. A model with
-`scripts/baseline_accuracy.py` also scores the source model without an MPK,
-as a separate reference for the accuracy of the compiled model.
+measure the predictions your application gets. The [baseline](local-accuracy-development.md#baseline)
+scores the source model without an MPK. After a review, its score becomes the reference that
+the compiled model's accuracy is compared with.
 
 1. `model.yaml` names the official model and pins its files, so everyone starts from the
    same bytes.
@@ -524,7 +527,7 @@ the scripts use:
 | `build_profiles` | the variants you can build | `w16a16`, `w8a8`, and `w8a16` |
 | `calibrations` | the dataset that calibrates a build profile | `coco-2017-cal`, used by `w8a8` |
 | `accuracy.datasets` | the datasets accuracy is measured on | `coco-2017-val` |
-| `reference_metrics` | the scores the official model publishes | `coco_map: 0.401` |
+| `reference_metrics` | the [reference score](concepts.md#reference-score) of the source model. The entry with `origin: baseline` is measured on the converted ONNX. | a baseline `coco_map` of about 0.391, next to the 0.401 its authors published |
 
 A dataset goes by its source ID, `<id>-<variant>`. The pin with `id: coco-2017` and
 `variant: val` is `coco-2017-val`.
@@ -550,8 +553,9 @@ The `w8a8` build needs two datasets. `coco-2017-cal` calibrates the compile, whi
 the compiler runs sample images to choose the INT8 value ranges. `coco-2017-val` supplies
 the images for the performance and accuracy measurements.
 
-The Dataset Registry is the SiMa.ai store of the exact dataset archives that CI uses.
-Take the first route when you have access to it, and the second when you do not.
+The Dataset Registry is the SiMa.ai store of the exact dataset archives that CI uses. It is
+not public. Take the first route when SiMa.ai gave you access, and the
+second when you do not have it.
 
 **With access to the Dataset Registry.** Set up access as [Datasets](datasets.md)
 describes, and install `model-registry` as [Qualify locally](local-development.md)
@@ -630,8 +634,8 @@ Other models differ here:
 - A model that lists `conversion.outputs` in `model.yaml` writes those files instead of `model.onnx`. `rf_detr_nano`, for example, splits its export with `surgery.py` into `backbone.onnx` and `decoder.onnx`, one graph per model component.
 - A model without `surgery.py` writes the export as it is.
 - [ResNet-50](../models/resnet_50/model.yaml) pins a compiler-ready ONNX file in
-  `compilation.source`. Skip conversion. Fetch the verified file and save its path
-  for the ResNet-50 compile example.
+  `compilation.source`. Skip conversion. After the install at the start of step 5, fetch the
+  verified file and save its path for the ResNet-50 compile example.
 
   ```bash
   source="$(model-registry fetch models/resnet_50 --json | jq -r .path)"
@@ -678,9 +682,8 @@ To build `w16a16` instead, pass `--build-profile w16a16`, a new `--output-dir` s
 images.
 
 `compile.py` imports `model_utils`, `model_registry` and `model_inputs` from the
-install above. The compiler ends with a summary whose last line starts with
-`Compiled model:`. `compile.py` then copies the archive to
-`build/yolo26n/w8a8/model/yolo26n_w8a8_mpk.tar.gz`. Check it:
+install above. Its last line reads `Compiled MPK:`, followed by the full path of
+`build/yolo26n/w8a8/model/yolo26n_w8a8_mpk.tar.gz`. Check that file:
 
 ```bash
 python -m model_registry verify-mpk build/yolo26n/w8a8/model
@@ -873,9 +876,8 @@ Other models differ here:
 ### 9. Compare with the model page
 
 Open the model's page in the Model Browser and select the **W8A8** tab.
-Use the scripts from the same revision as the report. Earlier YOLO26n scripts
-ranked location-class pairs in Python for accuracy. Native `YoloV26` keeps one
-class per location, so the two scores can differ even with the same MPK.
+Use the scripts from the same revision as the report, because a change to the decoding
+can move the score even with the same MPK.
 Compare these fields of the two reports with the page:
 
 | Report | Field in `model-report.json` | Label on the model page |
@@ -886,6 +888,9 @@ Compare these fields of the two reports with the page:
 
 The page's SoC power tile adds up separate power readings and a fixed 0.5 W estimate, and
 matches no single field of the report, so compare throughput, latency, and accuracy.
+
+The page also compares the accuracy with the source model's FP32 score. To measure that
+score yourself, run the model's [baseline](local-accuracy-development.md#baseline) on a host.
 
 `models/yolo26n/tests/tests.yaml` lists expected values for regression tests.
 Check `run_tests` for each stage to see which checks apply. The expected values
@@ -910,12 +915,15 @@ downloads the checkpoint, compiles it, and writes a `deployment/` folder under
 `build/gemma_4_e2b_it/w4a16/model/`. [LLiMa language and vision-language
 models](adding-a-model.md#llima-language-and-vision-language-models) has the details.
 
-The DevKit commands in steps 7 and 8 expect MPKs. For a deployment folder,
-pass `--deployment` to `performance.py` and choose the report directory with
-`--output`. See [LLiMa text and image performance](benchmarking.md#llima-text-and-image-performance)
-for language and vision-language models. Whisper also provides `accuracy.py`.
-Both Whisper benchmarks take `--deployment` and `--dataset`, and both use FLEURS, the first
-dataset in `model.yaml`. Accuracy also scores LibriSpeech.
+The DevKit commands in steps 7 and 8 expect MPKs. For a deployment folder, pass
+`--deployment` instead of `--mpk` to `performance.py` and `accuracy.py`:
+
+- A language or vision-language model takes no dataset for
+  [performance](benchmarking.md#llima-text-and-image-performance). Its
+  [accuracy](local-accuracy-development.md#llms-and-vlms) takes one `--dataset` per dataset
+  in `model.yaml`. A model without `accuracy.py` has no accuracy stage.
+- Whisper takes `--dataset` for both. Performance uses FLEURS, the first dataset in
+  `model.yaml`, and accuracy also scores LibriSpeech.
 
 ## If something fails
 

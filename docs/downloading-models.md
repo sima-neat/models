@@ -123,7 +123,13 @@ outside the repository:
    RF-DETR Nano needs no extra packages. For a model whose `scripts/` folder also holds
    `requirements-performance.txt`, download that file the same way. The
    [DevKit inference examples](getting-started.md#try-another-model) install it.
-3. Copy the folder to the DevKit and pass `--model-package-dir rf_detr_nano`.
+3. Copy the folder and an image to the DevKit. From that folder on the DevKit, run the
+   script with PyNeat. It prints each detection with its COCO category ID, score and box
+   in image pixels.
+
+   ```bash
+   ~/pyneat/bin/python inference.py --model-package-dir rf_detr_nano --input frame.jpg
+   ```
 
 For YOLO-World S, keep the `prompt_assets/` folder with the two archives.
 It holds the tokenizer and the token embedding table used to prepare object names.

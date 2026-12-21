@@ -48,8 +48,8 @@ and `accuracy`. Every build compiles. The performance and accuracy stages run wh
 | performance | Modalix DevKit | `scripts/performance.py` | a model report with the performance of the whole model |
 | accuracy | Modalix DevKit | `scripts/accuracy.py` | a model report with the accuracy on each declared dataset |
 
-A language model compiles with `scripts/compile.sh` instead, and its compile stage
-produces a deployment folder instead of MPKs.
+A model that LLiMa compiles, such as an LLM, a VLM or Whisper, uses `scripts/compile.sh`
+instead, and its compile stage produces a deployment folder instead of MPKs.
 
 Example: `resnet_50` declares `performance` and `accuracy` in `model.yaml`, so each of its
 builds passes through all three stages.
@@ -104,8 +104,8 @@ Example: the `w8a8` build of `resnet_50` compiles to `resnet_50_w8a8_mpk.tar.gz`
 
 A model package is what a build profile ships. It is one ZIP file with the MPK of each
 model component and the supporting files an application needs, such as the license file
-that `model.yaml` pins under `resources`. A language model's package is its deployment
-folder instead. The download on a model page is the model package of the selected build
+that `model.yaml` pins under `resources`. The package of a model that LLiMa compiles is its
+deployment folder instead. The download on a model page is the model package of the selected build
 profile.
 
 Example: the package of the `w8a8` build is `resnet_50_w8a8_default.zip`. It holds
@@ -124,8 +124,9 @@ from a Hugging Face repository, with the file's SHA-256 and size.
 
 ## Calibration
 
-Calibration runs sample inputs through the model so that the compiler can choose the
-value ranges of an INT8 build. `model.yaml` pins each calibration dataset under
+Calibration runs sample inputs through the model so that the compiler can choose value
+ranges for quantization. INT8 activations need them. Some 16-bit builds calibrate too, such as
+NetVLAD's `w16a16`. `model.yaml` pins each calibration dataset under
 `calibrations`, and a build profile names the one it uses.
 
 Example: the `w8a8` build profile of `resnet_50` sets
@@ -191,18 +192,18 @@ A reference score is the accuracy of the source model before compilation, which
 that `scripts/baseline_accuracy.py` measured on the package's own inputs and a person
 reviewed (`origin: baseline`). For an LLM or VLM the same script measures the original
 checkpoint in BF16 ([GenAI baseline](local-accuracy-development.md#genai-baseline)).
-Validation and the DevKit accuracy test fail a build profile more than 8% below it, and
-the model browser compares DevKit scores with it ([comment out a variant far below its
-reference
-score](adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)). Scores
-the source model's authors published (`origin: published`) stay in `model.yaml` as
-diagnostics of conversion, surgery or runtime differences. An ONNX model's checks never
-use them, and the browser never shows them. A model that is not ONNX falls back to the
-published score for the evaluated split until it has a baseline.
+The [reference check](adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)
+allows up to 8% degradation on the primary metric. For example, a score of 50% may
+drop to 46%, while an error of 0.50 may rise to 0.54. Validation checks the expected
+value. The DevKit accuracy test checks the measured value.
 
-A reference score is not a regression expectation: `tests/tests.yaml` records each
-build's measured DevKit scores, and the accuracy test fails a score more than 5% below
-them, separately from the 8% check.
+The Model Browser shows only measured baselines. Scores the authors published
+(`origin: published`) help diagnose conversion, surgery or runtime differences.
+Only a non-ONNX model can fall back to a published score for the evaluated split
+when it has no baseline.
+
+The separate regression check compares each measured accuracy metric against the
+build's own DevKit expectation in `tests/tests.yaml`. It allows up to 5% degradation.
 
 Example: `yolo26l` records a baseline `coco_map` of 0.5287 on COCO val2017. Its
 `w16a16` build expects 0.5294 in `tests/tests.yaml`, so it passes both checks.

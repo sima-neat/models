@@ -46,8 +46,8 @@ host: baseline_accuracy.py → original FP32 model, matched preprocessing and de
 - **Time every step the predictions need.** This includes CPU crops and resizes, mask or
   keypoint decoding, match extraction and merges.
 - **Count one input as one sample**, however many inferences it takes. A YOLO oriented
-  detector splits a 1280x720 frame into two 1024x1024 windows. One sample holds both
-  windows, their decoding and the merge.
+  detector takes two overlapping 1024x720 crops from a 1280x720 frame. Neat letterboxes
+  each crop to 1024x1024. Count one frame after decoding both crops and merging the boxes.
 - **Use Core when it covers the whole path.** `Model.benchmark()` runs Neat's
   preprocessing, the MPK and native decoding. When the CPU has work left, [time the
   path yourself](#when-core-leaves-out-cpu-work).

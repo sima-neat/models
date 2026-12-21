@@ -18,13 +18,13 @@ before opening a pull request:
 
 1. Validate the model directory and the complete catalog, and run the
    model's tests.
-2. Convert the model locally or fetch its pinned ONNX file. Fetch any calibration
-   and fidelity datasets the build needs.
+2. Convert the model locally and run its conversion tests, or fetch its pinned
+   ONNX file. Fetch any calibration and fidelity datasets the build needs.
 3. Confirm the pinned compiler and the builds the matrix derives from
    `model.yaml`.
 4. Compile the build in the pinned Model Compiler environment.
-5. Validate the compile outputs and each MPK, and read the fidelity report when
-   one is declared.
+5. Validate the compile outputs and each MPK, run the compile tests, and read
+   the fidelity report when one is declared.
 6. Run the performance stage on a DevKit when the model declares performance
    for the build profile.
 7. Run the accuracy stage on a DevKit when the model declares accuracy for the
@@ -99,8 +99,9 @@ model-registry validate models/<model-id>
 This checks the JSON Schema, taxonomy references, the immutable source policy,
 the build profiles' components and calibration datasets, the `pipeline`, the
 `numerical_fidelity`, `accuracy`, and `performance` sections and their
-scripts, `reference_metrics`, the model folder layout, and the recipe. A declared `conversion` also needs `scripts/convert.py` and
-`scripts/requirements-convert.txt`. Fix the reported field in `model.yaml`; do
+scripts, `reference_metrics`, `tests/tests.yaml`, the model folder layout, and
+that the recipe exists. A declared `conversion` also needs `scripts/convert.py`
+and `scripts/requirements-convert.txt`. Fix the reported field in `model.yaml`; do
 not weaken a declaration just to pass validation.
 
 Then validate every model:
@@ -122,11 +123,17 @@ python3.12 -m venv .venv
 
 Run a stage's tests on an output you produced with
 `scripts/run_model_tests.sh <stage> models/<model-id> <output> [<profile-id>]`,
-where the output is a build's compile output directory or a DevKit
-`model-report.json`, the profile is the one that report measured, and
-`REGISTRY_PYTHON` names that environment's Python. [Write the model's
-tests](adding-a-model.md#10-write-the-models-tests) explains the files and
-where each test runs.
+where `REGISTRY_PYTHON` names that environment's Python. The stage decides the
+output:
+
+| Stage | Output | Profile |
+| --- | --- | --- |
+| `conversion` | the first conversion output, such as `build/yolo26n/onnx/model.onnx` | not needed |
+| `compile` | the build's compile output directory | not needed |
+| `performance`, `accuracy` | the `model-report.json` from the DevKit | the one the report measured |
+
+[Write the model's tests](adding-a-model.md#10-write-the-models-tests) explains
+the files and where each test runs.
 
 ### Check Python formatting
 
@@ -443,7 +450,8 @@ A multi-component model takes one `--mpk <component>=<path>` per component;
 see [Multi-component models](benchmarking.md#multi-component-models). Confirm
 a successful exit and check the saved `performance/model-report.json` for
 `latency_avg_ms`, `throughput_fps`, and the power metrics under `metrics`, and
-its `runtime.pyneat` version. For the script's settings, follow [DevKit
+its `runtime.pyneat` version. A speech recognition report holds `rtfx` in
+place of `throughput_fps`. For the script's settings, follow [DevKit
 performance](benchmarking.md#the-performance-script).
 Keep the report and log outside Git.
 
@@ -487,7 +495,11 @@ Before leaving the local workflow, confirm that:
 - the performance stage succeeds when declared, on those exact MPKs, with the
   required metrics;
 - the accuracy stage succeeds when declared, with the expected sample count and
-  required metrics; and
+  required metrics;
+- each build's main accuracy metric stays [within 8% of its reference
+  score](adding-a-model.md#comment-out-a-variant-far-below-its-reference-score),
+  which for an ONNX model is its [measured
+  baseline](local-accuracy-development.md#baseline); and
 - fetched inputs, MPKs, reports, and logs remain outside the repository.
 
 Summarize each stage in the pull request. A compact record such as `validate:
@@ -504,6 +516,7 @@ When this checklist passes, continue to [Submit for review](contributing.md).
 | `unknown model id(s)` | Pass the folder name under `models/`. The folder name is the model ID, and `model.yaml` does not repeat it. |
 | Unknown or incompatible taxonomy ID | Select an ID from the canonical taxonomy or propose a reviewed taxonomy change. |
 | `source.sha256` or size mismatch | Hash and measure the exact immutable bytes addressed by `source.uri`. |
+| `resolve conversion with plan-stages before compilation` | The model compiles from a conversion, so `fetch`, `matrix --compiler-version`, and `scripts/run_model_compilation.sh` need CI's saved conversion plan. [Convert it locally and call `compile.py` directly](#compile-locally-from-modelyaml). |
 | Source host or URL rejected | Use one of the [approved forms](adding-a-model.md#3-pin-every-input), and pin a GitHub release file or a Meta AI Research checkpoint only as `conversion.source`. |
 | Referenced file does not exist | Keep recipe and surgery paths under the model's `scripts/`; a declared `conversion` also needs `scripts/convert.py` and `scripts/requirements-convert.txt`. |
 | Unexpected file in the model directory | A model directory holds only `model.yaml`, `README.md`, `hero.png`, `scripts/`, and `tests/`. |
@@ -525,16 +538,18 @@ model-registry verify-artifact /path/to/output/<model-id>/<profile-id>/<componen
 ```
 
 Activate the matching LLiMa and pinned Model Compiler tools first. The recipe
-calls `llima-compile`. The runner verifies the pinned checkpoint download,
-calls that recipe, saves the recipe's complete arguments in a standalone
+calls `llima-compile`, except for Whisper, whose recipe calls LLiMa's Python
+API. The runner verifies the pinned checkpoint download, calls that recipe, saves the recipe's complete arguments in a standalone
 `compile.sh`, and runs `llima-deploy`. It writes
 `<model-id>/<profile-id>/<component-id>/deployment/` with `devkit/`, `elf_files/`,
-any `npy_files/`, and that script. Verification writes `deployment-manifest.json` beside
-the folder. `compile-outputs.json` points to `<component-id>/deployment-manifest.json`
+any `npy_files/`, and that script. The runner then verifies the folder and writes
+`deployment-manifest.json` beside it. Run the second command to repeat that check
+later. `compile-outputs.json` points to `<component-id>/deployment-manifest.json`
 and hashes that index; it does not point to an archive.
 
-A profile is a named compilation configuration in `model.yaml`. Its component
-parameters explicitly set `max_num_tokens: 4096` and `language_group_size`.
+A profile is a named compilation configuration in `model.yaml`. For an LLM or a
+VLM, its component parameters explicitly set `max_num_tokens: 4096` and
+`language_group_size`.
 Add `input_height` and `input_width` only for VLMs needing a resolution override;
 omit them for LLMs and fixed-resolution VLMs. The runner forwards declared
 settings to the recipe. Additional compiled configurations use separate profiles.

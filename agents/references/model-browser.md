@@ -31,7 +31,7 @@ app.js  (routing, events)
 | `model-view.js` | the model page: header, variants, overview, component rows, Details, license, the loading skeleton, and the error panel | `renderDetail`, `detailSkeleton`, `errorPanel` |
 | `performance-section.js` | Performance: the tiles, `DETAIL_CARDS`, power rails, the CSV, each component measured alone in the Performance card, and the generative benchmark | `performanceSummary`, `generativeBenchmark` |
 | `execution-section.js` | Execution Graph with its tooltip, Runtime Layer Analysis, and MLA Utilization | `executionGraphSection`, `layerAnalysisSection`, `renderMlaUtilization` |
-| `accuracy-section.js` | Accuracy: measured scores, coverage and measured baseline scores; never published scores | `accuracyPanel`, and `accuracyHeadline`, which Compare and the catalog also use |
+| `accuracy-section.js` | Shows measured scores, coverage and baselines. `accuracy-metrics.js` reads `fp32_baseline` from older catalogs as `baseline`. New declarations use `baseline`. Published scores stay hidden. | `accuracyPanel`, and `accuracyHeadline`, which Compare and the catalog also use |
 | `page-parts.js` | markup and helpers that sections share | `tile`, `keyValue`, `infoMark`, `componentSwitch`, `measurementSource`, `trustedHttpsUrl` |
 | `download-dialog.js` | the download dialog and its state | `downloadVariant`, `downloadPackage`, `downloadArtifact` |
 

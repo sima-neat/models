@@ -42,8 +42,8 @@ do not. Before measuring, `scripts/run_model_performance.sh` reads
 the stage fails without measuring.
 
 The CPU feeds the MLA and runs postprocessing, so its clock also bounds
-throughput: YOLO26n INT8 with the box decoder measures about 1060 FPS at
-1.4 GHz and about 930 FPS at 1.2 GHz. One cpufreq policy covers every Modalix
+throughput: YOLO26n W8A8 with the box decoder ran about 12% slower at 1.2 GHz
+than at 1.4 GHz. One cpufreq policy covers every Modalix
 core. When `/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq` is not
 1.4 GHz, the script writes 1.4 GHz to `scaling_setspeed`, which requires the
 `userspace` governor, and fails without measuring when the clock still differs.
@@ -63,7 +63,7 @@ timing and report. The [standalone example](getting-started.md#run-inference-on-
 takes an unzipped model package. The benchmarks take the component archives
 and runtime files explicitly so they can also run on a local build.
 
-An image benchmark that imports a model class [runs the selected frame through it once](#check-inference-before-timing)
+Most image benchmarks [run the selected frame through the model class once](#check-inference-before-timing)
 before timing. Nemotron 80 ms uses recordings instead. It warms up with two passes over the
 recordings before timing. Each transcription starts with fresh state.
 
@@ -88,13 +88,16 @@ export PYTHONPATH="$PWD/tools${PYTHONPATH:+:$PYTHONPATH}"
 
 The script takes:
 
-- `--mpk`: the MPK, or `<component>=<path>` once per component for a
-  [multi-component model](#multi-component-models);
-- `--dataset <source id>=<directory>`: the model's accuracy dataset,
-  extracted, as `accuracy.py` takes it (see [the accuracy
-  script](local-accuracy-development.md#the-accuracy-script)); a model that
-  declares no accuracy dataset takes no `--dataset`; and
-- `--output <directory>`.
+- `--mpk` for one MPK. For a [multi-component model](#multi-component-models),
+  pass `--mpk <component>=<path>` once per component.
+- `--dataset <source id>=<directory>` for a build that PyNeat measures for accuracy.
+  Use the [first accuracy dataset](adding-a-model.md#the-benchmark-dataset),
+  extracted as for [accuracy](local-accuracy-development.md#the-accuracy-script).
+- `--resources <directory>` for a model that [uses supporting files](metadata-schema.md#packages-and-pipeline).
+- `--output <directory>` for the report.
+
+A model packaged as a deployment folder, such as Whisper, takes
+`--deployment <directory>` in place of `--mpk`.
 
 If a model's `scripts/` folder holds `requirements-performance.txt`, as ResNet-50's does,
 install it before you run the benchmark:
@@ -197,8 +200,8 @@ Write a new benchmark to these rules:
 - Time every step the predictions need, on the CPU too: a crop, a resize, mask decoding,
   match extraction or a merge.
 - Count one frame as one sample, however many inferences it takes. A YOLO oriented detector
-  splits a 1280×720 frame into two 1024×1024 windows. Its sample holds both windows, their
-  decoding and the merge.
+  cuts a 1280×720 frame into two overlapping 1024×720 crops. Neat letterboxes each crop to
+  the model's 1024×1024 input. One sample holds both crops, their decoding and the merge.
 - Use Core's `Model.benchmark()` when the configured model covers the whole path, as
   YOLO26n's does with native decoding.
 - When the CPU has work left in a single-component model, pass the class's `infer()` to
@@ -218,7 +221,8 @@ An image benchmark that imports the model class from `inference.py` first runs t
 selected [benchmark frame](#benchmark-input) through `infer()` once. This call proves
 that the class loads every component, prepares the frame and decodes a result before
 any timing starts. If it fails, the script stops without measuring. This check exercises the model without
-scoring the result against labels.
+scoring the result against labels. The oriented detectors have no separate check. Their
+100 untimed warm-up predictions run `infer()` and stop the script in the same way.
 
 EdgeTAM checks a click on the first frame and tracks it on the next.
 Supertonic 3 synthesizes one sentence with a packaged voice before timing.
@@ -243,17 +247,12 @@ the entire script.
 CI passes `--dataset` with the model's first accuracy dataset, and only for a build
 profile that accuracy measures.
 
-`scripts/unpack_benchmark_datasets.sh` unpacks each dataset into a dataset folder. A
-marker beside each unpack lets a later step of the same job reuse it without reading the
-archive again. The archive comes from the DevKit pool's shared dataset archive share when
-the share's index lists the dataset's SHA-256 and size and the share answers a listing
-within 20 seconds. The script reads that archive once, in place, and checks its SHA-256
-and size against `model.yaml` as it unpacks it. When the share cannot give the archive or
-the check fails, the script removes what it unpacked, and the Dataset Registry downloads
-the archive into a cache on the NVMe. The script checks that archive before it unpacks it.
+`scripts/unpack_benchmark_datasets.sh` unpacks each dataset into a dataset folder and
+reuses a complete unpack. It reads the archive from a shared folder when one is mounted and
+holds it. Otherwise the Dataset Registry downloads the archive into a cache on the NVMe.
+Either way, the script checks the archive's SHA-256 and size against `model.yaml`.
 
-In CI the dataset step unpacks into the job's dataset folder, both stages reuse it, and
-the job removes it when it ends. On your own DevKit, `scripts/run_model_performance.sh`
+On your own DevKit, `scripts/run_model_performance.sh`
 and `scripts/run_model_accuracy.sh` each unpack the datasets into their own work folder
 and remove it when they end. To unpack once for both, set `DATASET_DIR` to a folder
 outside that work folder, and delete it when you are done.
@@ -265,7 +264,7 @@ These environment variables set the locations:
 | `DATASET_DIR` | `$WORK_DIR/datasets` | the unpacked datasets |
 | `DATASET_CACHE` | `/media/nvme/datasets/artifacts` | the archives the Dataset Registry downloads |
 | `DATASET_LOCK` | `/media/nvme/datasets/locks/prepare.lock` | the lock that lets one run at a time download an archive |
-| `SHARED_DATASET_ARCHIVES` | `/mnt/dataset-private/current` | the shared dataset archive share. Without it, each archive comes from the Dataset Registry |
+| `SHARED_DATASET_ARCHIVES` | `/mnt/dataset-private/current` | the shared archive folder. Without it, each archive comes from the Dataset Registry |
 
 `NVME_MOUNT`, by default `/media/nvme`, moves `DATASET_CACHE` and `DATASET_LOCK` together.
 
@@ -293,10 +292,9 @@ prepares and submits the frame as follows.
    resize with `ResizeMode.Stretch` and set `preprocess.preset =
    NormalizePreset.ImageNet`. Without a preset or explicit statistics,
    Neat does not normalize the frame.
-   ResNet-18, DINO, DINOv3 and RF-DETR Seg set
-   `resize.interpolation = ResizeInterpolation.BilinearAntialiased`, because their
-   accuracy transforms antialias. ResNet-18 also resizes the shorter side and crops the
-   center in Neat.
+   Models whose accuracy transform antialiases, such as ResNet-18, ViT-B/16, DINOv3 and
+   RF-DETR Seg, set `resize.interpolation = ResizeInterpolation.BilinearAntialiased`.
+   ResNet-18 also resizes the shorter side and crops the center in Neat.
    Each script sets `resize.enable = AutoFlag.On` beside the resize mode, so
    the resize runs with that mode. It leaves the other `enable` switches at `Auto` and the resize
    size unset: the formats, the preset and the statistics turn their steps
@@ -387,10 +385,9 @@ every model that declares resources, so a model whose only resource is its
 [license](metadata-schema.md#license-files-in-the-package) takes the argument
 and reads nothing from it. For Supertonic 3, unzip the complete package into
 `/workspace/supertonic_3`. Keep `supertonic_runtime_data.npz` and the
-`supertonic-3/` folder beside both MPKs. The benchmark uses the selected
-voice and the predicted duration to prepare each sentence. Loading the voice,
-sampling the initial noise, trimming the output and writing a WAV file are
-outside the measurement.
+`supertonic-3/` folder beside both MPKs. Each timed sentence runs from its text
+to the trimmed waveform, including the CPU text models and the initial noise.
+Loading the voice and writing a WAV file are outside the measurement.
 
 ```bash
 resources=/workspace/supertonic_3
@@ -426,7 +423,7 @@ normalization. In both timed passes, the same `decoder_inputs()` used by
 Timing includes the final CPU box decoding.
 Each pass measures at least
 1000 frames over at least 60 seconds after 100 warm-up frames. The latency pass
-sends one frame at a time with `run()`. The throughput pass uses `push()` and
+sends one frame at a time with `infer()`. The throughput pass uses `push()` and
 `pull()` with a queue depth of four and one thread per stage, so the backbone, the
 CPU step, and the decoder each work on a different frame, and each stage ends
 the next one's input when it finishes. One `pyneat.TelemetryMonitor` samples
@@ -526,15 +523,22 @@ all declared components. Independent components are measured one at a time;
 their timings, power, memory and energy are not added or averaged, and there is no
 whole-model result.
 
-The script builds each component's result with the existing helper, then saves
-one report:
+The script times each component from its real input to its result, CPU work included,
+then saves one report. CLIP's image encoder and the final save look like this:
 
 ```python
-reports[component] = model_report.from_performance(
-    model.benchmark(options), {component: model}, workload=workload,
+reports["image_encoder"] = benchmark_pipeline(
+    lambda: model.encode_image(frame),
+    model.image_encoder,
+    close=model.close,
+    component="image_encoder",
+    inputs=model.image_inputs(frame),
+    workload=workload,
 )
 model_report.from_component_performance(reports).save(output)
 ```
+
+`inputs` holds the tensors Core runs while it collects the MLA statistics.
 
 A component report has `scope: components` and a `components` map. Every entry
 contains its own `metrics`, `workload`, `telemetry`, execution plan and MLA stats.
@@ -575,8 +579,7 @@ Each also has a `status`: `ok`, `not requested`, or why Core could not profile.
 A stage index counts all executable stages, including CPU (`A65`) stages, so MLA
 indices can have gaps.
 
-Use an idle DevKit with `mla-rt` in `PATH` and the MIP-to-kernel handoff fix
-(verified with MLA-RT `603a8c6` on eLxr B2121). Core runs profiling after its
+Use an idle DevKit with `mla-rt` in `PATH`. Core runs profiling after its
 benchmark runners close. The profile is a separate pass with MLA-RT's default
 inputs; its summed time is not the model's end-to-end latency or a breakdown of
 throughput-pass telemetry. Ordinary inference can resume when it returns.
@@ -626,9 +629,10 @@ synthetic inputs without image preprocessing, and YOLO26 decoded up to 100
 detections at any score. Do not compare those results with current ones.
 
 Core reports mean latency and its p50, p95, and p99 percentiles, throughput in
-logical inferences per second, and average SoM power. Throughput counts every
-inference in a batch, so `model_report` derives energy per inference by
-dividing average power by throughput alone. Core writes 0 for a headline value
+logical inferences per second, and average SoM power. A script that times the
+prediction itself counts [finished samples](#what-one-sample-covers) instead, so a frame
+cut into two crops counts once. Core's throughput counts every inference in a batch, so
+`model_report` derives energy per inference by dividing average power by throughput alone. Core writes 0 for a headline value
 it did not measure, and Sentinel provides 0 samples for a reading it did not
 take; those metrics are absent from the report and the browser shows them as
 unavailable. A missing required metric fails the stage before

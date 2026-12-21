@@ -2,10 +2,14 @@ import ContributionPath from '@site/src/components/ContributionPath';
 
 # Reproduce or contribute a model
 
-The Model Browser lists models that run on SiMa.ai platforms, each with its
-measured performance and accuracy. This repository holds what produces a model:
-its pinned source, its compile recipe, and the scripts that measure it. You can
-run those scripts yourself and reproduce every step on your own machine.
+Use these guides to run a model on a Modalix DevKit, reproduce the results you see
+in the Model Browser or contribute a new model. Each model folder includes the
+source version, the build recipe and the scripts that measure it.
+
+For ONNX models, `convert.py` prepares the graph unless the recipe already provides it.
+Then `compile.py` compiles the graph for the DevKit. After you unpack the model package,
+`inference.py` runs it. The [workflow diagram](getting-started.md#how-a-model-produces-a-result)
+shows how the accuracy and performance scripts use the same prediction.
 
 ## Start here
 
@@ -49,8 +53,10 @@ Select a step to open its guide.
 
 You need a checkout of this repository, `sima-cli`, and the repository-pinned
 Model Compiler from the NEAT SDK or a standalone installation. The DevKit
-stages need a compatible Modalix DevKit. Models that use calibration,
-fidelity, or accuracy data also need private Artifactory access.
+stages need a compatible Modalix DevKit. Contributing a model that uses calibration,
+fidelity, or accuracy data also needs [dataset access](datasets.md) from SiMa.ai.
+Without it, you can still [reproduce a model with the original
+datasets](getting-started.md#3-get-the-datasets).
 
 Start with [Define the model contract](adding-a-model.md). The [local
 qualification guide](local-development.md) owns the tool installation and

@@ -1,5 +1,10 @@
 # Converted ONNX artifacts
 
+This page describes how a model's official checkpoint becomes the ONNX files that
+`compile.py` and the host [baseline](local-accuracy-development.md#baseline) read. Look here
+when you write a conversion or change one. To run an existing conversion, follow [Getting
+started](getting-started.md#4-convert-the-checkpoint-to-onnx).
+
 Models with an upstream checkpoint can use this declaration:
 
 ```yaml
@@ -144,7 +149,7 @@ estimator_graph, vocoder_graph, runtime_data = arguments.models
 When renaming an output, update `conversion.outputs` and every script or test
 that uses the old name. For example, [CLIP's converter](../models/clip_vit_b_16/scripts/convert.py)
 copies `tokenizer.json` from the checkpoint. Its `compile.py` packages the file
-under that name, and `accuracy.py` opens it by name. Keep the upstream file name
+under that name, and `inference.py` opens it by name. Keep the upstream file name
 when changing only the output name. Run the conversion again after a rename.
 
 A published graph does not depend on a build profile. When a build profile needs a
@@ -173,6 +178,9 @@ others sit beside it.
 
 ## Publish a conversion
 
+Running this workflow needs write access to the repository. From a fork, ask a maintainer
+to run it.
+
 Push your changes first so **Vulcan Model Convert** can check out the commit.
 In **Actions**, run that workflow on your branch for each registry environment
 that builds the model. Give it the model's ID and the environment, `staging` or
@@ -189,14 +197,13 @@ model, then change the source.
 
 CI resolves `compilation.source: conversion` to the latest published conversion that
 matches the model's current conversion inputs. When none matches, CI stops with
-`<model-id>: no matching validated conversion; run Vulcan Model Convert first`. The
-compile fingerprint uses the content of the converted files, so editing `convert.py`
+`<model-id>: no matching validated conversion; run Vulcan Model Convert first`. Rerun
+the failed workflow after Convert publishes the matching conversion.
+
+The compile fingerprint uses the content of the converted files, so editing `convert.py`
 or `requirements-convert.txt` recompiles nothing when the published bytes stay
 identical. Editing `surgery.py` always recompiles the model because `surgery.py` is
 also a compile input.
-
-If CI stopped with that message, rerun the failed workflow after Convert
-publishes the matching conversion.
 
 ### When to run Convert again
 

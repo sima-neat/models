@@ -80,7 +80,8 @@ into a separate folder beside PyNeat's environment, never into it.
 `scripts/accuracy.py` receives:
 
 - `--mpk <component>=<path>` once for each component, `model=<path>` for a
-  single-component model;
+  single-component model, or `--deployment <directory>` for a model packaged as a
+  deployment folder, such as Whisper;
 - `--dataset <source id>=<directory>` for each dataset `accuracy` pins, the
   extracted archive;
 - `--resources <directory>` when the compile declares supporting `runtime_files`,
@@ -134,11 +135,18 @@ from model_inputs.package import model_package
 labels, names, available = load_dataset(args.dataset_dir, args.limit)
 mpk = parse_mpks(args.mpk)
 with model_package("resnet_18", {"model": mpk}) as package:
-    with Resnet18(package) as model:
+    with Resnet18(
+        package,
+        max_frame_width=Resnet18.MAX_SOURCE_SIDE,
+        max_frame_height=Resnet18.MAX_SOURCE_SIDE,
+    ) as model:
         metrics, seconds = predict(model, args.dataset_dir, names, labels)
 
 save_report(args, metrics, len(names), available, seconds)
 ```
+
+The frame limits matter because ImageNet holds images larger than the class's default of
+1280×720.
 
 ### Schedule predictions
 
@@ -403,33 +411,43 @@ and their answers match their ordinary model's.
 
 ### Baseline
 
-The model page compares DevKit scores only with a baseline: what the unquantized
-source model scores on the package's own inputs (and normally the same protocol).
-For an ONNX model the baseline is also the only reference of the 8% check. Scores
-the model's authors published stay in `model.yaml`. For an ONNX model they only help
-diagnose conversion, surgery or runtime differences: the page never shows them and the
-checks never use them. Run the model's `scripts/baseline_accuracy.py` on a host. Check the samples,
-preprocessing, decoding and scorer before attributing a score difference to
-quantization. A shared scorer alone does not establish that the predictions
-were produced the same way.
+A baseline measures the source model before quantization on the same samples as the
+DevKit. For ONNX models, CI uses this score for the 8% accuracy check. The Model
+Browser compares the DevKit result with the same baseline. Scores published by the
+model's authors help diagnose differences in conversion, graph surgery or inference.
 
-For an LLM or VLM, follow [GenAI baseline](#genai-baseline). For an ONNX model, the
-baseline runs the converted ONNX files, or the pinned source graph for a model
-without a conversion, with the same graph topology, sample IDs, inputs, decoding rules
-and scorer as `accuracy.py`, with host operations standing in for Neat kernels. Those
-are generic host preprocessing matched to the model's settings and a decoder that follows
-BoxDecode's selection rules. They are not a second implementation of the DevKit pipeline,
-so small differences remain. It runs in FP32 with ONNX Runtime: on CUDA with TF32 disabled when
-`onnxruntime-gpu` is installed, otherwise on the CPU. It needs no PyNeat. From the
-repository root, with `$dataset` the extracted COCO val2017 directory:
+```text
+Host     ONNX graph    → baseline_accuracy.py → reviewed reference in model.yaml
+DevKit   model package → accuracy.py          → score compared with that reference
+```
+
+If your branch still uses `scripts/fp32_baseline_accuracy.py`, rename it to
+`scripts/baseline_accuracy.py`. In `reference_metrics`, set `origin: baseline` and
+`script: scripts/baseline_accuracy.py`. The browser still reads `fp32_baseline` in
+older catalogs. The rename alone needs no new measurement. Remeasure when the graph,
+sample selection, preprocessing, decoding or scoring changes.
+
+For an LLM or VLM, follow [GenAI baseline](#genai-baseline). For ONNX, use the same graph
+you compiled. The host runs it in FP32 with ONNX Runtime. It uses CUDA with TF32 disabled
+when `onnxruntime-gpu` is installed, otherwise it uses the CPU. No DevKit or PyNeat is
+required. Host preprocessing and decoding approximate the Neat kernels. Check the sample
+IDs, transforms, decoder settings and scorer before attributing a difference to quantization.
+
+For YOLO26n, start in the repository root in a fresh host shell. Use the
+[converted graph](getting-started.md#4-convert-the-checkpoint-to-onnx) at
+`build/yolo26n/onnx/model.onnx`. Set `dataset` to the directory containing both
+`val2017/` and `annotations/instances_val2017.json`. Use a separate environment so the
+scoring dependencies leave the Model Compiler installation unchanged.
 
 ```bash
-scripts/run_model_conversion.sh models/yolo26s default build/yolo26s/onnx
-python -m pip install -e '.[dev]' -r models/yolo26s/scripts/requirements-accuracy.txt
-python models/yolo26s/scripts/baseline_accuracy.py --model-dir build/yolo26s/onnx \
-  --dataset "coco-2017-val=$dataset" --output build/yolo26s/baseline --validate-only
-python models/yolo26s/scripts/baseline_accuracy.py --model-dir build/yolo26s/onnx \
-  --dataset "coco-2017-val=$dataset" --output build/yolo26s/baseline
+python3.12 -m venv build/baseline-venv
+source build/baseline-venv/bin/activate
+python -m pip install -e '.[dev]' -r models/yolo26n/scripts/requirements-accuracy.txt
+dataset=/path/to/coco
+python models/yolo26n/scripts/baseline_accuracy.py --model-dir build/yolo26n/onnx \
+  --dataset "coco-2017-val=$dataset" --output build/yolo26n/baseline --validate-only
+python models/yolo26n/scripts/baseline_accuracy.py --model-dir build/yolo26n/onnx \
+  --dataset "coco-2017-val=$dataset" --output build/yolo26n/baseline
 ```
 
 Pass one `--dataset NAME=DIRECTORY` for each dataset the model declares. The script
@@ -447,10 +465,9 @@ Before copying the entry into `model.yaml`, check the dataset pin, sample IDs, c
 and evaluation conditions. The graph digest identifies the exact file scored. For a
 fresh export, check the source revision, conversion recipe and output checks too.
 An exporter can embed the time of conversion, so two runs can produce different file
-digests. The manual GPU reference workflow therefore does not re-export: it retrieves
-the verified production conversion output from the model registry by conversion
-fingerprint and artifact digest. When the registry has none, run Vulcan Model Convert
-first ([publish a conversion](conversion-artifacts.md#publish-a-conversion)).
+digests. When a maintainer measures the baseline on a GPU in CI, the run therefore scores
+the published conversion and does not export again. That run needs a
+[published conversion](conversion-artifacts.md#publish-a-conversion).
 The script never edits `model.yaml`.
 
 ResNet-50 already supplies an ONNX file. After installing the repository, use
