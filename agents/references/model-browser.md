@@ -31,7 +31,7 @@ app.js  (routing, events)
 | `model-view.js` | the model page: header, variants, overview, component rows, Details, license, the loading skeleton, and the error panel | `renderDetail`, `detailSkeleton`, `errorPanel` |
 | `performance-section.js` | Performance: the tiles, `DETAIL_CARDS`, power rails, the CSV, each component measured alone in the Performance card, and the generative benchmark | `performanceSummary`, `generativeBenchmark` |
 | `execution-section.js` | Execution Graph with its tooltip, Runtime Layer Analysis, and MLA Utilization | `executionGraphSection`, `layerAnalysisSection`, `renderMlaUtilization` |
-| `accuracy-section.js` | Accuracy: measured scores, coverage, published and FP32 baseline scores | `accuracyPanel`, and `accuracyHeadline`, which Compare and the catalog also use |
+| `accuracy-section.js` | Shows measured scores, coverage and baselines. `accuracy-metrics.js` reads `fp32_baseline` from older catalogs as `baseline`. New declarations use `baseline`. Published scores stay hidden. | `accuracyPanel`, and `accuracyHeadline`, which Compare and the catalog also use |
 | `page-parts.js` | markup and helpers that sections share | `tile`, `keyValue`, `infoMark`, `componentSwitch`, `measurementSource`, `trustedHttpsUrl` |
 | `download-dialog.js` | the download dialog and its state | `downloadVariant`, `downloadPackage`, `downloadArtifact` |
 
@@ -85,7 +85,7 @@ customers see would be a line such as `customerNotice: !developer`.
 | `internalReadings` | MLA power, each SoM rail, the SoM temperature, and memory every process on the board uses. `api.js` removes all but the rails from a performance report when the fact is false, and `performance-section.js` leaves out the rails, which it needs for SoC power |
 | `mlaUtilization` | MLA Utilization under Performance |
 | `evaluationDetails` | how an accuracy run was evaluated |
-| `referenceTables` | the tables of published and FP32 baseline scores |
+| `referenceTables` | the tables of measured baseline scores |
 | `commandBranch` | the `--branch` option of the selected branch in the copied CLI command. The customer command names no branch and downloads from `main`, except in a staging preview of another branch, where it names that branch |
 
 Three customer-view rules live outside this list, and the header of `audience.js` names

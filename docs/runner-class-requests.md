@@ -102,11 +102,13 @@ Before enabling the request on a branch that CI compiles:
    evidence and explain why recipe improvements are insufficient. For on-demand,
    provide observed durations and interruption evidence; a canceled GitHub job
    alone does not establish Spot reclamation.
-2. Open a PR against the shared
-   [Vulcan approval catalog](https://github.com/sima-neat/vulcan/blob/develop/config/model-runner-approvals.json).
-   Give exact model folder IDs, an owner, reason, evidence links, expected build
-   frequency, the requested class/market, and the cost tradeoff. Measure size
-   upgrades separately instead of assuming a larger runner is cheaper overall.
+2. Open a PR against the shared Vulcan approval catalog,
+   `config/model-runner-approvals.json` in the Vulcan repository. That
+   repository is not public. If you cannot open it, give the details below to a
+   maintainer and ask them to open the PR. Give exact model folder IDs, an
+   owner, reason, evidence links, expected build frequency, the requested
+   class/market, and the cost tradeoff. Measure size upgrades separately instead
+   of assuming a larger runner is cheaper overall.
 3. Have the infrastructure owner review and deploy the grant. A model PR cannot
    approve itself. Existing size grants do not permit on-demand; an on-demand
    grant needs published policy v3 with `allow_on_demand: true`. Ask the owner
@@ -147,8 +149,7 @@ publishes it to both admission and provisioning. For size-only access, the grant
 sets `maximum_runner_class` high enough for the request. For on-demand it must
 also explicitly allow the market, including when the maximum class is `default`.
 The owner handles any required policy-version migration; existing size-only
-grants must not silently acquire on-demand permission. Infrastructure details
-belong in [Vulcan's approval documentation](https://github.com/sima-neat/vulcan/blob/develop/docs/model-runner-approvals.md).
+grants must not silently acquire on-demand permission.
 
 The grant identity is `sima-neat/models:<model_id>`, where `model_id` is the exact
 folder name, without `models/`. It covers every current and future profile and

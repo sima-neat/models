@@ -91,15 +91,18 @@ accuracy:
 performance: {}
 
 # The paper scores 518 pixels on the short side, not this package's 392x518 input.
-# scripts/fp32_baseline_accuracy.py measures the FP32 baseline on this package's own inputs instead.
+# scripts/baseline_accuracy.py measures the FP32 baseline on this package's own inputs instead.
 reference_metrics:
-- origin: fp32_baseline
-  script: scripts/fp32_baseline_accuracy.py
-  dataset: {id: nyu-depth-v2, split: test}
-  conditions: >-
-    FP32 ONNX on ONNX Runtime CPU; the 654 official NYU test images, bicubic resize to 392x518, ImageNet-normalized;
-    per-image scale-and-shift alignment in inverse depth, as accuracy.py scores
-  metrics: {abs_rel: 0.05519324210215504, delta1: 0.9688673300754627}
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: nyu-depth-v2
+    split: test
+  conditions: FP32 ONNX Runtime, 654 samples, 518x392 bicubic stretch, per-image scale
+    and shift in inverse depth, 10 m cap
+  metrics:
+    abs_rel: 0.05519324210215504
+    delta1: 0.9688673300754627
 
 # The published table, kept for reference and not shown:
 # reference_metrics:

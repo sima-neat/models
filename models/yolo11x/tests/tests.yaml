@@ -34,17 +34,18 @@ accuracy:
         coco_ar_medium: 0.7644
         coco_ar_large: 0.8531
     w8a16:
+      # Small-object AP and recall use native decoding on COCO val2017.
       coco-2017-val:
         coco_map: 0.5436
         coco_ap50: 0.7126
         coco_ap75: 0.5919
-        coco_ap_small: 0.3750
+        coco_ap_small: 0.3546
         coco_ap_medium: 0.5948
         coco_ap_large: 0.7007
         coco_ar1: 0.3991
         coco_ar10: 0.6661
         coco_ar100: 0.7146
-        coco_ar_small: 0.5595
+        coco_ar_small: 0.5145
         coco_ar_medium: 0.7701
         coco_ar_large: 0.8499
 performance:

@@ -1,4 +1,4 @@
-"""Checks of the conversion that folds the official Depth Anything V2 Small ONNX and batches its attention
+"""Checks of the conversion that folds the official Depth Anything V2 Small ONNX to 392x518 and batches its attention
 projections."""
 
 from collections.abc import Callable

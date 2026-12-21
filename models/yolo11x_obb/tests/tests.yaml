@@ -3,8 +3,16 @@ conversion:
 compile:
   run_tests: true
 accuracy:
-  run_tests: false
-  skip_reason: No full DOTA validation report published yet.
+  run_tests: true
+  expected:
+    w16a16:
+      dota-v1-0-val:
+        dota_obb_map50: 0.7769
+        dota_obb_map: 0.5248
+    w8a8:
+      dota-v1-0-val:
+        dota_obb_map50: 0.7713
+        dota_obb_map: 0.5123
 performance:
   run_tests: false
-  skip_reason: No Neat performance report published yet.
+  skip_reason: Measure one 1280x720 frame through Neat's graph with the class's decoder settings before setting the target.
