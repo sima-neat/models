@@ -37,13 +37,16 @@ def test_remote_head_reads_the_branch_from_github(monkeypatch) -> None:
     assert calls == [["git", "ls-remote", "--exit-code", "https://github.com/sima-neat/models", "refs/heads/develop"]]
 
 
-@pytest.mark.parametrize("outcome", [
-    subprocess.CalledProcessError(2, "git"),
-    subprocess.TimeoutExpired("git", 60),
-    OSError("git not found"),
-    "",
-    "not-a-sha\trefs/heads/develop\n",
-])
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        subprocess.CalledProcessError(2, "git"),
+        subprocess.TimeoutExpired("git", 60),
+        OSError("git not found"),
+        "",
+        "not-a-sha\trefs/heads/develop\n",
+    ],
+)
 def test_remote_head_fails_closed(monkeypatch, outcome) -> None:
     def run(command, **kwargs):
         if isinstance(outcome, BaseException):
@@ -66,9 +69,15 @@ def _publish(monkeypatch, catalog_revision, git_sha):
         raise AssertionError("posted a snapshot")
 
     return publish_catalog(
-        repository=".", api_url="https://registry.example.invalid", read_api_url="https://registry.example.invalid",
-        aws_region="us-west-2", branch="develop", git_sha=git_sha, request=request,
-        read_request=lambda url: {}, branch_head=lambda branch: CURRENT,
+        repository=".",
+        api_url="https://registry.example.invalid",
+        read_api_url="https://registry.example.invalid",
+        aws_region="us-west-2",
+        branch="develop",
+        git_sha=git_sha,
+        request=request,
+        read_request=lambda url: {},
+        branch_head=lambda branch: CURRENT,
     )
 
 
@@ -90,10 +99,15 @@ DEVELOP_ROLE = (
 )
 
 
-@pytest.mark.parametrize("workflow", [
-    "vulcan-model-orchestrator.yml", "vulcan-model-compile.yml",
-    "vulcan-model-benchmarking.yml", "vulcan-model-convert.yml",
-])
+@pytest.mark.parametrize(
+    "workflow",
+    [
+        "vulcan-model-orchestrator.yml",
+        "vulcan-model-compile.yml",
+        "vulcan-model-benchmarking.yml",
+        "vulcan-model-convert.yml",
+    ],
+)
 def test_develop_runs_assume_the_develop_publisher_role(workflow) -> None:
     # Only that role may update the develop catalog once Vulcan enforces restricted downloads. Until the
     # variable is set, the expression falls back to the shared role.
