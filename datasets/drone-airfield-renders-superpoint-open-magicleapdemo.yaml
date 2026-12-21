@@ -1,6 +1,6 @@
-# What every model evaluating its accuracy on the drone airfield renders with SuperPoint Open keypoints decoded as
-# MagicLeapDemoV1 decodes them must report, by task. The name keeps the detector and the decode apart from the renders'
-# own entry, because the model browser labels results by name.
+# What every model evaluating its accuracy on the drone airfield renders with SuperPoint Open keypoints above a score
+# threshold of 0.0005 and descriptors sampled as MagicLeapDemoV1 samples them must report, by task. The name keeps the
+# detector and the decode apart from the renders' own entry, because the model browser labels results by name.
 name: Drone airfield renders (SuperPoint Open MagicLeapDemoV1 keypoints)
 required_metrics:
   feature_matching: [pose_auc_5, pose_auc_10, pose_auc_20]

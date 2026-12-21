@@ -182,7 +182,8 @@ def test_one_runner_scores_each_dataset_into_one_report(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
 ) -> None:
     script = load_script("accuracy")
-    _write_val(tmp_path / "first" / "yfcc100m-superpoint-open-val", 3)
+    # Three usable pairs in the first dataset and two in the second, so that reading one directory twice fails.
+    _write_val(tmp_path / "first" / "yfcc100m-superpoint-open-val", 4)
     _write_val_with_two_usable_pairs(tmp_path / "second" / "drone-airfield-renders-superpoint-open-magicleapdemo-val")
     pyneat = sys.modules["pyneat"]
     monkeypatch.setattr(pyneat.Tensor, "from_numpy", lambda array, **options: (array, options))
@@ -201,10 +202,11 @@ def test_one_runner_scores_each_dataset_into_one_report(
     assert script.main([*arguments, "--dataset", datasets[0], "--dataset", datasets[1]]) == 0
 
     pyneat.Model.return_value.build.assert_called_once()
-    assert runner.run.call_count == 4
+    assert runner.run.call_count == 5
     (report,) = reports
     assert list(report) == ["yfcc100m-superpoint-open-val", "drone-airfield-renders-superpoint-open-magicleapdemo-val"]
-    assert [(result["evaluated_samples"], result["available_samples"]) for result in report.values()] == [(2, 2)] * 2
+    samples = [(result["evaluated_samples"], result["available_samples"]) for result in report.values()]
+    assert samples == [(3, 3), (2, 2)]
     with pytest.raises(SystemExit, match="names a dataset twice"):
         script.main([*arguments, "--dataset", datasets[0], "--dataset", datasets[0]])
 
