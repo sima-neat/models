@@ -1,85 +1,59 @@
-"""Benchmark LightGlue with Neat Core on one keypoint pair and save its report.
+"""Benchmark a compiled LightGlue SuperPoint MPK on a prepared feature pair from yfcc100m-keypoints val.
 
-LightGlue takes keypoints, not images. Given --dataset yfcc100m-keypoints-val=<extracted directory>, the benchmark
-repeats one random.Random(0) val pair whose images both have 512 keypoints, the SuperPoint keypoints accuracy.py
-matches. The CPU encodes both images' keypoints once, before the benchmark, and Core's benchmark times the Model on
-those tensors. The report covers the Model only: an application also encodes each pair's keypoints and extracts the
-mutual matches on the CPU, as accuracy.py does, and this benchmark leaves both out.
+See docs/getting-started.md for DevKit setup and commands.
 """
 
 from __future__ import annotations
 
-import argparse
-import random
-from pathlib import Path
-
 import model_report
-import numpy as np
 import pyneat
-from calibration import INPUT_SHAPES, KEYPOINTS, Pair, dataset_root, features, matcher_inputs, usable_pairs
+from calibration import Pair
+from inference import Features, LightglueSuperpoint
+from model_inputs.package import model_package
+from model_report.performance import parse_performance_args
+from utils.performance_helpers import load_inputs
 
 DATASET = "yfcc100m-keypoints-val"
 
 
-def tensor_options() -> pyneat.ModelOptions:
-    options = pyneat.ModelOptions()
-    options.preprocess.kind = pyneat.InputKind.Tensor
-    # The script encodes the keypoints; Neat only quantizes and tessellates the inputs.
-    options.preprocess.resize.enable = pyneat.AutoFlag.Off
-    options.preprocess.color_convert.enable = pyneat.AutoFlag.Off
-    options.preprocess.normalize.enable = pyneat.AutoFlag.Off
-    return options
+def benchmark(
+    matcher: LightglueSuperpoint, pair: Pair, features_a: Features, features_b: Features
+) -> model_report.Report:
+    model = matcher.model
+    options = pyneat.BenchmarkOptions()
+    options.num_samples = 1_000
+    options.min_duration_ms = 60_000
+    options.include_mla_layer_stats = True
+    options.include_mla_stage_stats = True
+    options.inputs = matcher.input_tensors(features_a, features_b)
 
-
-def input_tensors(inputs: dict[str, np.ndarray]) -> list[pyneat.Tensor]:
-    """The matcher's inputs as Neat tensors, placed once in the EV74 memory the Model reads them from.
-
-    Each input is a copy with its own strides: matcher_inputs adds the leading axes with [None, None], which gives
-    them stride 0, and PyNeat 0.6.2 under NumPy 2.5 fails to copy such an array.
-    """
-    return [
-        pyneat.Tensor.from_numpy(inputs[name].copy(), copy=True, memory=pyneat.TensorMemory.EV74)
-        for name in INPUT_SHAPES
-    ]
-
-
-def benchmark_pair(dataset: Path) -> tuple[Pair, dict[str, np.ndarray]]:
-    """One val pair whose images both have 512 keypoints, chosen with a fixed seed so every run measures the same
-    input, and its matcher inputs."""
-    root = dataset_root(dataset)
-    pair = random.Random(0).choice(sorted(usable_pairs(root), key=lambda item: (item.name0, item.name1)))
-    return pair, matcher_inputs(features(root, pair.name0), features(root, pair.name1))
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mpk", required=True, help="compiled model archive")
-    parser.add_argument("--dataset", required=True, help=f"{DATASET}=<extracted directory>")
-    parser.add_argument("--output", required=True, help="directory for model-report.json")
-    parser.add_argument("--resources", help="directory holding the package's licenses folder (unused)")
-    args = parser.parse_args()
-    dataset_id, dataset_dir = args.dataset.split("=", 1)
-    if dataset_id != DATASET:
-        raise SystemExit(f"--dataset must be {DATASET}, got {dataset_id}")
-    pair, inputs = benchmark_pair(Path(dataset_dir))
-
-    model = pyneat.Model(args.mpk, tensor_options())
-    # Request 1000 samples and a 60 s minimum measurement duration.
-    benchmark_options = pyneat.BenchmarkOptions()
-    benchmark_options.num_samples = 1000
-    benchmark_options.min_duration_ms = 60000
-    benchmark_options.include_mla_layer_stats = True
-    benchmark_options.include_mla_stage_stats = True
-    benchmark_options.inputs = input_tensors(inputs)
-    report = model_report.from_performance(
-        model.benchmark(benchmark_options),
+    return model_report.from_performance(
+        model.benchmark(options),
         {"model": model},
         workload=(
-            f"{dataset_id} pair {pair.name0} and {pair.name1}, {KEYPOINTS} SuperPoint keypoints per image, "
-            f"encoded once before timing; the Model only, on the tensor route. Not timed: the CPU's keypoint encoding "
-            f"and mutual-match extraction"
+            f"{DATASET} pair {pair.name0} and {pair.name1}, {matcher.KEYPOINTS} SuperPoint keypoints per image, "
+            "from prepared float32 keypoint encodings and descriptors to the float32 assignment scores. "
+            "Not timed: SuperPoint, CPU keypoint encoding, copying the scores to NumPy, validating them and "
+            "mutual-match extraction."
         ),
     )
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = parse_performance_args(__doc__, argv)
+    if args.dataset_id != DATASET:
+        raise SystemExit(f"--dataset must be {DATASET}=<extracted directory>, got {args.dataset}")
+
+    pair, features_a, features_b = load_inputs(args.dataset_dir, LightglueSuperpoint.KEYPOINTS)
+
+    with model_package("lightglue_superpoint", {"model": args.mpk}) as model_package_dir:
+        with LightglueSuperpoint(model_package_dir) as matcher:
+            # The class's output checks stop the stage before timing if the runner fails.
+            matcher.infer(features_a, features_b)
+
+        # The runner is closed. Core can benchmark the model while its package is still available.
+        report = benchmark(matcher, pair, features_a, features_b)
+
     report.save(args.output)
 
 

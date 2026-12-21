@@ -117,7 +117,7 @@ def load_model(model_dir: str | Path) -> dict[str, Any]:
 
 def conversion_outputs(model_dir: str | Path) -> list[str]:
     """Return the files a model's conversion publishes, in order. compile.py receives each as a --model."""
-    # Here rather than in conversion.py: compile_script.py reads it, and model.py is a compile input.
+    # Here rather than in conversion.py: model_utils.compile reads it, and model.py is a compile input.
     return _read_model(model_dir)["conversion"].get("outputs", DEFAULT_CONVERSION_OUTPUTS)
 
 
@@ -159,31 +159,49 @@ def normalize_model(value: dict[str, Any], directory: Path) -> dict[str, Any]:
         for profile_id, profile in authored["build_profiles"].items():
             calibration = profile.get("calibration_dataset")
             bindings = [{"id": component_id, **binding} for component_id, binding in profile["components"].items()]
-            # The compile recipe calibrates its first component; later components calibrate on its outputs.
+            if compilation["format"] == "onnx":
+                for binding in bindings:
+                    _check_calibration_samples(binding["parameters"], f"{directory}: {profile_id}/{binding['id']}")
+            # calibration_dataset belongs to the profile's one compile invocation, whichever components its recipe
+            # calibrates. The first binding records it once: fetch-calibration finds it there for --dataset, and the
+            # compile fingerprint counts it there.
             if calibration is not None and bindings:
                 bindings[0]["calibration"] = calibration
-            model["build_profiles"].append({
-                "id": profile_id,
-                "target": "modalix",
-                **({"runner_class": profile["runner_class"]} if "runner_class" in profile else {}),
-                **({"runner_market": profile["runner_market"]} if "runner_market" in profile else {}),
-                **({"benchmark_baseline": profile["benchmark_baseline"]} if "benchmark_baseline" in profile else {}),
-                "components": bindings,
-                # One invocation compiles every component, so its ID is the profile ID. Vulcan's catalog and
-                # promotion contracts still name each build's compile_invocation_id.
-                "compile_invocations": [{"id": profile_id, "components": list(component_ids)}],
-            })
+            model["build_profiles"].append(
+                {
+                    "id": profile_id,
+                    "target": "modalix",
+                    **({"runner_class": profile["runner_class"]} if "runner_class" in profile else {}),
+                    **({"runner_market": profile["runner_market"]} if "runner_market" in profile else {}),
+                    **(
+                        {"benchmark_baseline": profile["benchmark_baseline"]} if "benchmark_baseline" in profile else {}
+                    ),
+                    "components": bindings,
+                    # One invocation compiles every component, so its ID is the profile ID. Vulcan's catalog and
+                    # promotion contracts still name each build's compile_invocation_id.
+                    "compile_invocations": [{"id": profile_id, "components": list(component_ids)}],
+                }
+            )
 
         model["compositions"] = [
-            {"id": DEFAULT_PACKAGE, "type": "single", "component": SINGLE_COMPONENT,
-             "entrypoint": compilation.get("entrypoint", "default")}
+            {
+                "id": DEFAULT_PACKAGE,
+                "type": "single",
+                "component": SINGLE_COMPONENT,
+                "entrypoint": compilation.get("entrypoint", "default"),
+            }
             if component_ids == [SINGLE_COMPONENT]
             else {"id": DEFAULT_PACKAGE, "type": "declarative"}
         ]
-        model["packages"] = [{
-            "id": DEFAULT_PACKAGE, "default": True, "components": list(component_ids),
-            "build_profiles": [profile["id"] for profile in model["build_profiles"]], "composition": DEFAULT_PACKAGE,
-        }]
+        model["packages"] = [
+            {
+                "id": DEFAULT_PACKAGE,
+                "default": True,
+                "components": list(component_ids),
+                "build_profiles": [profile["id"] for profile in model["build_profiles"]],
+                "composition": DEFAULT_PACKAGE,
+            }
+        ]
         if "accuracy" in model:
             # Each dataset goes by its Dataset Registry source ID; validate_model() adds its required_metrics.
             pins = model["accuracy"]["datasets"]
@@ -194,6 +212,15 @@ def normalize_model(value: dict[str, Any], directory: Path) -> dict[str, Any]:
         return model
     except (KeyError, TypeError, AttributeError, ValueError) as exc:
         raise ValidationError(f"{directory}: invalid model declaration: {exc}") from exc
+
+
+def _check_calibration_samples(parameters: dict[str, Any], build: str) -> None:
+    """The recipe chooses which components need data. Check only a declared sample count."""
+    if "calibration_samples" not in parameters:
+        return
+    samples = parameters.get("calibration_samples")
+    if type(samples) is not int or samples < 1:
+        raise ValidationError(f"{build}: calibration_samples must be a positive integer, not {samples!r}")
 
 
 def dataset_name(pin: dict[str, Any]) -> str:
@@ -322,8 +349,10 @@ def validate_model(
 
     component_ids = [component["id"] for component in model["components"]]
     if authored["compilation"]["format"] == "huggingface":
-        if (len(component_ids) != 1
-                or Path(authored["compilation"]["source"].get("main_file", "")).name != "config.json"):
+        if (
+            len(component_ids) != 1
+            or Path(authored["compilation"]["source"].get("main_file", "")).name != "config.json"
+        ):
             raise ValidationError(
                 f"{directory}: a Hugging Face model is one component compiled from a checkpoint file set "
                 "whose main_file is config.json"
@@ -335,8 +364,10 @@ def validate_model(
             if (baseline["model_id"], baseline["build_profile"]) == (directory.name, profile_id):
                 raise ValidationError(f"{directory}: benchmark_baseline cannot reference its own build profile")
             try:
-                baseline_model = model if baseline["model_id"] == directory.name else load_model(
-                    directory.parent / baseline["model_id"]
+                baseline_model = (
+                    model
+                    if baseline["model_id"] == directory.name
+                    else load_model(directory.parent / baseline["model_id"])
                 )
                 build_profile_for(baseline_model, baseline["build_profile"])
             except ValidationError as exc:
@@ -345,8 +376,11 @@ def validate_model(
             draft = binding["parameters"].get("draft_model_path")
             if authored["compilation"]["format"] == "huggingface" and draft is not None:
                 source = authored["compilation"]["source"]
-                if (not isinstance(draft, str) or f"{draft}/config.json" == source["main_file"]
-                        or f"{draft}/config.json" not in source["files"]):
+                if (
+                    not isinstance(draft, str)
+                    or f"{draft}/config.json" == source["main_file"]
+                    or f"{draft}/config.json" not in source["files"]
+                ):
                     raise ValidationError(
                         f"{directory}: draft_model_path must name a separate checkpoint in the source file set"
                     )

@@ -6,19 +6,20 @@ accuracy:
   run_tests: true
   expected:
     w8a8:
+      # Small-object AP and recall at 10 and 100 detections and by size use native decoding on COCO val2017.
       coco-2017-val:
         coco_map: 0.3636
         coco_ap50: 0.5155
         coco_ap75: 0.3940
-        coco_ap_small: 0.1768
+        coco_ap_small: 0.1678
         coco_ap_medium: 0.4051
         coco_ap_large: 0.5277
         coco_ar1: 0.3142
-        coco_ar10: 0.5282
-        coco_ar100: 0.5863
-        coco_ar_small: 0.3666
-        coco_ar_medium: 0.6528
-        coco_ar_large: 0.7730
+        coco_ar10: 0.4940
+        coco_ar100: 0.5457
+        coco_ar_small: 0.3206
+        coco_ar_medium: 0.6087
+        coco_ar_large: 0.7152
     w16a16:
       coco-2017-val:
         coco_map: 0.3733

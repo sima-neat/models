@@ -106,7 +106,7 @@ def score(
 ) -> tuple[dict[str, Any], list[tuple[Any, str]]]:
     """One dataset's report entry, and each scored recording with its transcript.
 
-    `transcriber` is a Transcriber, or fp32_baseline_accuracy.py's FP32Transcriber with the same window and
+    `transcriber` is a Transcriber, or baseline_accuracy.py's FP32Transcriber with the same window and
     transcribe().
     """
     reader = DATASETS[name]
@@ -139,7 +139,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--deployment", type=Path, required=True, help="the build's deployment folder")
     parser.add_argument(
-        "--dataset", action="append", required=True, metavar="NAME=DIRECTORY",
+        "--dataset",
+        action="append",
+        required=True,
+        metavar="NAME=DIRECTORY",
         help=f"one per dataset to score, among {', '.join(DATASETS)}",
     )
     parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
@@ -155,10 +158,14 @@ def main(argv: list[str] | None = None) -> int:
     report = model_report.from_accuracy(results)
     report.save(args.output)
     measured = report.document["datasets"]
-    print(json.dumps({
-        name: {metric: round(value, 4) for metric, value in result["metrics"].items()}
-        for name, result in measured.items()
-    }))
+    print(
+        json.dumps(
+            {
+                name: {metric: round(value, 4) for metric, value in result["metrics"].items()}
+                for name, result in measured.items()
+            }
+        )
+    )
     return 0
 
 

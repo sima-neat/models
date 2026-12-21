@@ -48,10 +48,9 @@ accuracy:
         coco_person_box_map: 0.4890
         coco_person_box_ap50: 0.6948
 performance:
-  run_tests: false
-  skip_reason: The w8a16 build has no published report to expect values from yet.
+  run_tests: true
   expected:
     w16a16:
-      throughput_fps: 373.3
-    w8a8:
-      throughput_fps: 868.8
+      throughput_fps: 373.2
+    w8a16:
+      throughput_fps: 312.1

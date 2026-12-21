@@ -1,63 +1,59 @@
-"""Benchmark one compiled MPK with Neat's YOLO26 segmentation decoder on a COCO image and save its report."""
+"""Benchmark YOLO26s-seg's compiled MPK with Neat's YoloV26Seg decoder on a COCO image.
 
-import argparse
-import random
-from pathlib import Path
+See docs/getting-started.md for DevKit setup and benchmark commands.
+"""
+
+from __future__ import annotations
 
 import model_report
+import numpy as np
 import pyneat
-from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH, letterbox_to_720p, read_rgb
+from inference import Yolo26sSeg
+from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH, load_frame
+from model_inputs.package import model_package
+from model_report.performance import parse_performance_args
 
 IMAGES = "val2017"
 
 
-def sample_image(dataset: Path) -> Path:
-    """One val2017 image, chosen with a fixed seed so every run measures the same input."""
-    images = sorted((dataset / IMAGES).glob("*.jpg"))
-    if not images:
-        raise SystemExit(f"{dataset} has no images under {IMAGES}/")
-    return random.Random(0).choice(images)
+def benchmark(segmenter: Yolo26sSeg, frame: np.ndarray, image_name: str) -> model_report.Report:
+    model = segmenter.model
+
+    options = pyneat.BenchmarkOptions()
+    options.num_samples = 1_000
+    options.min_duration_ms = 60_000
+    options.include_mla_layer_stats = True
+    options.include_mla_stage_stats = True
+    options.inputs = [segmenter.frame_tensor(frame)]
+
+    postprocess = model.info().selection.selected_post_kind
+
+    return model_report.from_performance(
+        model.benchmark(options),
+        {"model": model},
+        workload=(
+            f"{image_name} in a {FRAME_WIDTH}x{FRAME_HEIGHT} RGB frame, Neat preprocessing, YoloV26Seg decoder "
+            f"with {segmenter.MASK_SIZE}x{segmenter.MASK_SIZE} masks, top {segmenter.TOP_K} scoring at least "
+            f"{segmenter.SCORE_THRESHOLD}, {postprocess} post-processing. "
+            "Not timed: CPU image decoding and 720p letterboxing, unpacking, copying and validating detections, and "
+            "restoring masks to frame pixels on the CPU."
+        ),
+    )
 
 
-parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--mpk", required=True, help="compiled model archive")
-parser.add_argument("--dataset", required=True, help="coco-2017-val=<extracted directory>")
-parser.add_argument("--output", required=True, help="directory for model-report.json")
-parser.add_argument("--resources", help="directory holding the package's licenses folder (unused)")
-args = parser.parse_args()
-dataset_id, dataset_dir = args.dataset.split("=", 1)
-image = sample_image(Path(dataset_dir))
+def main(argv: list[str] | None = None) -> None:
+    args = parse_performance_args(__doc__, argv)
+    image, frame = load_frame(args.dataset_dir, IMAGES)
 
-options = pyneat.ModelOptions()
-# Neat letterboxes, normalizes, quantizes and tessellates the frame inside the measured pipeline.
-options.preprocess.kind = pyneat.InputKind.Image
-# Size Neat's input buffers for the benchmark frame, not the 1920x1080 default.
-options.preprocess.input_max_width = FRAME_WIDTH
-options.preprocess.input_max_height = FRAME_HEIGHT
-options.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
-options.preprocess.resize.enable = pyneat.AutoFlag.On
-# The default mean 0 and stddev 1, marked explicit, turn normalization on: pixels / 255.
-options.preprocess.normalize.has_explicit_stats = True
-options.decode_type = pyneat.BoxDecodeType.YoloV26Seg
-# An application's decoder keeps a few confident detections, not every candidate.
-options.top_k = 10
-options.score_threshold = 0.25
-model = pyneat.Model(args.mpk, options)
-# Request 1000 samples and a 60 s minimum measurement duration.
-benchmark_options = pyneat.BenchmarkOptions()
-benchmark_options.num_samples = 1000
-benchmark_options.min_duration_ms = 60000
-benchmark_options.include_mla_layer_stats = True
-benchmark_options.include_mla_stage_stats = True
-frame = letterbox_to_720p(read_rgb(image))
-benchmark_options.inputs = [pyneat.Tensor.from_numpy(frame, copy=True, image_format=pyneat.PixelFormat.RGB)]
-postprocess = model.info().selection.selected_post_kind
-report = model_report.from_performance(
-    model.benchmark(benchmark_options),
-    {"model": model},
-    workload=(
-        f"{dataset_id} {image.name} in a {FRAME_WIDTH}x{FRAME_HEIGHT} RGB frame, Neat preprocessing, "
-        f"YoloV26Seg decoder, top 10 above 0.25, 160x160 masks, {postprocess} post-processing"
-    ),
-)
-report.save(args.output)
+    with model_package("yolo26s_seg", {"model": args.mpk}) as model_package_dir:
+        with Yolo26sSeg(model_package_dir) as segmenter:
+            segmenter.infer(frame)
+
+        # The runner is closed. Core can benchmark the model while its package is still available.
+        report = benchmark(segmenter, frame, f"{args.dataset_id} {image.name}")
+
+    report.save(args.output)
+
+
+if __name__ == "__main__":
+    main()

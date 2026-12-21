@@ -53,7 +53,7 @@ compilation:
 # Both builds request an expensive on-demand runner, which needs a Vulcan grant for this folder. With 6 x86 CPUs per
 # build, Model Compiler 3.0.0.dev0+develop.2291 took 153 minutes at a 57.0 GiB memory peak for w16a16 and 90 minutes
 # at 39.0 GiB for w8a16. w16a16 would leave 7 GiB on a 64 GiB moderate runner, and Spot reclamation would lose hours
-# of compilation. This folder has not compiled in CI, so no Spot interruption has been observed.
+# of compilation. Check peak memory in CI before changing the runner size.
 build_profiles:
   w16a16:
     runner_class: expensive
