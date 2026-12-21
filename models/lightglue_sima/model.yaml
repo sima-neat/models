@@ -14,8 +14,8 @@ architecture: lightglue
 # CC-BY-4.0 assets. The last 2,000 quantization-aware training steps sampled SuperPoint Open's descriptors as Neat's
 # MagicLeapDemoV1 profile does, the decode of the superpoint_open package, at (x / 640 * 79, y / 480 * 59). Those steps
 # kept different keypoints from the package's: the 512 highest-scoring above a score threshold of 0.0005, where the
-# package keeps up to 1,000 above 0.015. A caller lowers the decode's threshold to 0.0005 and keeps exactly 512
-# keypoints per image; NMS radius 4 and the 4-pixel border are the package's.
+# package keeps up to 1,000 above 0.015. Neat's LightGlueV1 profile with top_k=512 uses threshold 0.0005, NMS
+# radius 4 and the 4-pixel border.
 license:
   spdx: Apache-2.0
   redistribution: allowed
@@ -59,8 +59,8 @@ calibrations:
 
 build_profiles:
   # No w16a16: with the previous weights (revision 2aa7e76), its pose AUC at 5, 10 and 20 degrees on
-  # yfcc100m-superpoint-open val, 0.1494 / 0.2841 / 0.4311, was no better than w8a8_mixed's 0.1520 / 0.2839 / 0.4304, and
-  # it ran 90.7 pairs/s against 134.0. compile.py keeps its recipe.
+  # yfcc100m-superpoint-open val, 0.1494 / 0.2841 / 0.4311, was no better than w8a8_mixed's 0.1520 / 0.2839 / 0.4304,
+  # and it ran 90.7 pairs/s against 134.0. quantize.py retains the settings.
   # w16a16:
   #   components:
   #     model:
@@ -72,7 +72,7 @@ build_profiles:
       model:
         parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
 
-  # W8A8 whose attention and residual sums run BF16; surgery.BF16_REGIONS lists each region's operations. It keeps
+  # W8A8 whose attention and residual sums run BF16; quantize.BF16_REGIONS lists each region's operations. It keeps
   # w16a16's accuracy, where plain w8a8 is faster and loses 1.5% of the pose AUC at 5 degrees on
   # yfcc100m-superpoint-open val (6% in lightglue_superpoint, with the same recipe).
   w8a8_mixed:
@@ -83,7 +83,8 @@ build_profiles:
 
   # Inherited from lightglue_superpoint, not measured on this checkpoint: there W8A16 keeps 95.7% of the ONNX's matches,
   # but Model Compiler 3.0.0's simulator check rejects it ("Check FAILED", no MPK) with per-token quantization on.
-  # compile.py keeps its recipe; uncomment the profile once the check passes.
+  # quantize.py retains the settings.
+  # Uncomment the profile once the check passes.
   # w8a16:
   #   components:
   #     model:
@@ -111,21 +112,37 @@ performance: {}
 
 # The pinned model card reports the checkpoint's FP32 pose AUC on both datasets' pairs, and the authors of the weights
 # it derives from evaluate Magic Leap SuperPoint keypoints. The builds compare with the FP32 baseline instead:
-# scripts/fp32_baseline_accuracy.py evaluates the converted ONNX on the same inputs, with the same scoring, as the
-# compiled builds.
+# scripts/baseline_accuracy.py evaluates the converted ONNX on the same inputs, with the same scoring, as the compiled
+# builds.
 # These weights were fine-tuned on keypoints decoded with NMS radius 2 and no score threshold, then given 2,000 more
 # quantization-aware training steps on this dataset's keypoints, NMS radius 4, threshold 0.0005 and border 4, with each
 # descriptor sampled as MagicLeapDemoV1 samples it, at (x / 640 * 79, y / 480 * 59), instead of this dataset's
 # ((x + 0.5) / 8 - 0.5). On the same pairs in FP32, MagicLeapDemoV1's sampling scores pose AUC 0.1528 / 0.2854 /
 # 0.4360, against the baseline's 0.1471 / 0.2791 / 0.4304.
 reference_metrics:
-- origin: fp32_baseline
-  script: scripts/fp32_baseline_accuracy.py
-  dataset: {id: yfcc100m-superpoint-open, split: val}
-  conditions: FP32 ONNX on ONNX Runtime CPU; 512 SuperPoint Open keypoints per image from the image stretched to 640x480, threshold 0.0005 and NMS radius 4; mutual matches above 0.1; RANSAC at 1 px of the 640x480 input; 4000 of 4000 pairs
-  metrics: {pose_auc_5: 0.1471, pose_auc_10: 0.2791, pose_auc_20: 0.4304}
-- origin: fp32_baseline
-  script: scripts/fp32_baseline_accuracy.py
-  dataset: {id: drone-airfield-renders-superpoint-open-magicleapdemo, split: val}
-  conditions: FP32 ONNX on ONNX Runtime CPU; the dataset's 512 SuperPoint Open keypoints per 640x480 render, decoded as MagicLeapDemoV1 with its threshold lowered to 0.0005 (NMS radius 4, 4-pixel border); mutual matches above 0.1; RANSAC at 1 px of the 640x480 input; 3545 of 5095 pairs, the others have an image with fewer than 512 keypoints
-  metrics: {pose_auc_5: 0.1546, pose_auc_10: 0.2664, pose_auc_20: 0.4077}
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: yfcc100m-superpoint-open
+    split: val
+  conditions: FP32 ONNX Runtime, 4000 samples, 512 stored SuperPoint Open keypoints
+    per image from the image stretched to 640x480, threshold 0.0005 and NMS radius
+    4; mutual matches above 0.1; RANSAC at 1 px of the 640x480 input; 4000 of 4000
+    usable pairs
+  metrics:
+    pose_auc_5: 0.1471
+    pose_auc_10: 0.2791
+    pose_auc_20: 0.4304
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: drone-airfield-renders-superpoint-open-magicleapdemo
+    split: val
+  conditions: FP32 ONNX Runtime, 3545 samples, 512 stored SuperPoint Open keypoints
+    per 640x480 render decoded as MagicLeapDemoV1 with threshold 0.0005 (NMS radius
+    4, 4-pixel border); mutual matches above 0.1; RANSAC at 1 px of the 640x480 input;
+    3545 usable of 5095 pairs
+  metrics:
+    pose_auc_5: 0.1546
+    pose_auc_10: 0.2664
+    pose_auc_20: 0.4077

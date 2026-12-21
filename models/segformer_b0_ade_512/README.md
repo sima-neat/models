@@ -4,13 +4,11 @@
 
 ## Overview
 
-SegFormer-B0 labels every pixel of a scene with one of 150 classes, such as
-wall, sky, floor, tree, person, and car. Use it to find free floor for a robot,
-to separate road, sky, and buildings in outdoor scenes, or to replace a
-background. It returns one class per pixel and does not tell objects of the same
-class apart. It is the smallest size of NVIDIA's SegFormer, fine-tuned on
-ADE20K. It predicts at a quarter of the input resolution, and the result is
-resized to the image.
+SegFormer-B0 labels every pixel of a scene with one of the 150 ADE20K classes,
+such as wall, sky, floor, tree, person, and car. Use it to find free floor for a
+robot, to separate road, sky, and buildings in outdoor scenes, or to replace a
+background. It returns a class index from 0 to 149 for each pixel and does not
+tell separate objects of the same class apart.
 
 ## Inputs
 
@@ -28,8 +26,9 @@ Preprocessing:
 
 Postprocessing:
 
-1. Resize `logits` bilinearly to the image's height and width.
-2. At each pixel, take the class with the highest score.
+1. Resize `logits` bilinearly to the output width and height, such as 1280×720.
+2. At each pixel, take the index of the highest score, from 0 to 149, as an 8-bit unsigned integer.
+3. To fit the class map to another size, such as the original image, resize it with nearest-neighbor sampling so that class indices are not blended.
 
 Class index i is class i of the standard 150-class ADE20K scene-parsing order, from 0 wall, 1 building, 2 sky, and 3 floor to 149 flag.
 

@@ -34,7 +34,7 @@ A build is one build profile of one model. It compiles in one compile invocation
 has the same name as the build profile.
 
 Example: `resnet_50` has three builds, one per build profile. The scripts name the `w8a8`
-build with `--build-profile w8a8 --compile-invocation w8a8`.
+build with `--build-profile w8a8`, and the compile invocation takes the same name.
 
 ## Stage
 
@@ -48,11 +48,33 @@ and `accuracy`. Every build compiles. The performance and accuracy stages run wh
 | performance | Modalix DevKit | `scripts/performance.py` | a model report with the performance of the whole model |
 | accuracy | Modalix DevKit | `scripts/accuracy.py` | a model report with the accuracy on each declared dataset |
 
-A language model compiles with `scripts/compile.sh` instead, and its compile stage
-produces a deployment folder instead of MPKs.
+A model that LLiMa compiles, such as an LLM, a VLM or Whisper, uses `scripts/compile.sh`
+instead, and its compile stage produces a deployment folder instead of MPKs.
 
 Example: `resnet_50` declares `performance` and `accuracy` in `model.yaml`, so each of its
 builds passes through all three stages.
+
+## Inference
+
+Inference runs a compiled model on input and returns a prediction. When a model
+provides `scripts/inference.py`, you can [try one input](getting-started.md#run-inference-on-one-image)
+or import the class in your application. Each class takes one unzipped
+[model package](#model-package). A command that uses two models, such as
+[image matching](getting-started.md#match-two-images), takes both package
+folders in execution order. Keep the component archives compressed. Running the example creates no stage or model report.
+
+The model class owns preprocessing, execution and decoding. In
+[YOLO26n](getting-started.md#how-a-model-produces-a-result), the example and
+both benchmarks use the same class defaults. Each caller chooses its inputs
+and what to do with the predictions. Performance repeats a fixed frame for
+timing. Accuracy scores predictions across the dataset. An application can
+filter the results for display.
+
+`infer()` is synchronous: it waits for the result of one input before it returns.
+To process several inputs, open the class once and call `infer()` in a loop, as the
+[YOLO26n example](getting-started.md#run-several-frames) shows. An accuracy script may
+overlap independent samples on the class's components, but it scores the same
+predictions ([schedule predictions](local-accuracy-development.md#schedule-predictions)).
 
 ## Benchmark
 
@@ -82,8 +104,8 @@ Example: the `w8a8` build of `resnet_50` compiles to `resnet_50_w8a8_mpk.tar.gz`
 
 A model package is what a build profile ships. It is one ZIP file with the MPK of each
 model component and the supporting files an application needs, such as the license file
-that `model.yaml` pins under `resources`. A language model's package is its deployment
-folder instead. The download on a model page is the model package of the selected build
+that `model.yaml` pins under `resources`. The package of a model that LLiMa compiles is its
+deployment folder instead. The download on a model page is the model package of the selected build
 profile.
 
 Example: the package of the `w8a8` build is `resnet_50_w8a8_default.zip`. It holds
@@ -102,13 +124,26 @@ from a Hugging Face repository, with the file's SHA-256 and size.
 
 ## Calibration
 
-Calibration runs sample inputs through the model so that the compiler can choose the
-value ranges of an INT8 build. `model.yaml` pins each calibration dataset under
+Calibration runs sample inputs through the model so that the compiler can choose value
+ranges for quantization. INT8 activations need them. Some 16-bit builds calibrate too, such as
+NetVLAD's `w16a16`. `model.yaml` pins each calibration dataset under
 `calibrations`, and a build profile names the one it uses.
 
 Example: the `w8a8` build profile of `resnet_50` sets
 `calibration_dataset: imagenet-2012-cal` and `calibration_samples: 20`. The `w8a16` and
 `w16a16` build profiles use no calibration dataset.
+
+## Quantization
+
+Quantization converts the floating-point ONNX model into the formats the build profile
+names, such as INT8 or BF16, during the compile stage. The model's `scripts/quantize.py`
+gives the compiler's settings for each precision the model supports. When a build profile
+keeps some operations at a higher precision than the rest, as SegFormer B0's `w8a8_mixed`
+keeps attention, normalization and GELU in BF16, the same module marks them on a copy of
+the ONNX, and the ONNX that conversion wrote stays unchanged.
+
+Example: for the `w8a16` build profile of `resnet_50`, the compiler keeps the weights in
+INT8 and the activations in BF16. `resnet_50` marks no operations.
 
 ## Fingerprint
 
@@ -152,18 +187,26 @@ Example: `models/resnet_50/tests/tests.yaml` records 1508.0 as the expected
 
 ## Reference score
 
-A reference score is an accuracy of the source model before compilation, which
-`reference_metrics` in `model.yaml` records. The source model's authors published it, or
-a [baseline script](local-accuracy-development.md#genai-baseline) measured it on the source checkpoint or FP32 graph.
-Validation and the DevKit accuracy test compare each build profile with one gated
-reference score per dataset: the measured baseline, else the published score for the
-evaluated split, skipping entries that set `accuracy_gate: false`. They fail a
-profile more than 8% below it
-([comment out a variant far below its reference score](adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)).
+A reference score is the accuracy of the source model before compilation, which
+`reference_metrics` in `model.yaml` records. For an ONNX model it is the FP32 baseline
+that `scripts/baseline_accuracy.py` measured on the package's own inputs and a person
+reviewed (`origin: baseline`). For an LLM or VLM the same script measures the original
+checkpoint in BF16 ([GenAI baseline](local-accuracy-development.md#genai-baseline)).
+The [reference check](adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)
+allows up to 8% degradation on the primary metric. For example, a score of 50% may
+drop to 46%, while an error of 0.50 may rise to 0.54. Validation checks the expected
+value. The DevKit accuracy test checks the measured value.
 
-Example: `resnet_50` records a published top-1 accuracy of 0.80382 on the ImageNet
-validation split. Its `w8a8` build expects 0.7754, which is 3.5% below that reference
-score.
+The Model Browser shows only measured baselines. Scores the authors published
+(`origin: published`) help diagnose conversion, surgery or runtime differences.
+Only a non-ONNX model can fall back to a published score for the evaluated split
+when it has no baseline.
+
+The separate regression check compares each measured accuracy metric against the
+build's own DevKit expectation in `tests/tests.yaml`. It allows up to 5% degradation.
+
+Example: `yolo26l` records a baseline `coco_map` of 0.5287 on COCO val2017. Its
+`w16a16` build expects 0.5294 in `tests/tests.yaml`, so it passes both checks.
 
 ## Representative model
 

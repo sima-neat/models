@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 from pathlib import Path
 
 import yaml
@@ -52,9 +53,7 @@ def test_pull_requests_run_only_the_unprivileged_checks() -> None:
 
 def test_only_target_branch_checks_runs_for_pull_requests() -> None:
     triggered = {
-        path.name
-        for path in WORKFLOWS.glob("*.yml")
-        if {"pull_request", "pull_request_target"} & set(load(path)["on"])
+        path.name for path in WORKFLOWS.glob("*.yml") if {"pull_request", "pull_request_target"} & set(load(path)["on"])
     }
 
     assert triggered == {"target-branch-checks.yml", "pr-sanitization.yml"}
@@ -66,10 +65,74 @@ def test_checked_workflows_run_only_on_hosted_runners() -> None:
         assert all(job["runs-on"] == "ubuntu-latest" for job in jobs.values()), name
 
 
-def test_pull_requests_lint_python_with_ruff() -> None:
-    runs = [step.get("run") for step in load(WORKFLOWS / "model-registry-package.yml")["jobs"]["build"]["steps"]]
+def test_pull_requests_lint_and_check_python_formatting() -> None:
+    steps = load(WORKFLOWS / "model-registry-package.yml")["jobs"]["build"]["steps"]
+    runs = [step.get("run") for step in steps]
+    install = runs.index("python -m pip install -e '.[dev]'")
+    formatting = runs.index('python scripts/check_python_format.py "$BASE_SHA"')
 
-    assert runs.index("python -m ruff check .") > runs.index("python -m pip install -e '.[dev]'")
+    assert runs.index("python -m ruff check .") > install
+    assert formatting > install
+    assert steps[formatting]["if"] == "github.event_name == 'pull_request'"
+    assert steps[formatting]["env"] == {
+        "BASE_SHA": "${{ github.event.pull_request.base.sha }}",
+        "RUFF_OUTPUT_FORMAT": "github",
+    }
+
+
+def test_python_formatting_checks_and_fixes_only_changed_files(tmp_path: Path) -> None:
+    def git(*args: str) -> None:
+        subprocess.run(["git", *args], cwd=tmp_path, check=True)
+
+    def run(*args: str) -> subprocess.CompletedProcess[str]:
+        cmd = [sys.executable, ROOT / "scripts/check_python_format.py", *args]
+        return subprocess.run(cmd, cwd=tmp_path, capture_output=True, text=True)
+
+    git("init", "-q", "-b", "base")
+    git("config", "user.name", "Models Test")
+    git("config", "user.email", "models-test@example.invalid")
+    for name in ("untouched.py", "edited.py", "old.py", "deleted.py"):
+        (tmp_path / name).write_text("value=1\n")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    git("switch", "-qc", "feature")
+
+    (tmp_path / "deleted.py").unlink()
+    (tmp_path / "link.py").symlink_to("untouched.py")
+    (tmp_path / "guide.md").write_text("```python\nvalue=1\n```\n")
+    (tmp_path / ".gitignore").write_text("build/\n!models/*/tests/build/\n")
+    generated = tmp_path / "build/generated.py"
+    generated.parent.mkdir()
+    generated.write_text("value=1\n")
+    git("add", "--force", "build/generated.py")
+    copied = tmp_path / "skills/sima-compile-model/scripts/quantize_compile.py"
+    copied.parent.mkdir(parents=True)
+    copied.write_text("value=1\n")
+    git("add", ".")
+
+    assert run("base").returncode == 0
+    assert run("missing-base").returncode != 0
+
+    git("mv", "old.py", "@renamed file.py")
+    git("commit", "-qm", "rename")
+    new_test = "models/example/tests/build/test_compile.py"
+    (tmp_path / new_test).parent.mkdir(parents=True)
+    (tmp_path / new_test).write_text("value=1\n")
+    git("add", new_test)
+    (tmp_path / "edited.py").write_text("value=1\nother = 2\n")
+
+    check = run("base")
+    assert check.returncode == 1
+    assert "--fix" in check.stdout + check.stderr
+    for name in ("edited.py", new_test, "@renamed file.py"):
+        assert name in check.stdout + check.stderr
+        assert (tmp_path / name).read_text().startswith("value=1\n")
+
+    assert run("base", "--fix").returncode == 0
+    assert run("base").returncode == 0
+    assert (tmp_path / "edited.py").read_text() == "value = 1\nother = 2\n"
+    for path in (tmp_path / "untouched.py", copied, generated):
+        assert path.read_text() == "value=1\n"
 
 
 def test_no_committed_file_is_ignored_or_over_the_size_limit() -> None:

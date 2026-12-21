@@ -16,15 +16,58 @@ The public pages hold the full rules:
 | [Qualify locally](https://github.com/sima-neat/models/blob/main/docs/local-development.md) | validating, fetching, compiling, and checking MPKs |
 | [`model.yaml` reference](https://github.com/sima-neat/models/blob/main/docs/metadata-schema.md) | every `model.yaml` field |
 
+Contents: [the path](#the-path-every-model-takes), [the folder](#the-folder),
+[`model.yaml`](#modelyaml), [`convert.py`](#convertpy), [`surgery.py`](#surgerypy),
+[`calibration.py`](#calibrationpy), [`compile.py`](#compilepy),
+[`quantize.py`](#quantizepy), [reproduce a published model](#reproduce-a-published-model).
+
 ## The path every model takes
 
 ```text
-model.yaml pins the official checkpoint or ONNX
-  -> convert.py exports or loads ONNX, calling surgery.py when a rewrite is needed
-  -> convert.py checks the graphs and writes the files ready for the compiler
-  -> compile.py quantizes those graphs as they are, writes one MPK per component
-  -> performance.py and accuracy.py measure the MPKs on a DevKit
+model.yaml + pinned official checkpoint or ONNX
+  → convert.py ⇄ [surgery.prepare_model]
+  → checked floating-point ONNX, no precision marks, + assets
+       ├─ host: baseline_accuracy.py scores it with the same defaults,
+       │        preprocessing, decoding and scoring as accuracy.py
+       └─ compile.py, one build profile
+            ← calibration.prepare_calibration_data    plain arrays, when a component declares calibration_samples
+            ← quantize.quantization_config            how each precision quantizes
+            ← quantize.apply_mixed_precision          optional: marks a copy of the graph
+            → Model Compiler: load, quantize, verify, compile
+  → audited MPKs, one per component
+  → inference.py, the standalone model class
+       ├─ accuracy.py     scores its predictions
+       └─ performance.py  benchmarks the configured graph with Model.benchmark()
 ```
+
+Each box is a file in the model's `scripts/` folder, except the Model Compiler.
+Brackets mark a step only some models have. A model without precision marks
+has no `apply_mixed_precision`, and a profile without a `calibration_dataset`
+reads no calibration data.
+
+Only `compile.py` and `quantize.py` import `afe` or `sima_utils` or call Model
+Compiler methods. Generic ONNX, compile, and fidelity utilities live in
+`tools/model_utils/` ([the folder](#the-folder)), while optional
+`scripts/utils/<stage>_helpers.py` files hold only model-specific support
+mechanics beyond them (never compiler imports or method calls). Every other
+script and helper runs on plain files and arrays, so you can inspect the
+conversion and calibration samples, or run the baseline, without the compiler.
+
+The repository's CI checks only a few public names, so a reader finds each
+step in the same place in every model: `validate_source`, `convert` and `main`
+in `convert.py`, `prepare_model` in `surgery.py`, at least one of
+`prepare_calibration_data`, `preprocess_image` or `fidelity_samples` in
+`calibration.py`, at least one of `quantization_config` or
+`apply_mixed_precision` in `quantize.py`, `compile_model` and `main` in
+`compile.py`, and `main` in every other script you run. It also checks that
+`main` is a script's last function and that only `compile.py` and `quantize.py`
+import `afe` or `sima_utils`. Keep script module docstrings to 1–3 lines
+pointing to [Getting started](https://github.com/sima-neat/models/blob/main/docs/getting-started.md),
+with no Google `Args:`/`Returns:` blocks, `#` comments only for *why*, and no
+semicolons in prose or comments. CI never checks whether a model needs a step
+or how a function works: precision, build parameters, runtime settings and
+decoding thresholds are engineering choices justified by measurements on this
+model.
 
 For a new recipe, compare each graph with a reference independent of the
 rewrite, such as the official model or an export checked against it. For an
@@ -37,8 +80,9 @@ existing recipe, check which outputs and reference the converter uses.
   with the official model on the pinned checkpoint.
 
 `convert.py` is the one script that makes the official model ready for the
-compiler. `compile.py` never rewrites a graph, exports one, or loads a
-checkpoint. A model that pins an ONNX file that compiles as it is, under
+compiler. `compile.py` never rewrites a graph's structure, exports one, or
+loads a checkpoint. It only marks a temporary copy with the precision a
+build profile asks for. A model that pins an ONNX file that compiles as it is, under
 `compilation.source`, has no `convert.py` and starts at `compile.py`.
 
 ## The folder
@@ -53,19 +97,72 @@ models/<model-id>/
     convert.py                    # only when model.yaml declares a conversion
     requirements-convert.txt      # required with convert.py
     surgery.py                    # only when the recipe rewrites the graph
-    calibration.py                # a helper: model-specific calibration or shared code
+    calibration.py                # calibration samples and their preprocessing
+    quantize.py                   # how each precision quantizes, and any precision marks
     compile.py                    # compile stage: writes one MPK per component
+    inference.py                  # standalone PyNeat example, when provided
     performance.py                # performance stage, when model.yaml declares performance
     accuracy.py                   # accuracy stage, when model.yaml declares accuracy
+    baseline_accuracy.py          # with accuracy.py: scores the source model on a host
+    utils/                        # optional, only the helpers this model needs
+      convert_helpers.py          #   used only by conversion
+      surgery_helpers.py          #   used only by surgery.py
+      compile_helpers.py          #   used by compile.py, quantize.py, calibration.py
+      accuracy_helpers.py         #   used by accuracy.py and baseline_accuracy.py
+      performance_helpers.py      #   used only by performance.py
   tests/                          # the model's tests
 ```
 
-Put every model-specific setting in `model.yaml`, not in separate configuration
-files. Keep board-only code inside `performance.py` or `accuracy.py`. For ONNX,
-every `.py` or `.sh` file under `scripts/` except `convert.py`, `performance.py`,
-`accuracy.py`, `baseline_accuracy.py` and `fp32_baseline_accuracy.py` is a compile
-input. A change to a helper therefore recompiles the model, even when only
-`accuracy.py` imports it.
+Use only the files a model needs. Put every model-specific setting in
+`model.yaml`, not in separate configuration files. Keep board-only code inside
+`inference.py`, `performance.py`, or `accuracy.py`.
+
+Code that several models share the same way lives in the Models repository's
+`tools/` folder, with zero per-model switches or flags, not in a model's
+`scripts/`. `tools/model_utils/` holds four shared modules:
+
+- `convert.py`: conversion command line (`parse_arguments`) and verified source
+  fetching (`fetch_source`).
+- `onnx_graph.py`: compiler-free ONNX graph and export utilities (`shapes`,
+  `rename_value`, `prune`, `finalize_graph`, `fold_constants`,
+  `validate_export`, `open_session`, `synthetic_input`, `GraphIndex`,
+  `index_graph`). Lazy-imports `onnxsim` and `onnxruntime` inside
+  `fold_constants` and `open_session`.
+- `compile.py`: compile command line (`parse_arguments`), component parameters
+  (`component_parameters`), compiler log level (`compiler_log_level`),
+  `temporary_build_dir`, `find_one_mpk`, MPK manifest checks
+  (`read_mpk_manifest`, `audit_single_mla_mpk`, `audit_float32_single_mla_mpk`),
+  and spawned component processes (`run_in_subprocess`).
+- `fidelity.py`: ONNX-vs-quantized comparison and `fidelity.json` reporting
+  (`compare_with_onnx`, `write_fidelity_report`, `fidelity_report`,
+  `measure_fidelity`).
+
+A model's `scripts/utils/` is **optional** and holds only model-specific
+support mechanics that `tools/model_utils/` does not cover (such as checkpoint
+config checks, custom ONNX matchers, custom manifest audits, multi-component
+handoff, or benchmark CLI, dataset I/O, queue, runner, and report plumbing).
+Never create a trivial forwarding wrapper around `tools/model_utils/`, delete
+`scripts/utils/__init__.py` when no stage helper remains, keep `afe` and
+`sima_utils` (and `.quantize()`, `.compile()`, `.execute()`) out of
+`scripts/utils/`, keep `calibration.py`, `PIL`, `onnxsim`, and `onnxruntime`
+out of top-level imports in `quantize.py`, `utils/compile_helpers.py`, and
+`tools/model_utils/onnx_graph.py`, and keep `inference.py` standalone with no
+`tools/` or `utils/` imports. Keep the SiMa workflow and decisions visible in
+the stage scripts. Each size of a family keeps its own copy of its scripts and
+helpers so you can read or change one size without the others.
+
+Each stage tracks its inputs. Conversion code and optional
+`convert_helpers.py` are conversion inputs. `surgery.py` and optional
+`surgery_helpers.py` are conversion and compile inputs. `compile.py`,
+`quantize.py`, `calibration.py` and optional `compile_helpers.py` are compile
+inputs, and `calibration.py` is also an input to any conversion or benchmark
+that imports it. `tools/model_utils/onnx_graph.py` is hashed import-scoped in
+both conversion and ONNX compile fingerprints, so editing it reruns only the
+conversions and ONNX compiles that import it, never LLiMa or Whisper.
+`inference.py` is an input to the benchmarks that import it, and each
+benchmark's own helper is an input to that benchmark only. So never import
+`inference.py`, `accuracy_helpers.py` or `performance_helpers.py` from
+conversion or compilation code.
 
 ## `model.yaml`
 
@@ -80,9 +177,9 @@ input. A change to a helper therefore recompiles the model, even when only
 | `compilation` | the source's `format` (`onnx` or `huggingface`), its pinned `source` (or `conversion`), and the `components` in run order |
 | `calibrations` | the dataset archives build profiles calibrate on |
 | `build_profiles` | the variants you can build, with each component's compiler `parameters` |
-| `numerical_fidelity` | optional quantized-versus-source comparison during compilation, before the MLA compile |
+| `numerical_fidelity` | optional comparison of the quantized model with its source during the build |
 | `accuracy`, `performance` | the DevKit stages the model declares |
-| `reference_metrics` | the scores the official model publishes |
+| `reference_metrics` | the source model's measured baseline scores, and any scores its authors published |
 
 ### Pin every input
 
@@ -132,8 +229,12 @@ build_profiles:
     calibration_dataset: coco-2017-cal
     components:
       model:
-        parameters: {precision: w8a8}
+        parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
 ```
+
+This is YOLO26n's `w8a8` profile. `calibration_samples` is how many images
+calibrate the component, and `calibration_bins` is the histogram size its
+calibration method uses.
 
 Name a profile by the precision token of each component, in component order,
 with a repeated token written once: `w8a8`, `w16a16`, or `w8a8_w16a16` for an
@@ -175,11 +276,16 @@ calls `surgery.py` and publishes the graphs after surgery.
   opset 17, because the [operator database](operator_database.md) supports `ReduceL1`,
   `ReduceLogSum`, `ReduceLogSumExp`, and `ReduceSumSquare` only up to opset 17, where
   their axes are an attribute.
-- A PyTorch `max_pool2d` on an unbatched `[C, H, W]` tensor exports an ONNX
-  `MaxPool` whose input lacks the batch axis, and ONNX shape inference cannot type
-  its output, so the export ends with a symbolic dimension. Pool a `[N, C, H, W]`
-  tensor: add the axis before the pool and remove it after, as SuperPoint Open's
-  `convert.py` does around its NMS.
+- ONNX `MaxPool` needs a `[N, C, H, W]` input. A PyTorch pool over an unbatched
+  map exports one that shape inference cannot type, so the export ends with a
+  symbolic dimension. SuperPoint Open's `convert.py` adds the axis around its NMS:
+
+  ```python
+  # Bad: pools the [b, H, W] score map as one unbatched image.
+  scores = upstream.batched_nms(scores, radius)
+  # Good: add a channel axis for the pool and remove it after.
+  scores = upstream.batched_nms(scores[:, None], radius)[:, 0]
+  ```
 - When the official model is an ONNX graph that needs a rewrite,
   `conversion.source` pins that graph, and `convert.py` passes it to `surgery.py`
   without an export. The published graph keeps the official opset. ViT-B/16
@@ -230,8 +336,8 @@ an inner tensor, such as the raw heads before the official decode step, or one
 that starts after an official step. This split keeps the export comparable
 with the official model.
 
-- `surgery.py` is a module `convert.py` imports, with no command line. Its
-  entry point, `prepare_model`, writes into a temporary directory of
+- `convert.py` imports `prepare_model` from `surgery.py`. You run only
+  `convert.py` for this step. `prepare_model` writes into a temporary directory of
   `convert.py` and returns the files it wrote. YOLO26n's surgery cuts the graph
   at its raw detection heads, before the box decode. A model without
   `surgery.py` publishes the export as it is.
@@ -244,9 +350,9 @@ with the official model.
   size, is a constant in `surgery.py`, not a build parameter, because the
   published graph cannot depend on a build profile.
 - Precision marks that depend on the build profile, such as the operations a
-  mixed profile runs in BF16, are a compile step. `compile.py` applies them to
-  a copy of the published graph in its temporary directory. A module that holds
-  only such marks is `precision.py`, not `surgery.py`.
+  mixed profile runs in BF16, are a compile step, not surgery. They belong in
+  `quantize.py`'s [`apply_mixed_precision`](#quantizepy), which `compile.py`
+  applies to a copy of the published graph in its temporary directory.
 - When the application runs a file on the CPU that the conversion published,
   such as a tokenizer or lookup tables, `compile.py` copies it under the
   profile's output directory and lists each `path` and `sha256` as
@@ -257,9 +363,19 @@ with the official model.
   blocks project `[1, 78, 78, 256]` features. The fusion flattens them to
   `[6084, 256]` before the projection and restores the spatial axes afterward.
   For Depth Anything V2 Small, the compiler tried to reshape 384 × 384 weights
-  to `(384, 1814, 6, 64)`. With `onnxsim==0.7.3`, pass
-  `skipped_optimizers=["fuse_matmul_add_bias_into_gemm_batched"]` to `simplify`
-  to keep the batched projection and still fold constants.
+  to `(384, 1814, 6, 64)`. With `onnxsim==0.7.3`, skip that one fusion and
+  still fold constants:
+
+  ```python
+  # Bad: fuses the batched MatMul and Add into Gemm.
+  model, valid = simplify(model, overwrite_input_shapes={INPUT: INPUT_SHAPE})
+  # Good
+  model, valid = simplify(
+      model,
+      overwrite_input_shapes={INPUT: INPUT_SHAPE},
+      skipped_optimizers=["fuse_matmul_add_bias_into_gemm_batched"],
+  )
+  ```
 - One ONNX file holds at most 2 GiB without external data, so one export of a
   larger graph cannot be simplified as a whole. Export each part, such as one
   encoder block, join the parts with `onnx.compose`, and save the result with
@@ -297,9 +413,27 @@ makes.
 
 ## `calibration.py`
 
-`calibration.py` is a helper beside `compile.py` for model-specific calibration
-code: the preprocessing, and picking the samples with a fixed seed. In the
-Models repository it lists and reads the dataset's images with `image_names`
+`calibration.py` holds the model's calibration data: which samples, how they
+are picked with a fixed seed, and how each is preprocessed. Its entry point
+returns plain arrays, and [`compile.py`](#compilepy) wraps them in the Model
+Compiler's input types:
+
+```python
+def prepare_calibration_data(dataset: Path, sample_count: int) -> np.ndarray:
+    """Return the seeded calibration images as one NHWC float32 batch."""
+    names = calibration_names(dataset, sample_count)
+    images = read_images(dataset, names)
+    return np.stack([preprocess_image(images[name]) for name in names])
+```
+
+For several inputs, return the arrays by input name, using the previous
+component's outputs when the graph requires them. The module imports nothing
+from the Model Compiler, because `accuracy.py` and `baseline_accuracy.py` may
+import the same preprocessing on a machine without it. State each input's name,
+shape, layout, dtype and normalization in the module, and say where the ONNX
+layout and the layout the compiler takes differ.
+
+In the Models repository it lists and reads the dataset's images with `image_names`
 and `read_images` from `model_inputs.images`, a shared module under `tools/`
 that also skips the `._` companion files macOS tar writes into an archive.
 Pass `image_names` the suffixes as a tuple of lower-case strings, such as
@@ -309,60 +443,131 @@ is one example.
 
 - Calibration feeds quantization: the compiler runs sample images to choose the
   INT8 value ranges. It is not accuracy evidence.
-- Only a profile with a `calibration_dataset` needs it. In YOLO26n, `w8a8`
-  calibrates on 20 images from a folder named `cal2017`, and `w16a16` and
-  `w8a16` take no calibration dataset.
+- Only a component with `calibration_samples` in its parameters calibrates,
+  and its profile then names a `calibration_dataset`. Precision alone does not
+  decide it. LightStereo S's `w16a16` component calibrates on 16 samples,
+  because the Model Compiler runs the square root that ends each instance
+  normalization as an INT8 lookup table even when activations are BF16.
+  In YOLO26n, `w8a8` calibrates on 20 images from a folder named `cal2017`,
+  and `w16a16` and `w8a16` take no calibration dataset.
 - Each sample adds compile time. The Models repository keeps a component's
-  `calibration_samples` at 20 or fewer. `model-registry validate` rejects a
+  `calibration_samples` at 20 or fewer, and its `model-registry validate`
+  checks that any declared `calibration_samples` is a positive integer. It also rejects a
   `numerical_fidelity` selection of more than 5 samples.
-- The recipe calibrates the first component on the profile's calibration
-  dataset and later components on its outputs.
+- In a model with several components, each component calibrates only when
+  its own parameters say so, and a later component calibrates on inputs the
+  recipe prepares from the earlier components. RF-DETR Nano's `w8a16_w16a16`
+  skips calibration for its W8A16 backbone. Its W16A16 decoder still
+  calibrates, because its Sin and Cos operations use INT8 lookup tables, and
+  its calibration inputs are the compiled backbone's results on the
+  calibration images, after the top proposals are selected.
 - Results match the published ones only when calibration reads the same
   samples. Other images give a different INT8 model.
+- `calibration.py` also selects the fidelity samples when `model.yaml`
+  declares `numerical_fidelity`. `compile.py` runs them and writes the report.
+  RF-DETR Nano takes one image set for both, passed as `--dataset` and
+  `--fidelity-dataset` at the same path. If it finds images under `cal2017/`,
+  it uses only those images, including subfolders. Otherwise it uses all images.
+  The selected set needs at least 55 images. The script shuffles their names
+  with seed 42, calibrates on positions 0–19 and compares on
+  50–54, so no image is used for both. ResNet-50's `w8a8` calibrates on 20
+  images of the ImageNet 2012 `cal2012/` set and compares on 5 images of the
+  same set.
 - When `accuracy.py` imports it, as ResNet-50's does, copy it to the DevKit
   beside `accuracy.py`, with `tools/model_inputs`. It stays a compile input.
 
 ## `compile.py`
 
+`compile.py` shows the whole Model Compiler workflow for one build profile in
+one place. Its `compile_model` function sits near the top of the file and
+reads in the order the compiler runs. This single-component sketch follows
+YOLO26n. Adapt the inputs, importer settings and audit to the model:
+
+```python
+def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path | None) -> Path:
+    parameters = component_parameters(MODEL_DIR, profile_id, COMPONENT_ID)
+
+    calibration_data = None
+    if "calibration_samples" in parameters:
+        if dataset is None:
+            raise ValueError(f"{profile_id} requires --dataset")
+        images = prepare_calibration_data(dataset, int(parameters["calibration_samples"]))
+        calibration_data = convert_data_generator_to_iterable(DataGenerator({InputName(INPUT): images}))
+
+    component_dir = output_dir / COMPONENT_ID
+    component_dir.mkdir(parents=True)  # fails before a long compile when the directory exists
+
+    with temporary_build_dir() as build_dir:
+        importer = onnx_source(str(source), shape_dict={INPUT: tuple(INPUT_SHAPE)}, layout="NCHW", flexible_batch_size=True)
+        loaded = load_model(importer, target=gen2_target)
+
+        quantized = loaded.quantize(
+            calibration_data=calibration_data,
+            quantization_config=quantization_config(parameters),
+            model_name=f"{MODEL_ID}_{profile_id}",
+            log_level=compiler_log_level(),
+        )
+        mpk_dir = build_dir / "mpk"
+        quantized.compile(output_path=str(mpk_dir), log_level=compiler_log_level())
+
+        archive = find_one_mpk(mpk_dir)
+        audit_float32_single_mla_mpk(archive, {INPUT: INPUT_SHAPE}, [OUTPUT_SHAPES[name] for name in OUTPUTS])
+        return Path(shutil.copy2(archive, component_dir / archive.name))
+```
+
+`InputName` comes from `afe.apis.defines`, `convert_data_generator_to_iterable`
+from `afe.core.utils`, and `DataGenerator` from `sima_utils.data.data_generator`.
+`temporary_build_dir()`, `find_one_mpk(directory)`, `audit_float32_single_mla_mpk`,
+and `run_in_subprocess` come from `model_utils.compile`. Standard float32
+single-MLA MPKs call `audit_float32_single_mla_mpk` directly from `compile.py`
+with their input and output shapes (defaulting to `output_kernel="pass_through"`),
+accepting one ELF and one MLA plugin, no host plugin and no shared object, and
+the exact float32 interface and terminal kernel. Reserve optional
+`scripts/utils/compile_helpers.py` for non-float32 byte tables, custom manifest
+layouts inspected with `read_mpk_manifest`, multi-component handoff, custom
+fidelity pairing, or model-specific precision-hint helpers.
+
+`main`, the last function in the file, only parses the command line, calls
+`compile_model`, and reports the MPK path. A model with precision marks calls `apply_mixed_precision` on the
+loaded ONNX and saves the marked copy in the temporary directory before
+`onnx_source` reads it. A model with several components, such as RF-DETR Nano,
+compiles them in order. A later component that calibrates uses inputs the
+recipe prepares from the earlier components' results.
+
 An ONNX recipe takes this interface:
 
 ```text
 scripts/compile.py --model <verified-source> [--model <verified-source> ...] \
-  --output-dir <new-directory> \
-  --build-profile <profile-id> --compile-invocation <profile-id> \
+  --output-dir <new-directory> --build-profile <profile-id> \
   [--dataset <verified-calibration>] [--fidelity-dataset <verified-fidelity-dataset>]
 ```
 
 A model with a conversion takes one `--model` per conversion output, in any
 order, and the recipe receives them in `conversion.outputs` order. A model that
-pins an ONNX under `compilation.source` takes that one file.
-`--compile-invocation` repeats the profile ID, because a profile compiles all
-its components in one invocation named after it. The recipe does this:
+pins an ONNX under `compilation.source` takes that one file. A profile compiles
+all its components in one invocation named after the profile, so the command
+derives the invocation from `--build-profile`. The recipe does this:
 
 - It builds only a declared build profile, and stops with an error that names
   any other.
-- It reads its build profile from `model.yaml`. In the Models repository it
-  uses `component_parameters` from `model_registry.compile_script`. That module
-  also parses this command line (`parse_arguments`), reads the MPK manifest
-  (`read_mpk_manifest`), and gives the log level the recipe passes to
-  `quantize` and `compile` (`compiler_log_level`: `DEBUG` in a GitHub Actions
-  job, `INFO` anywhere else). `model_registry.fidelity` runs the fidelity
-  samples through the ONNX source and the quantized graph (`compare_with_onnx`)
-  and writes `fidelity.json` (`write_fidelity_report`). Give
-  `compare_with_onnx` float32 samples, channels last and without the batch
-  axis, for a model with one input, and give `write_fidelity_report` an output
-  directory that exists. The recipe does not copy any of them. The recipe
-  itself stays in the model's scripts:
-  quantization, the compile call, preprocessing, which samples calibrate the
-  model and which measure fidelity, and the MPK audit. A recipe whose step
-  differs from a helper keeps its own code, such as one that compares outputs
-  between several components.
+- It reads its build profile from `model.yaml` and reuses the shared utilities
+  in `tools/model_utils/` ([the folder](#the-folder)) directly without copying
+  or wrapping them. Give `compare_with_onnx` float32 samples, channels last and
+  without the batch axis, for a model with one input, and give
+  `write_fidelity_report` an output directory that exists. The recipe itself
+  stays in the model's scripts: `quantize.py` holds quantization settings,
+  named BF16 regions, `require_mixed_precision`, and `quantize_cpu_graph`,
+  `calibration.py` holds preprocessing and sample selection, and `compile.py`
+  holds direct AFE calls and calls to shared `measure_fidelity`,
+  `audit_float32_single_mla_mpk`, and `run_in_subprocess`. Optional
+  `utils/compile_helpers.py` holds only model-specific support mechanics beyond
+  `tools/model_utils/` without any compiler import or AFE method call.
 - The MPK audit identifies the model's outputs by their order and byte sizes,
   not by their names. The MPK's outputs are the plugin outputs in `*_mpk.json`
   that no other plugin reads, and the compiler names them after its last
   plugin: `pass_through_out_0` and `pass_through_out_1` in a `dino_resnet_50`
   build, `cast_4/assignment` in a `lightglue_superpoint` `w16a16` build. In
-  both `dino_resnet_50` builds they came in the ONNX's output order; check the
+  both `dino_resnet_50` builds they came in the ONNX's output order. Check the
   order on your own build: by byte size when the outputs' sizes differ, and
   otherwise by comparing each MPK output with the ONNX's outputs on one input.
   A float32 output takes four bytes per value.
@@ -375,16 +580,28 @@ its components in one invocation named after it. The recipe does this:
   with the compile time unchanged at about a minute.
 - It passes `Model.compile` an extra keyword argument only when the compiler
   reads that argument and the value differs from its default. In Model
-  Compiler 3.0.0.2, `Model.compile` takes extra keyword arguments through
-  `**kwargs` and raises no error for one it never reads, so a leftover argument
-  looks like a setting and changes nothing.
-- It quantizes each published graph as it is. It then writes exactly one `<model-id>_<profile-id>_mpk.tar.gz` under
+  Compiler 3.0.0.2, `Model.compile` accepts unknown keyword arguments through
+  `**kwargs` without an error, so a leftover or misspelled one looks like a
+  setting and changes nothing.
+- It quantizes the published graph or a copy carrying that profile’s precision marks.
+  It writes exactly one `<model-id>_<profile-id>_mpk.tar.gz` under
   `<output-dir>/<component-id>/` for each component, by passing
   `<model-id>_<profile-id>` to the compiler as the model name. A profile with
   several components adds `_<component-id>` to both.
-- It catches `SystemExit` around the quantize and compile calls and raises an
-  error. The Model Compiler can stop a failed quantization or compilation with
-  `SystemExit()`, which ends the process with exit code 0 and leaves no MPK.
+- It runs quantize and compile inside `temporary_build_dir()`, or catches
+  `SystemExit` around them itself. The Model Compiler can stop a failed
+  quantization or compilation with `SystemExit()`, which ends the process with
+  exit code 0 and leaves no MPK:
+
+  ```python
+  # Bad: a fatal compiler error exits 0, and the caller sees success.
+  quantized = loaded.quantize(...)
+  quantized.compile(output_path=str(mpk_dir))
+  # Good: temporary_build_dir() raises RuntimeError for that exit.
+  with temporary_build_dir() as build_dir:
+      quantized = loaded.quantize(...)
+      quantized.compile(output_path=str(build_dir / "mpk"))
+  ```
 - It writes `fidelity.json` in `<output-dir>` when `model.yaml` declares
   `numerical_fidelity`, and stops before compiling when `--fidelity-dataset` is
   missing.
@@ -393,7 +610,46 @@ its components in one invocation named after it. The recipe does this:
 - It never downloads undeclared data. Download, checksum, MPK validation, and
   publication stay in shared tooling, out of model code.
 
-### Quantization in `compile.py`
+## `quantize.py`
+
+`quantize.py` is the one place that shows how a model quantizes. It is a module
+that `compile.py` imports, with no command line. It holds `quantization_config`,
+and for a model with precision marks or Q/DQ overrides, `apply_mixed_precision`
+and `require_mixed_precision`:
+
+```python
+def quantization_config(parameters: dict) -> QuantizationParams:
+    """The Model Compiler's quantization settings for one component's parameters."""
+
+
+def apply_mixed_precision(model: onnx.ModelProto, profile_id: str) -> onnx.ModelProto:
+    """A marked copy of the component's graph for a mixed profile, or the graph unchanged."""
+
+
+def require_mixed_precision(quantized, ...) -> None:
+    """Verify that the Model Compiler kept the marked operations at their requested precision."""
+```
+
+- `quantization_config` takes the component's `parameters` from `model.yaml` and
+  returns its activation and weight formats, calibration method, bias
+  correction, and per-token setting. Each supported precision gets its own
+  explicit branch, and any other value raises an error.
+- `apply_mixed_precision` marks the operations of a region, such as attention,
+  normalization or GELU, to run in another precision (or inserts profile-specific
+  Q/DQ range pairs). It works on a copy, picks regions from the selected
+  component's parameters or the actual profile ID, and returns the graph unchanged
+  for a profile without marks. The published ONNX stays as `convert.py` wrote it.
+  `compile.py` saves the marked copy in its temporary directory before the Model
+  Compiler loads it, and after quantization calls `require_mixed_precision` from
+  `quantize.py` (which imports `QuantizationPrecision` lazily inside the
+  function) to check that the marked operations came out at their precision.
+  `quantize.py` never imports `calibration.py`, `PIL`, `onnxsim`, `onnxruntime`,
+  `afe`, or `sima_utils` at module top level.
+  SegFormer B0's `w8a8_mixed` profile keeps attention, normalization and GELU
+  in BF16 this way, while its `w8a8` profile, with the same precision
+  parameter, has no marks.
+
+### One configuration per precision
 
 One `QuantizationParams` call per precision sets every field that build needs, so a reader sees
 a build's settings in one place. The blocks below show that structure. Each model chooses its own
@@ -437,11 +693,11 @@ calibration_data = convert_data_generator_to_iterable(DataGenerator({InputName(I
 ```
 
 ```python
-# Good
+# Good: compile.py
 calibration_data = None
 if "calibration_samples" in parameters:
-    samples = calibration_images(dataset, int(parameters["calibration_samples"]))
-    calibration_data = convert_data_generator_to_iterable(DataGenerator({InputName(INPUT): samples}))
+    images = prepare_calibration_data(dataset, int(parameters["calibration_samples"]))
+    calibration_data = convert_data_generator_to_iterable(DataGenerator({InputName(INPUT): images}))
 ```
 
 ### Formats and scales
@@ -454,8 +710,8 @@ output channel, and activations never take one per channel.
 | Precision | Activations | Weights |
 |---|---|---|
 | INT8 | asymmetric, one scale per tensor, set by calibration | symmetric, one scale per output channel or per tensor |
-| INT4 | rejected | symmetric blocks with a scale per output channel; BF16 activations only |
-| BF16 | no scale; before an INT8-weight operation, converted to INT8 on each call with one scale per tensor, or per token with `per_token_quant=True` | no scale; BF16 activations only |
+| INT4 | rejected | symmetric blocks with a scale per output channel, BF16 activations only |
+| BF16 | no scale, converted to INT8 on each call before an INT8-weight operation with one scale per tensor or per token with `per_token_quant=True` | no scale, BF16 activations only |
 | INT16 | rejected | rejected |
 
 - A per-token scale comes from the layer's input, one per position: a `[1, 56, 56, 256]`
@@ -464,16 +720,17 @@ output channel, and activations never take one per channel.
   `QuantizationParams(...)` call leaves it off until the build sets it.
 - When a w8a8 transformer loses accuracy, run `--analyse-error`
   ([quantize_compile.md](quantize_compile.md)). Large error in the layers after a
-  LayerNorm points to a few loud activation channels setting their tensor's one scale;
-  w8a16 removes that limit.
+  LayerNorm points to a few loud activation channels setting their tensor's one scale,
+  and w8a16 removes that limit.
 
 ## Reproduce a published model
 
 [Getting started](https://github.com/sima-neat/models/blob/main/docs/getting-started.md)
-walks through YOLO26n `w8a8`. Replace `yolo26n` and `w8a8` for another model or
-variant. Run each command from the root of a clone of the Models repository.
+walks through YOLO26n `w8a8`. For another model, take the build profile,
+conversion outputs, calibration set and fidelity set from that model's
+`model.yaml`, not from YOLO26n (steps 3 and 4 note where they differ). Run each command from the root of a clone of the Models repository.
 The clone must hold the shared modules these commands use, which
-`ls tools/model_inputs tools/model_registry/compile_script.py` confirms. When
+`ls tools/model_inputs tools/model_utils/compile.py` confirms. When
 it prints an error, check out the branch or release this skill came from.
 
 A rebuild matches the published build only when calibration reads the same
@@ -489,6 +746,24 @@ calibration images.
 | Python 3.12 and internet access, for the conversion | `python3.12 --version` |
 | The Model Compiler at the version the repository's [`deps/manifest.json`](https://github.com/sima-neat/models/blob/main/deps/manifest.json) pins under `model-compiler`, active in the compile shell | `python -c 'import afe; print("Model Compiler Python APIs available")'` |
 | A Modalix DevKit with PyNeat, for the measurements | `~/pyneat/bin/python -c 'import pyneat; print(pyneat.__version__)'` |
+
+Once, with the Model Compiler environment active, install the clone's Python
+tools into it from the repository root, and check where Python finds them:
+
+```bash
+python -m pip install --no-deps -e .
+python -c "import model_utils; print(model_utils.__file__)"
+```
+
+The check prints a path under the clone's `tools/model_utils/`. The install
+reads changes from the clone, so the `python` and `model-registry` commands
+below need no `PYTHONPATH`. `--no-deps` leaves the compiler's packages
+unchanged. It also skips `boto3`, which only registry publication uses. The
+install has the same package name, `sima-neat-model-registry`, as the author
+package `sima-cli neat install` puts in that environment: it replaces that
+package, and a later `sima-cli` reinstall replaces it. Run the check again
+after either one. The conversion in step 3 builds its own environment, and the
+DevKit measurements use PyNeat's Python.
 
 1. Pick a build profile declared in `models/yolo26n/model.yaml`.
 2. Get the calibration images. Without SiMa access, create a folder named
@@ -513,37 +788,45 @@ calibration images.
    instead, and pass `"$model"` as `--model` in step 4:
 
    ```bash
-   model="$(PYTHONPATH=tools python -m model_registry fetch models/resnet_50 --json | jq -r .path)"
+   model="$(python -m model_registry fetch models/resnet_50 --json | jq -r .path)"
    ```
 
 4. Compile, with the Model Compiler environment active:
 
    ```bash
-   PYTHONPATH=tools python models/yolo26n/scripts/compile.py \
+   python models/yolo26n/scripts/compile.py \
      --model build/yolo26n/onnx/model.onnx \
      --output-dir build/yolo26n/w8a8 \
      --build-profile w8a8 \
-     --compile-invocation w8a8 \
      --dataset "$calibration"
    ```
 
-   `PYTHONPATH=tools` lets `compile.py` import the `model_registry` package that
-   reads `model.yaml`, and lets `calibration.py` import `model_inputs`. The
-   compiler's summary ends with a line that starts with `Compiled model:`.
+   `compile.py` imports `model_utils` and `model_registry`, which read
+   `model.yaml`, and `calibration.py` imports `model_inputs`, all from the
+   install above. Its last line reads `Compiled MPK:`, followed by the path of
+   `build/yolo26n/w8a8/model/yolo26n_w8a8_mpk.tar.gz`.
 
-   A model that declares `numerical_fidelity`, such as `resnet_50`, also takes
+   To build `w16a16` instead, pass `--build-profile w16a16` with a new output
+   directory, such as `build/yolo26n/w16a16`, and leave out `--dataset`:
+   YOLO26n's `w16a16` reads no calibration images.
+
+   A model that declares `numerical_fidelity` also takes
    `--fidelity-dataset "$fidelity"`. Set `fidelity` to a directory of the
    dataset that `numerical_fidelity.dataset` names, or, with the access step 2
-   names, resolve the registered archive:
+   names, resolve the registered archive. ResNet-50, for example, calibrates
+   and compares on the ImageNet 2012 calibration set (images under
+   `cal2012/`), not on the COCO set of step 2:
 
    ```bash
-   fidelity="$(PYTHONPATH=tools python -m model_registry fetch-fidelity-dataset models/resnet_50 \
+   calibration="$(python -m model_registry fetch-calibration models/resnet_50 \
+     --build-profile w8a8 --component model --json | jq -r .path)"
+   fidelity="$(python -m model_registry fetch-fidelity-dataset models/resnet_50 \
      --build-profile w8a8 --component model --json | jq -r .path)"
    ```
 5. Check the archive:
 
    ```bash
-   PYTHONPATH=tools python -m model_registry verify-mpk build/yolo26n/w8a8/model
+   python -m model_registry verify-mpk build/yolo26n/w8a8/model
    ```
 
    It prints `Valid artifact: yolo26n_w8a8_mpk.tar.gz`.
@@ -557,14 +840,13 @@ credentials. Call `compile.py` with your own conversion outputs instead.
 | What you see | Fix |
 | --- | --- |
 | `No module named 'afe'` | Activate the Model Compiler environment. In the Neat SDK, run `activate-model-compiler`. |
-| `No module named 'model_registry'` or `No module named 'model_inputs'` | Run from the repository root with `PYTHONPATH=tools`. |
+| `No module named 'model_utils'`, `'model_registry'` or `'model_inputs'` | The clone is not installed in the active environment, or a `sima-cli` reinstall replaced it. Activate the Model Compiler environment and repeat the install and check above. |
 | `FileExistsError` from `convert.py` or `compile.py` | Delete the output directory, or name a new one. |
 | `pass one --model per conversion output: <names>` | Pass one `--model` for each name the message lists, as the conversion wrote them. |
 | `pass one --model, the verified ONNX source, not <paths>` | For a model that pins its ONNX, pass that one `.onnx` file. |
 | `model does not exist: <path>` | Pass the ONNX that step 3 wrote or fetched. |
-| `a build profile compiles in one invocation named after it` | Pass the same profile ID as `--build-profile` and `--compile-invocation`. |
-| `unknown build profile` or `model.yaml declares no build profile` | Pass a name from `build_profiles`. |
-| `the INT8 build requires --dataset from dataset-registry` | Pass the calibration archive or directory. |
+| `argument --build-profile: invalid choice` | Pass a name the message lists, from `build_profiles`. |
+| `<build-profile> requires --dataset`, such as `w8a8 requires --dataset` | The build's component declares `calibration_samples`. Pass the calibration dataset in the form the model's `calibration.py` reads. |
 | `dataset does not exist: <path>` | Pass `--dataset` an existing calibration archive or directory. |
 | `cannot select 20 calibration images from 0 cal2017 images` | Put at least 20 images in a folder named `cal2017`. |
 | `model.yaml declares numerical_fidelity; pass --fidelity-dataset` | Pass the dataset that `numerical_fidelity.dataset` names. |

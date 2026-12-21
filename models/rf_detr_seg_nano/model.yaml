@@ -51,8 +51,8 @@ calibrations:
 # Every profile requests on-demand because Spot runners repeatedly lost RF-DETR
 # compiles mid-run (sima-neat/vulcan#298).
 build_profiles:
-  # No w8a8_w16a16: its COCO val2017 mask mAP of 0.3591, on the seeded 2,000 images, is 10.9% below the
-  # published 0.403, more than the 8% that model-registry validate allows. compile.py keeps its recipe.
+  # The previous COCO val2017 mask mAP was 0.3591 on 2,000 seeded images.
+  # That is 12.05% below the FP32 baseline of 0.4083. Requalify before enabling this build.
   # w8a8_w16a16:
   #   calibration_dataset: coco-2017-cal
   #   runner_market: on-demand
@@ -75,7 +75,7 @@ build_profiles:
         parameters: {precision: w16a16, calibration_bins: 2048, calibration_samples: 20}
 
   # No w8a8_mixed_w16a16: w8a16_w8a8_mixed scores 0.3926 mask mAP at 87.2 FPS on CI's DevKit against its
-  # 0.3970 at 61.8 FPS, so it offers no trade-off. compile.py keeps its recipe.
+  # 0.3970 at 61.8 FPS, so it offers no trade-off. quantize.py retains the settings.
   # w8a8_mixed_w16a16:
   #   calibration_dataset: coco-2017-cal
   #   runner_market: on-demand
@@ -141,8 +141,26 @@ reference_metrics:
   dataset: {id: coco-2017, split: val}
   conditions: 312x312
   metrics: {coco_mask_map: 0.403, coco_mask_ap50: 0.630}
-- origin: fp32_baseline
-  script: scripts/fp32_baseline_accuracy.py
-  dataset: {id: coco-2017, split: val}
-  conditions: FP32 ONNX from convert.py on ONNX Runtime CPU; images stretched to 312x312, decoded and scored as accuracy.py does; 5000 val2017 images
-  metrics: {coco_mask_map: 0.4040, coco_mask_ap50: 0.6329, coco_box_map: 0.4929}
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: coco-2017
+    split: val
+  conditions: FP32 ONNX Runtime, 2000 samples, 312x312 Pillow bilinear stretch, ImageNet
+    normalization, 100 proposals, top 100 box-class pairs, threshold 0.001, masks
+    resized bilinearly and cut at logit 0
+  metrics:
+    coco_mask_map: 0.40831325651433187
+    coco_mask_ap50: 0.6367008217117093
+    coco_mask_ap75: 0.4316204022187333
+    coco_mask_ap_small: 0.14416997251356725
+    coco_mask_ap_medium: 0.45814492510272337
+    coco_mask_ap_large: 0.6938787804195619
+    coco_mask_ar1: 0.32279914997078374
+    coco_mask_ar10: 0.5008725752846879
+    coco_mask_ar100: 0.5263031568926568
+    coco_mask_ar_small: 0.24107206643163226
+    coco_mask_ar_medium: 0.6067438222395761
+    coco_mask_ar_large: 0.8029035174471476
+    coco_box_map: 0.49731402335430563
+    coco_box_ap50: 0.684715538137545

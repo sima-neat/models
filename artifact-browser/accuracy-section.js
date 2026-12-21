@@ -1,8 +1,9 @@
 // Accuracy section of the model page: one table of measured scores per dataset, each beside its difference from
-// the baseline or the published score, then coverage and the reference scores.
+// the measured baseline, then coverage and the baseline scores. Published scores are never shown.
 import {
   REFERENCE_ORIGINS, accuracyDisplay, accuracyMetricDisplay, accuracyMetricLabel, comparisonOrigin, datasetName,
   formatAccuracy, formatAccuracyDifference, orderedMetricNames, referenceOrigin, referenceScores, registryArchive,
+  shownReferences,
 } from "./accuracy-metrics.js";
 import { formatDate } from "./metrics.js";
 import { readAccuracy } from "./model-report.js";
@@ -21,8 +22,8 @@ function orderedAccuracyMetrics(metrics) {
   return orderedMetricNames(Object.keys(metrics)).map((name) => [name, metrics[name]]);
 }
 
-// The first accuracy metric of a build's first dataset and the source model's reference score, for the Compare
-// page and the catalog.
+// The first accuracy metric of a build's first dataset and its measured baseline score, for the Compare page and
+// the catalog.
 export function accuracyHeadline(variant) {
   const result = readAccuracy(variant.accuracy);
   if (result.kind !== "supported" || !result.value.datasets.length) return null;
@@ -41,9 +42,9 @@ export function accuracyHeadline(variant) {
   };
 }
 
-// The build profile's accuracy run, with the published and baseline scores on the same dataset.
+// The build profile's accuracy run, with the baseline scores on the same dataset.
 export function accuracyPanel(variant, modelId) {
-  const reference = variant.reference || [];
+  const reference = shownReferences(variant.reference);
   const referenceMarkup = shows.referenceTables ? referenceDisclosures(reference) : "";
   const result = readAccuracy(variant.accuracy);
   if (result.kind === "missing") return referenceAccuracySection(reference, variant);
@@ -123,7 +124,7 @@ function referencePhrase(origin, source) {
     : phrase;
 }
 
-// One published source can cover several metrics. Cite only entries that supplied a visible difference.
+// One baseline entry can cover several metrics. Cite only entries that supplied a visible difference.
 function comparedReferences(label, entries, origin, metrics) {
   const compared = [];
   for (const entry of entries) {
@@ -170,7 +171,7 @@ function comparisonCaption(compared, multipleDatasets) {
 }
 
 // One row per dataset and one column per metric. Each score is followed by its difference from the dataset's
-// reference: the FP32 baseline, or the published score when the model has no baseline there.
+// baseline, when the model has one there.
 function accuracyTable(results, columns) {
   if (!results.length) return "";
   const compared = [];
@@ -190,10 +191,9 @@ function accuracyTable(results, columns) {
   return `<div class="accuracy-table"><table${caption ? ' aria-describedby="accuracy-caption"' : ""}><thead><tr><th scope="col">Dataset</th><th scope="col">Samples</th>${headings}</tr></thead><tbody>${rows}</tbody></table>${caption}</div>`;
 }
 
-// The metrics the accuracy table has no column for. The Published column always shows; a baseline column only
-// when the model has that baseline here.
+// The metrics the accuracy table has no column for, with a Baseline column when the model has a baseline here.
 function additionalMetricTable(metrics, scores, columns) {
-  const origins = Object.keys(REFERENCE_ORIGINS).filter((origin) => origin === "published" || Object.keys(scores[origin]).length);
+  const origins = Object.keys(REFERENCE_ORIGINS).filter((origin) => Object.keys(scores[origin]).length);
   const rows = orderedAccuracyMetrics(metrics).filter(([name]) => !columns.includes(name)).map(([name, value]) => (
     `<tr><th scope="row">${escapeHtml(accuracyMetricLabel(name))}</th><td>${escapeHtml(formatAccuracy(name, value))}</td>${origins.map((origin) => `<td>${escapeHtml(formatAccuracy(name, scores[origin][name]))}</td>`).join("")}</tr>`
   )).join("");
@@ -219,7 +219,7 @@ function referenceDisclosures(reference) {
 // Each reference entry with the dataset and conditions it was measured on, and where it came from.
 function referenceTables(reference) {
   return reference.map((entry) => {
-    const { label } = REFERENCE_ORIGINS[referenceOrigin(entry)] || REFERENCE_ORIGINS.published;
+    const { label } = REFERENCE_ORIGINS[referenceOrigin(entry)];
     const metrics = entry.metrics || {};
     const rows = orderedMetricNames(Object.keys(metrics)).map((name) => (
       `<tr><th scope="row">${escapeHtml(accuracyMetricLabel(name))}</th><td>${escapeHtml(formatAccuracy(name, metrics[name]))}</td></tr>`
@@ -234,11 +234,9 @@ function referenceTables(reference) {
   }).join("");
 }
 
-// A build without an accuracy result still shows its reference scores, each origin under its own explanation.
+// A build without an accuracy result still shows its baseline scores under their explanation.
 const REFERENCE_SCOPES = {
-  published: "The model's authors published these scores for the source model.",
-  baseline: "The baseline script measures the source model on the package's own inputs.",
-  fp32_baseline: "The FP32 source model scores these on the package's own inputs.",
+  baseline: "The model's baseline script scores the source model on the package's own inputs.",
 };
 
 function referenceAccuracySection(reference, variant) {

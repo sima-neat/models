@@ -1,46 +1,36 @@
 #!/usr/bin/env python3
-"""Compile the RAFT-Stereo realtime ONNX that convert.py exported with surgery.py into one Modalix MPK, and measure
-its disparity fidelity.
+"""Compile the converted RAFT-Stereo realtime ONNX into one Modalix MPK and measure its disparity fidelity.
 
-Calibration and numerical fidelity use one seeded order of the scene-flow cal pairs: calibration takes the first pairs,
-and fidelity compares the quantized graph's disparity with the ONNX's on a later span, before the MLA compile, so a
-quantized graph that returns non-finite disparities stops the build early. Fidelity is diagnostic: the log and
-fidelity.json record the difference from the ONNX, and score both disparities against the pairs' true disparity.
+See docs/getting-started.md for setup and commands.
 """
 
 from __future__ import annotations
 
 import gc
-import json
 import logging
-import math
-import os
 import shutil
-import tempfile
 from pathlib import Path
 from typing import Any
 
 import numpy as np
-import onnxruntime as ort
-from afe.apis.defines import (
-    HistogramMSEMethod,
-    InputName,
-    RequantizationMode,
-    bfloat16_scheme,
-    default_quantization,
-    gen2_target,
-    quantization_scheme,
-)
+from afe.apis.defines import InputName, gen2_target
 from afe.apis.loaded_net import load_model
-from afe.apis.model import L2CachingMode
 from afe.core.utils import convert_data_generator_to_iterable
 from afe.load.importers.general_importer import onnx_source
-from model_registry.compile_script import compiler_log_level, component_parameters, parse_arguments, read_mpk_manifest
-from model_registry.fidelity import fidelity_report
+from calibration import prepare_calibration_data, read_pairs, selected_pairs
 from model_registry.model import load_model as load_metadata
-from scene_flow import INPUT, end_point_error, read_pairs, selected_pairs
+from model_utils.compile import (
+    compiler_log_level,
+    component_parameters,
+    find_one_mpk,
+    parse_arguments,
+    temporary_build_dir,
+)
+from quantize import quantization_config
+from scene_flow import INPUT
 from sima_utils.data.data_generator import DataGenerator
-from surgery import INTERFACE, OUTPUT
+from surgery import INTERFACE
+from utils.compile_helpers import audit_mpk, build_fidelity_report, onnx_reference, save_fidelity_report
 
 # Importing afe leaves the root logger at WARNING, so the recipe logs through its own INFO logger.
 LOG = logging.getLogger("raft_stereo_realtime.compile")
@@ -48,104 +38,61 @@ LOG.setLevel(logging.INFO)
 MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = "raft_stereo_realtime"
 COMPONENT_ID = "model"
-# MPK manifests record each public tensor's size in bytes; the MPK keeps the ONNX float32 interface.
-INPUT_BYTES = {INPUT: math.prod(INTERFACE[INPUT]) * 4}
-OUTPUT_BYTES = [math.prod(INTERFACE[OUTPUT]) * 4]
 
 
-def _metadata() -> dict[str, Any]:
-    return load_metadata(MODEL_DIR)
-
-
-def _quantization(parameters: dict[str, Any]) -> Any:
-    precision = parameters["precision"]
-    if precision == "w8a8":
-        activation = quantization_scheme(asymmetric=True, per_channel=False, bits=8)
-        weights = quantization_scheme(asymmetric=False, per_channel=True, bits=8)
-    elif precision == "w16a16":
-        activation = weights = bfloat16_scheme()
-    else:
-        raise ValueError(f"unsupported precision: {precision}")
-    return (
-        default_quantization.with_activation_quantization(activation)
-        .with_weight_quantization(weights)
-        .with_requantization_mode(RequantizationMode.sima)
-        .with_calibration(HistogramMSEMethod(int(parameters["calibration_bins"])))
-        .with_channel_equalization(False)
-        .with_smooth_quant(False)
-        # with_activation_quantization turns per-token quantization on for BF16; these builds do not use it.
-        .with_per_token_quant(False)
-    )
-
-
-def audit_mpk(archive: Path) -> None:
-    """Require the whole network on one MLA segment, with no host code, and the declared interface."""
-    names, manifest = read_mpk_manifest(archive)
-    elfs = [name for name in names if name.endswith(".elf")]
-    shared_objects = [name for name in names if name.endswith(".so") or ".so." in name]
-    plugins = sorted(manifest.get("plugins", []), key=lambda item: item.get("sequence", 0))
-    mla_plugins = [plugin for plugin in plugins if str(plugin.get("processor", "")).upper() == "MLA"]
-    host_plugins = [plugin for plugin in plugins if str(plugin.get("processor", "")).upper() in {"A65", "APU"}]
-    if len(elfs) != 1 or len(mla_plugins) != 1 or shared_objects or host_plugins:
-        raise RuntimeError(
-            f"invalid MPK: MLA={len(mla_plugins)}, ELF={len(elfs)}, host={len(host_plugins)}, "
-            f"shared_objects={shared_objects}"
-        )
-    inputs = {node.get("name"): node.get("size") for node in manifest.get("input_nodes", [])}
-    if inputs != INPUT_BYTES:
-        raise RuntimeError(f"MPK input interface mismatch: {inputs}")
-    outputs = [node.get("size") for node in plugins[-1].get("output_nodes", [])]
-    if outputs != OUTPUT_BYTES:
-        raise RuntimeError(f"MPK output interface mismatch: {outputs}")
-
-
-def quantize(source: Path, profile_id: str, dataset: Path, seed: int) -> Any:
-    """Quantize one build profile on the first calibration pairs of the seeded order."""
+def compile_model(
+    source: Path, output_dir: Path, profile_id: str, dataset: Path | None, fidelity_dataset: Path
+) -> Path:
+    """Quantize the converted graph for one build profile, measure its fidelity, then compile and audit its MPK."""
+    # An unknown build profile fails first, whatever else the invocation lacks.
     parameters = component_parameters(MODEL_DIR, profile_id, COMPONENT_ID)
-    quantization = _quantization(parameters)
-    count = int(parameters["calibration_samples"])
-    frames, _ = read_pairs(dataset, selected_pairs(dataset, seed, 0, count))
-    importer = onnx_source(
-        str(source), shape_dict={INPUT: tuple(INTERFACE[INPUT])}, layout="NCHW", flexible_batch_size=True
-    )
-    loaded = load_model(importer, target=gen2_target)
-    LOG.info("Quantizing %s, calibrating on %d scene-flow cal pairs", parameters["precision"], count)
-    try:
-        return loaded.quantize(
-            calibration_data=convert_data_generator_to_iterable(DataGenerator({InputName(INPUT): frames})),
-            quantization_config=quantization,
-            model_name=f"{MODEL_ID}_{profile_id}",
-            log_level=compiler_log_level(),
+    if dataset is None:
+        raise ValueError("every build calibrates; pass the dataset-registry --dataset")
+    fidelity = load_metadata(MODEL_DIR)["numerical_fidelity"]
+    # Calibration takes the first pairs of the seeded order whose later span fidelity compares.
+    seed = int(fidelity["selection"]["seed"])
+
+    with temporary_build_dir() as build_dir:
+        count = int(parameters["calibration_samples"])
+        frames = prepare_calibration_data(dataset, count, seed)
+        calibration_data = convert_data_generator_to_iterable(DataGenerator({InputName(INPUT): frames}))
+        importer = onnx_source(
+            str(source), shape_dict={INPUT: tuple(INTERFACE[INPUT])}, layout="NCHW", flexible_batch_size=True
         )
-    except SystemExit as error:
-        # AFE reports a failed quantization or compile by raising SystemExit, which would exit with status 0.
-        raise RuntimeError(f"Model Compiler failed to quantize {MODEL_ID} {profile_id}") from error
-
-
-def compile_model(quantized: Any, output_dir: Path, profile_id: str) -> Path:
-    """Compile the quantized graph into the build's MPK and audit it."""
-    component_dir = output_dir / COMPONENT_ID
-    component_dir.mkdir(parents=True, exist_ok=False)
-    with tempfile.TemporaryDirectory(prefix=f"{MODEL_ID}-", dir=os.environ.get("RUNNER_TEMP")) as temporary:
-        build_dir = Path(temporary)
+        loaded = load_model(importer, target=gen2_target)
+        LOG.info("Quantizing %s, calibrating on %d scene-flow cal pairs", parameters["precision"], count)
         try:
-            quantized.compile(
-                output_path=str(build_dir / "mpk"),
-                batch_size=1,
-                compress=True,
+            quantized = loaded.quantize(
+                calibration_data=calibration_data,
+                quantization_config=quantization_config(parameters),
+                model_name=f"{MODEL_ID}_{profile_id}",
                 log_level=compiler_log_level(),
-                tessellate_parameters=None,
-                l2_caching_mode=L2CachingMode.NONE,
             )
         except SystemExit as error:
+            # AFE reports a failed quantization or compile by raising SystemExit, which would exit with status 0.
+            raise RuntimeError(f"Model Compiler failed to quantize {MODEL_ID} {profile_id}") from error
+
+        LOG.info("Measuring numerical fidelity on %d pairs", fidelity["selection"]["samples"])
+        report = measure_fidelity(source, quantized, fidelity_dataset, fidelity, profile_id)
+        LOG.info("Fidelity: %s", report["metrics"][0])
+        save_fidelity_report(output_dir, report)
+
+        # The calibration frames and the float graph are released. Collecting them lowers the compile's peak memory.
+        del frames, calibration_data, importer, loaded
+        gc.collect()
+        try:
+            quantized.compile(output_path=str(build_dir / "mpk"), log_level=compiler_log_level())
+        except SystemExit as error:
             raise RuntimeError(f"Model Compiler failed to compile {MODEL_ID} {profile_id}") from error
-        archives = sorted((build_dir / "mpk").glob("*_mpk.tar.gz"))
-        if len(archives) != 1:
-            raise RuntimeError(f"expected one MPK, found {len(archives)}")
-        # Keep the archive before auditing it, so a rejected MPK stays available for diagnosis.
-        archive = component_dir / archives[0].name
-        shutil.copyfile(archives[0], archive)
-    audit_mpk(archive)
+
+        compiled = find_one_mpk(build_dir / "mpk")
+        # Audit before copying, so a rejected MPK never leaves the temporary build.
+        audit_mpk(compiled)
+        component_dir = output_dir / COMPONENT_ID
+        component_dir.mkdir()
+        archive = component_dir / compiled.name
+        shutil.copyfile(compiled, archive)
+
     return archive
 
 
@@ -156,61 +103,21 @@ def measure_fidelity(
     selection = config["selection"]
     selected = selected_pairs(dataset, int(selection["seed"]), int(selection["offset"]), int(selection["samples"]))
     frames, truths = read_pairs(dataset, selected)
-    reference = ort.InferenceSession(str(source), providers=["CPUExecutionProvider"])
-    compared = []
-    scores: dict[str, list[float]] = {"ONNX": [], "quantized": []}
-    for index, (left, _, _) in enumerate(selected):
-        frame = frames[index : index + 1]
-        expected = reference.run([OUTPUT], {INPUT: frame.transpose(0, 3, 1, 2)})[0].astype(np.float64)
-        outputs = candidate.execute(inputs={InputName(INPUT): frame}, use_jax=True)
-        actual = np.asarray(outputs[0], dtype=np.float64).reshape(expected.shape)
-        compared.append({OUTPUT: (expected, actual)})
-        scores["ONNX"].append(end_point_error(expected, truths[index]))
-        scores["quantized"].append(end_point_error(actual, truths[index]))
-        LOG.info(
-            "Fidelity %s: %.4f px from the ONNX; Scene Flow EPE %.3f px ONNX, %.3f px quantized",
-            left,
-            float(np.mean(np.abs(actual - expected))),
-            scores["ONNX"][-1],
-            scores["quantized"][-1],
-        )
-    onnx_epe, quantized_epe = float(np.mean(scores["ONNX"])), float(np.mean(scores["quantized"]))
-    LOG.info(
-        "Scene Flow EPE on the %d fidelity pairs: %.3f px ONNX, %.3f px quantized (%+.1f%%)",
-        len(selected),
-        onnx_epe,
-        quantized_epe,
-        100 * (quantized_epe / onnx_epe - 1),
-    )
-    return fidelity_report(
-        MODEL_ID,
-        profile_id,
-        config,
-        compared,
-        reference="ONNX source (ONNX Runtime)",
-        candidate="Quantized AFE graph (JAX execute)",
-    )
+    expected = onnx_reference(source, frames)
+    actual = []
+    for index, reference in enumerate(expected):
+        outputs = candidate.execute(inputs={InputName(INPUT): frames[index : index + 1]}, use_jax=True)
+        actual.append(np.asarray(outputs[0], dtype=np.float64).reshape(reference.shape))
+    return build_fidelity_report(MODEL_ID, profile_id, config, selected, truths, expected, actual, LOG)
 
 
 def main() -> int:
     arguments = parse_arguments(__doc__, MODEL_DIR)
-    if arguments.dataset is None:
-        raise ValueError("every build calibrates; pass the dataset-registry --dataset")
     (source,) = arguments.models
-    fidelity = _metadata()["numerical_fidelity"]
-    output_dir = arguments.output_dir
-    seed = int(fidelity["selection"]["seed"])
-    quantized = quantize(source, arguments.build_profile, arguments.dataset, seed)
-    LOG.info("Measuring numerical fidelity on %d pairs", fidelity["selection"]["samples"])
-    report = measure_fidelity(source, quantized, arguments.fidelity_dataset, fidelity, arguments.build_profile)
-    LOG.info("Fidelity: %s", report["metrics"][0])
-    output_dir.mkdir(parents=True, exist_ok=False)
-    (output_dir / "fidelity.json").write_text(
-        json.dumps(report, allow_nan=False, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    archive = compile_model(
+        source, arguments.output_dir, arguments.build_profile, arguments.dataset, arguments.fidelity_dataset
     )
-    # The calibration frames and the float graph are released; collecting them lowers the compile's peak memory.
-    gc.collect()
-    LOG.info("Compiled MPK: %s", compile_model(quantized, output_dir, arguments.build_profile))
+    print(f"Compiled MPK: {archive}", flush=True)
     return 0
 
 
