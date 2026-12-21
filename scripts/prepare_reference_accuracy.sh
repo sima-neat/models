@@ -6,7 +6,9 @@ set -euo pipefail
 [[ "$MODEL_ID" =~ ^[a-z][a-z0-9_]*$ ]]
 [[ "$MODE" =~ ^(datasets|validate|score)$ ]]
 test -f "models/$MODEL_ID/scripts/baseline_accuracy.py"
-nvidia-smi --query-gpu=name,memory.total --format=csv
+if [[ "$MODE" != datasets ]]; then
+  nvidia-smi --query-gpu=name,memory.total --format=csv
+fi
 
 python -m venv "$RUNNER_TEMP/registry"
 export PATH="$RUNNER_TEMP/registry/bin:$PATH"
