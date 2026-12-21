@@ -93,6 +93,11 @@ if [[ -n "$DATASET" ]]; then
   dataset_args+=(--fidelity-dataset "$DATASET")
 fi
 
+# Before replacing an earlier build, import the recipe through --help, so a recipe whose helpers this environment
+# lacks, such as an outdated model_utils, fails with the earlier build intact.
+if [[ -e "$PROFILE_OUTPUT_DIR" ]]; then
+  "$PYTHON" "$MODEL_DIR/scripts/compile.py" --help >/dev/null
+fi
 # compile.py creates the output directory; some recipes refuse one that already exists.
 rm -rf "$PROFILE_OUTPUT_DIR"
 mkdir -p "$(dirname "$PROFILE_OUTPUT_DIR")"

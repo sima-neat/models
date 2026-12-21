@@ -163,7 +163,7 @@
       }
     },
     "reference_metrics": {
-      "description": "Scores the source model's authors published or a baseline script measured on the package's inputs. Record the precision and evaluation protocol in conditions.",
+      "description": "Reference scores beside the measured accuracy: what the source model's authors published (origin published, the default), copied from a pinned page, or what the source model scores on the package's own inputs, measured by the model's baseline script (origin baseline with scripts/baseline_accuracy.py). Record the precision and evaluation protocol in conditions.",
       "type": "array",
       "items": {
         "type": "object", "additionalProperties": false, "required": ["dataset", "conditions", "metrics"],
@@ -171,12 +171,7 @@
           {
             "if": {"properties": {"origin": {"const": "published"}}},
             "then": {"required": ["source"], "not": {"required": ["script"]}},
-            "else": {
-              "required": ["script"], "not": {"required": ["source"]},
-              "if": {"properties": {"origin": {"const": "baseline"}}},
-              "then": {"properties": {"script": {"const": "scripts/baseline_accuracy.py"}}},
-              "else": {"properties": {"script": {"const": "scripts/fp32_baseline_accuracy.py"}}}
-            }
+            "else": {"required": ["script"], "not": {"required": ["source"]}}
           },
           {
             "if": {"required": ["accuracy_gate"], "properties": {"accuracy_gate": {"const": false}}},
@@ -184,9 +179,9 @@
           }
         ],
         "properties": {
-          "origin": {"enum": ["published", "baseline", "fp32_baseline"], "default": "published"},
+          "origin": {"enum": ["published", "baseline"], "default": "published"},
           "source": {"type": "string", "format": "uri", "pattern": "^https://"},
-          "script": {"type": "string"},
+          "script": {"const": "scripts/baseline_accuracy.py"},
           "dataset": {
             "type": "object", "additionalProperties": false, "required": ["id", "split"],
             "properties": {"id": {"$ref": "#/$defs/datasetId"}, "split": {"$ref": "#/$defs/datasetId"}}

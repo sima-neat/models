@@ -75,6 +75,18 @@ jobs:
       - name: Install registry tooling
         run: python -m pip install .
 
+      - name: Check Python formatting and lint on feature branches
+        if: >-
+          github.event_name == 'push' && github.ref_type == 'branch' && !github.event.deleted &&
+          github.ref_name != 'develop' && github.ref_name != 'main' &&
+          !startsWith(github.ref_name, 'release-') && !startsWith(github.ref_name, 'integration/')
+        env:
+          RUFF_OUTPUT_FORMAT: github
+        run: |
+          python -m pip install 'ruff==0.17.4'
+          python scripts/check_python_format.py origin/develop
+          python -m ruff check .
+
       - name: Validate every model and the taxonomy
         run: model-registry validate-models --repository .
 

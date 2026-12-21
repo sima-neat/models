@@ -1,33 +1,21 @@
-"""Export Nemotron 3.5 ASR Streaming's cached encoder, predictor and joiner for 80 ms chunks from the pinned
-checkpoint with surgery.py, with the files the application reads beside them.
+"""Export Nemotron 3.5 ASR Streaming 80 ms cached encoder, predictor, joiner and runtime assets with surgery.py.
 
-Upstream keeps the encoder's streaming memory in Python cache objects, so surgery.py rewrites the model in PyTorch
-before it exports, and writes runtime_config.json. This script then checks the encoder graph against upstream's
-streaming encoder on seeded features with surgery.py's upstream_parity_errors. It writes upstream's tokenizer and
-processor configuration as they are, and the mel filters and analysis window, which the upstream feature extractor
-builds with librosa. Every file is written to a temporary directory beside --output-dir, and only once every check
-passed are the outputs conversion.outputs in model.yaml declares moved into --output-dir, with model.onnx.ext,
-which holds the encoder's weights.
+See docs/getting-started.md for setup and commands.
 """
 
-import argparse
-import shutil
 import tempfile
 from pathlib import Path
 
-import numpy as np
-from model_registry.conversion import conversion_outputs
-from model_registry.fetch import Fetcher
-from model_registry.model import load_and_validate_model
-from surgery import (
-    ENCODED,
-    ENCODER_GRAPH,
-    ENCODER_WEIGHTS_FILE,
-    FRONTEND_FILE,
-    PROCESSOR_CONFIG_FILE,
-    TOKENIZER_FILE,
-    prepare_model,
-    upstream_parity_errors,
+from model_registry.model import conversion_outputs
+from model_utils.convert import fetch_source, parse_arguments
+from surgery import ENCODED, ENCODER_GRAPH, load_checkpoint, prepare_model
+from utils.convert_helpers import (
+    compare_with_upstream,
+    encoder_chunks,
+    parity_features,
+    publish_outputs,
+    upstream_chunks,
+    write_application_files,
 )
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
@@ -43,6 +31,38 @@ ASSETS = (
 )
 SOURCE = ("file_set", CHECKPOINT, sorted([CHECKPOINT, *ASSETS]))
 
+# Bound the threads of PyTorch and ONNX Runtime on a shared compile runner.
+PARITY_THREADS = 2
+PARITY_SEED = 440
+# The second chunk runs on the memory the first one returned, so the check covers non-zero states.
+PARITY_CHUNKS = 2
+# Largest allowed difference between the exported encoder and upstream's streaming encoder on any `encoded` value.
+# Measured 4.2e-7 on chunk 1 and 6.0e-7 on chunk 2 in the Model Compiler environment. The limit is the 320 ms model's,
+# which reaches 3.7e-4 on an Apple M4 Pro host with ONNX Runtime 1.21.1, so it covers another machine's arithmetic.
+PARITY_TOLERANCE = 5e-4
+
+
+def convert(source, output_dir):
+    if output_dir.exists():
+        raise FileExistsError(f"output directory already exists: {output_dir}")
+
+    # The fetched file set holds the checkpoint and its processor files side by side, as transformers loads them.
+    checkpoint_dir = source.parent
+    output_dir.parent.mkdir(parents=True, exist_ok=True)
+
+    # On the output's filesystem, so moving the 2.4 GB of encoder weights into output_dir is a rename.
+    with tempfile.TemporaryDirectory(prefix=f"{output_dir.name}-", dir=output_dir.parent) as temporary:
+        converted_dir = Path(temporary)
+        graphs = prepare_model(checkpoint_dir, converted_dir)
+        parity_errors = compare_outputs(checkpoint_dir, graphs["model"])
+
+        write_application_files(checkpoint_dir, converted_dir)
+        publish_outputs(converted_dir, output_dir, conversion_outputs(MODEL_DIR))
+
+    measured = ", ".join(f"{error:.1e}" for error in parity_errors)
+    encoder_graph = output_dir / ENCODER_GRAPH
+    print(f"Upstream parity check passed: largest {ENCODED} error of consecutive chunks {measured}: {encoder_graph}")
+
 
 def validate_source(source):
     declared = (
@@ -54,67 +74,30 @@ def validate_source(source):
         raise ValueError(f"Expected the Hugging Face file set {SOURCE}, model.yaml declares {declared}")
 
 
-def frontend_arrays(directory):
-    """The mel filters and the analysis window of the upstream feature extractor, as float32 arrays."""
+def compare_outputs(checkpoint_dir, encoder_graph):
+    """Compare the encoder graph with upstream's streaming encoder on the same seeded features over consecutive chunks.
+
+    Raises when they differ by more than PARITY_TOLERANCE, and returns the largest error of each chunk.
+    """
     import torch
-    from transformers import AutoProcessor
 
-    extractor = AutoProcessor.from_pretrained(directory, local_files_only=True).feature_extractor
-    return {
-        "mel_filters": extractor.mel_filters.to(torch.float32).numpy(),
-        # The extractor builds this window inside its STFT call and keeps no copy of it.
-        "window": torch.hann_window(extractor.win_length, periodic=False, dtype=torch.float32).numpy(),
-    }
+    torch.set_num_threads(PARITY_THREADS)
+    model, sizes, _ = load_checkpoint(checkpoint_dir)
+    features = parity_features(sizes, PARITY_CHUNKS, PARITY_SEED)
+    expected = upstream_chunks(model, sizes, features)
+    prompt = model.config.default_prompt_id
 
+    # ONNX Runtime loads the weights again, so the PyTorch copy goes first.
+    del model
+    actual = encoder_chunks(encoder_graph, sizes, features, prompt, PARITY_THREADS)
 
-def write_application_files(checkpoint_dir, converted_dir):
-    """Write upstream's tokenizer and processor configuration as they are, and the log-mel frontend arrays."""
-    for name in (TOKENIZER_FILE, PROCESSOR_CONFIG_FILE):
-        shutil.copyfile(checkpoint_dir / name, converted_dir / name)
-    np.savez(converted_dir / FRONTEND_FILE, **frontend_arrays(checkpoint_dir))
-
-
-def publish_outputs(converted_dir, output_dir):
-    """Move every declared conversion output, and the encoder's external weights, into a new output_dir."""
-    names = [*conversion_outputs(MODEL_DIR), ENCODER_WEIGHTS_FILE]
-    missing = [name for name in names if not (converted_dir / name).is_file()]
-    if missing:
-        raise FileNotFoundError(f"the conversion did not write {', '.join(missing)} in {converted_dir}")
-    output_dir.mkdir()
-    for name in names:
-        (converted_dir / name).rename(output_dir / name)
-
-
-def convert(source, output_dir):
-    if output_dir.exists():
-        raise FileExistsError(f"output directory already exists: {output_dir}")
-    # The fetched file set holds the checkpoint and its processor files side by side, as transformers loads them.
-    checkpoint_dir = source.parent
-    output_dir.parent.mkdir(parents=True, exist_ok=True)
-    # On the output's filesystem, so moving the 2.4 GB of encoder weights into output_dir is a rename.
-    with tempfile.TemporaryDirectory(prefix=f"{output_dir.name}-", dir=output_dir.parent) as temporary:
-        converted_dir = Path(temporary)
-        graphs = prepare_model(checkpoint_dir, converted_dir)
-        parity_errors = upstream_parity_errors(checkpoint_dir, graphs["model"])
-        write_application_files(checkpoint_dir, converted_dir)
-        publish_outputs(converted_dir, output_dir)
-    measured = ", ".join(f"{error:.1e}" for error in parity_errors)
-    encoder_graph = output_dir / ENCODER_GRAPH
-    print(f"Upstream parity check passed: largest {ENCODED} error of consecutive chunks {measured}: {encoder_graph}")
+    return compare_with_upstream(expected, actual, PARITY_TOLERANCE)
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--conversion", default="default", help="conversion entry in model.yaml")
-    parser.add_argument("--output-dir", type=Path, required=True)
-    args = parser.parse_args()
-    conversions = load_and_validate_model(MODEL_DIR).get("conversion", {})
-    if args.conversion not in conversions:
-        parser.error(f"unknown conversion {args.conversion!r}; model.yaml declares: {', '.join(sorted(conversions))}")
-    source = conversions[args.conversion]["source"]
+    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
     validate_source(source)
-    path, *_ = Fetcher().fetch_source(source)
-    convert(path, args.output_dir.resolve())
+    convert(fetch_source(source), output_dir)
 
 
 if __name__ == "__main__":

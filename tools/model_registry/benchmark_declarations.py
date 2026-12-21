@@ -19,11 +19,8 @@ from .errors import ValidationError
 
 BENCHMARK_STAGES = ("performance", "accuracy")
 SCRIPTS = {"performance": "scripts/performance.py", "accuracy": "scripts/accuracy.py"}
-# Host scripts for reference_metrics. No compile or DevKit stage runs them.
-BASELINE_SCRIPTS = {
-    "baseline": "scripts/baseline_accuracy.py",
-    "fp32_baseline": "scripts/fp32_baseline_accuracy.py",
-}
+# Host reference measurements run independently of all build and benchmark stages.
+BASELINE_SCRIPT = "scripts/baseline_accuracy.py"
 ACCURACY_REQUIREMENTS = "scripts/requirements-accuracy.txt"
 PERFORMANCE_REQUIREMENTS = "scripts/requirements-performance.txt"
 DATASET_REQUIREMENTS_DIR = "datasets"
@@ -93,8 +90,12 @@ def _dataset_document(repository: Path, relative: str) -> dict[str, Any]:
         location = ".".join(str(part) for part in errors[0].absolute_path) or relative
         raise ValidationError(f"{path}: {location}: {errors[0].message}")
     unknown = sorted(
-        {name for names in document["required_metrics"].values() for name in names
-         if METRICS.get(name, {}).get("stage") != "accuracy"}
+        {
+            name
+            for names in document["required_metrics"].values()
+            for name in names
+            if METRICS.get(name, {}).get("stage") != "accuracy"
+        }
     )
     if unknown:
         raise ValidationError(f"{path}: requires metrics model_report does not define: {', '.join(unknown)}")
@@ -124,23 +125,25 @@ def validate_benchmark_declarations(model: dict[str, Any], directory: Path) -> N
     declared_samples = {pin["samples"] for pin in datasets.values() if "samples" in pin}
     if benchmark_runner(model) == "pyneat" and len(declared_samples) > 1:
         declared = ", ".join(f"{name}: {pin['samples']}" for name, pin in datasets.items() if "samples" in pin)
-        raise ValidationError(f"{directory}: accuracy datasets declare different samples ({declared}); a PyNeat "
-                              "accuracy.py takes one --limit, so every dataset that declares samples declares the "
-                              "same one")
+        raise ValidationError(
+            f"{directory}: accuracy datasets declare different samples ({declared}); a PyNeat accuracy.py takes one "
+            "--limit, so every dataset that declares samples declares the same one"
+        )
     _validate_reference_metrics(model.get("reference_metrics", []), {pin["id"] for pin in datasets.values()}, directory)
 
 
 def _validate_reference_metrics(entries: list[dict[str, Any]], datasets: set[str], directory: Path) -> None:
     """Each reference score names an accuracy metric, in the metric's unit, at most once per origin and dataset.
 
-    Only one baseline can decide the reference check for a dataset.
+    A baseline is measured on one of the model's accuracy datasets by the model's baseline script, and only one
+    baseline can decide the reference check for a dataset.
     """
     baseline_datasets: set[str] = set()
     seen: set[tuple[str, str, str]] = set()
     for index, entry in enumerate(entries):
         label = f"{directory}: reference_metrics[{index}]"
         origin, dataset = entry.get("origin", "published"), entry["dataset"]["id"]
-        if origin in BASELINE_SCRIPTS:
+        if origin == "baseline":
             if dataset not in datasets:
                 raise ValidationError(f"{label}: the baseline's dataset {dataset} is not an accuracy dataset")
             if dataset in baseline_datasets:
@@ -159,9 +162,10 @@ def _validate_reference_metrics(entries: list[dict[str, Any]], datasets: set[str
 
 
 def reference_metrics_by_model(models: dict[str, dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
-    """Each model's reference scores, keyed by model ID, for the model browser."""
-    return {
-        model_id: model["reference_metrics"]
-        for model_id, model in sorted(models.items())
-        if model.get("reference_metrics")
-    }
+    """Export measured baselines to the browser. Published scores stay in model.yaml."""
+    result = {}
+    for model_id, model in sorted(models.items()):
+        entries = [entry for entry in model.get("reference_metrics", []) if entry.get("origin") == "baseline"]
+        if entries:
+            result[model_id] = entries
+    return result

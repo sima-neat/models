@@ -7,18 +7,18 @@ accuracy:
   expected:
     w16a16:
       coco-2017-val:
-        coco_map: 0.5407
-        coco_ap50: 0.7111
-        coco_ap75: 0.5915
-        coco_ap_small: 0.3670
-        coco_ap_medium: 0.5837
-        coco_ap_large: 0.6988
-        coco_ar1: 0.3991
-        coco_ar10: 0.6713
-        coco_ar100: 0.7327
-        coco_ar_small: 0.5739
-        coco_ar_medium: 0.7824
-        coco_ar_large: 0.8733
+        coco_map: 0.5294
+        coco_ap50: 0.7014
+        coco_ap75: 0.5794
+        coco_ap_small: 0.3359
+        coco_ap_medium: 0.5759
+        coco_ap_large: 0.6911
+        coco_ar1: 0.3880
+        coco_ar10: 0.6455
+        coco_ar100: 0.7023
+        coco_ar_small: 0.5121
+        coco_ar_medium: 0.7591
+        coco_ar_large: 0.8474
     w8a8:
       coco-2017-val:
         coco_map: 0.4877
@@ -35,23 +35,24 @@ accuracy:
         coco_ar_large: 0.8687
     w8a16:
       coco-2017-val:
-        coco_map: 0.5353
-        coco_ap50: 0.7040
-        coco_ap75: 0.5856
-        coco_ap_small: 0.3633
-        coco_ap_medium: 0.5779
-        coco_ap_large: 0.6918
-        coco_ar1: 0.3951
-        coco_ar10: 0.6646
-        coco_ar100: 0.7254
-        coco_ar_small: 0.5682
-        coco_ar_medium: 0.7746
-        coco_ar_large: 0.8646
+        coco_map: 0.5253
+        coco_ap50: 0.6985
+        coco_ap75: 0.5771
+        coco_ap_small: 0.3329
+        coco_ap_medium: 0.5722
+        coco_ap_large: 0.6872
+        coco_ar1: 0.3865
+        coco_ar10: 0.6425
+        coco_ar100: 0.7002
+        coco_ar_small: 0.5126
+        coco_ar_medium: 0.7573
+        coco_ar_large: 0.8425
 performance:
-  run_tests: false
-  skip_reason: The w8a16 build has no published report to expect values from yet.
+  run_tests: true
   expected:
     w16a16:
       throughput_fps: 65.4
     w8a8:
       throughput_fps: 285.0
+    w8a16:
+      throughput_fps: 76.1

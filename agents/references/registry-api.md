@@ -65,11 +65,11 @@ repository. It passes the credentials on stdin the same way.
 | `POST /v1/runs`, then `PUT /v1/runs/{id}/parameters`, `/inputs/{name}`, `/artifacts/{name}`, `/test-results/{suite}/{name}`, `POST /measurements/batch`, `POST /finalize` | yes | `publish`, `publish-package`, `publish-catalog` (documentation), `publish-conversion`, `plan-stages` (compile plan), `publish-selection` (qualification), `publish-report` |
 | `GET /v1/runs/{id}/provenance` | no | `plan-stages` (compile plan), the model browser |
 | `GET /v1/runs/{id}`, `/test-results`, `/artifacts/{name}/content` | no | the model browser |
-| `GET /v1/runs/{id}/artifacts/{name}` | no, or yes under `MODEL_REGISTRY_IAM_READ_API_URL` | conversion fetches, `plan-stages`, `stage-registry-build`, `download-build`, `publish-catalog`, the model browser |
+| `GET /v1/runs/{id}/artifacts/{name}` | no, or yes under `MODEL_REGISTRY_IAM_READ_API_URL` | conversion fetches, `scripts/prepare_reference_graph.py`, `plan-stages`, `stage-registry-build`, `download-build`, `publish-catalog`, the model browser |
 | `GET {repository}/catalogs/{revision}` | no | the model browser |
 | `GET {repository}/catalogs/current?git_ref=` | no | `plan-stages`, `publish-catalog`, `publish-branch-deployment`, `scripts/model_promotion.py`, `check-main-merge`, `plan-promoted-benchmarks`, the model browser |
 | `POST {repository}/catalogs/{revision}/snapshots` | yes | `publish-catalog`, `scripts/model_promotion.py` (benchmark refresh) |
-| `GET {repository}/resolve?run_type=&fingerprint=` | no | `plan-stages`, the model browser |
+| `GET {repository}/resolve?run_type=&fingerprint=` | no | `plan-stages`, `scripts/prepare_reference_graph.py`, the model browser |
 | `GET {repository}/runs`, `/branches` | no | the model browser |
 | `GET {repository}/models/filters`, `POST {repository}/catalog-selections`, `/catalog-selections/default` | read no, write yes | `publish-selection` |
 | `POST {repository}/deployments`, `GET` and `PUT /runs/{id}` and `POST /finalize` under `{repository}/deployments/{id}`, `POST {repository}/branch-deployments` | yes | `publish-candidate`, `publish-branch-deployment` |

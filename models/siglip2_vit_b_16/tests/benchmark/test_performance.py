@@ -1,54 +1,15 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+import json
+import sys
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
 from model_registry.model_tests import measured_shortfalls
-
-
-def test_mpk_arguments_name_exactly_both_encoders(load_script: Callable[[str], ModuleType]) -> None:
-    script = load_script("performance")
-
-    mpks = script.parse_mpks(["image_encoder=/data/image_mpk.tar.gz", "text_encoder=/data/text_mpk.tar.gz"])
-    assert list(mpks) == ["image_encoder", "text_encoder"]
-    with pytest.raises(SystemExit, match="exactly image_encoder=<path> and text_encoder=<path>"):
-        script.parse_mpks(["image_encoder=/data/image_mpk.tar.gz"])
-
-
-def test_the_runner_can_pass_the_package_resources(tmp_path, monkeypatch, load_script) -> None:
-    script = load_script("performance")
-    benchmarked = []
-    monkeypatch.setattr(script, "benchmark_encoders", lambda *arguments: benchmarked.append(arguments))
-    monkeypatch.setattr(
-        "sys.argv",
-        [
-            "performance.py",
-            "--mpk=image_encoder=image.tar.gz",
-            "--mpk=text_encoder=text.tar.gz",
-            f"--dataset=imagenet-2012-val={tmp_path}",
-            f"--output={tmp_path / 'out'}",
-            f"--resources={tmp_path / 'resources'}",
-        ],
-    )
-
-    script.main()
-
-    mpks = {"image_encoder": Path("image.tar.gz"), "text_encoder": Path("text.tar.gz")}
-    assert benchmarked == [(mpks, "imagenet-2012-val", tmp_path, tmp_path / "out")]
-
-
-def test_the_cpu_looks_the_probe_prompt_up_for_the_text_encoder(load_script: Callable[[str], ModuleType]) -> None:
-    script = load_script("performance")
-    prompt = script.load_prompt()
-
-    embeds = script.token_embeddings(prompt)
-    assert embeds.shape == (1, 64, 768)
-    for position, token in enumerate(prompt.token_ids):
-        np.testing.assert_array_equal(embeds[0, position], prompt.rows[token])
 
 
 def test_performance_meets_its_expected_values(
@@ -58,16 +19,20 @@ def test_performance_meets_its_expected_values(
 
 
 def test_performance_records_each_components_execution_plan(performance: dict[str, Any]) -> None:
-    assert list(performance["components"]) == ["image_encoder", "text_encoder"]
+    assert performance["scope"] == "components" and "metrics" not in performance
+    assert set(performance["components"]) == {"image_encoder", "text_encoder"}
     for item in performance["components"].values():
+        assert item["workload"].count("Not timed:") == 1
         plan = item["execution_plan"]
         assert (plan["schema"], plan["schema_version"]) == ("sima.neat.execution_plan", 1)
         assert plan["nodes"] and plan["edges"]
 
 
-def test_image_encoder_execution_plan_takes_the_benchmark_frame(performance: dict[str, Any]) -> None:
+def test_image_encoder_execution_plan_takes_the_prepared_image(performance: dict[str, Any]) -> None:
     edges = performance["components"]["image_encoder"]["execution_plan"]["edges"]
-    assert any(tensor.get("shape") == [1, 720, 1280, 3] for edge in edges for tensor in edge.get("tensors", []))
+    shapes = [tensor.get("shape", []) for edge in edges for tensor in edge.get("tensors", [])]
+    assert any(shape[-3:] == [224, 224, 3] for shape in shapes)
+    assert [1, 720, 1280, 3] not in shapes
 
 
 def test_mla_stats_collected(performance: dict[str, Any]) -> None:
@@ -78,53 +43,111 @@ def test_mla_stats_collected(performance: dict[str, Any]) -> None:
         assert stage_stats["stages"], component_id
 
 
-def test_each_encoder_has_an_independent_core_benchmark(tmp_path, monkeypatch, load_script):
-    script = load_script("performance")
-    image, text = object(), object()
-    monkeypatch.setattr(script, "sample_image", lambda dataset: Path("sample.JPEG"))
-    monkeypatch.setattr(script, "frame_tensor", lambda path: image)
-    monkeypatch.setattr(script, "load_prompt", lambda: "prompt")
-    monkeypatch.setattr(script, "look_up", lambda prompt: text)
-    monkeypatch.setattr(script.pyneat, "BenchmarkOptions", SimpleNamespace)
-    monkeypatch.setattr(
-        script.pyneat,
-        "ModelOptions",
-        lambda: SimpleNamespace(
-            preprocess=SimpleNamespace(
-                resize=SimpleNamespace(), normalize=SimpleNamespace(), color_convert=SimpleNamespace()
-            )
-        ),
-    )
-    measured, combined, saved = [], [], []
+class _Saved(SimpleNamespace):
+    def save(self, path: Path) -> None:
+        Path(path).write_text(json.dumps(vars(self)), encoding="utf-8")
 
-    class Model:
-        def __init__(self, mpk, options):
-            self.mpk, self.options = mpk, options
 
-        def benchmark(self, options):
-            measured.append((self.mpk, self.options, options))
-            return SimpleNamespace(fps=100.0 * len(measured), latency_ms=10.0 / len(measured))
+@pytest.fixture
+def arguments(tmp_path: Path) -> list[str]:
+    """A one-image ImageNet split, and compile output with each MPK in its component folder."""
+    cv2 = pytest.importorskip("cv2")
+    images = tmp_path / "imagenet/val2012"
+    images.mkdir(parents=True)
+    assert cv2.imwrite(str(images / "ILSVRC2012_val_00000001.JPEG"), np.full((480, 640, 3), 200, np.uint8))
+    arguments = ["--dataset", f"imagenet-2012-val={tmp_path / 'imagenet'}", "--output", str(tmp_path / "report")]
+    for role in ("image_encoder", "text_encoder"):
+        mpk = tmp_path / "compiled" / role / f"siglip2_vit_b_16_w16a16_{role}_mpk.tar.gz"
+        mpk.parent.mkdir(parents=True)
+        mpk.touch()
+        arguments += ["--mpk", f"{role}={mpk}"]
+    (tmp_path / "compiled/text_encoder/tokenizer.json").touch()
+    return arguments
 
-    monkeypatch.setattr(script.pyneat, "Model", Model)
-    monkeypatch.setattr(
-        script.model_report, "from_performance", lambda benchmark, models, **kw: (benchmark, models, kw)
-    )
-    monkeypatch.setattr(
-        script.model_report,
-        "from_component_performance",
-        lambda reports: combined.append(reports) or SimpleNamespace(save=saved.append),
-    )
-    script.benchmark_encoders(
-        {"image_encoder": Path("image.tar.gz"), "text_encoder": Path("text.tar.gz")},
-        "imagenet-2012-val",
-        tmp_path,
-        tmp_path / "out",
-    )
-    assert [item[0] for item in measured] == ["image.tar.gz", "text.tar.gz"]
-    assert [item[2].inputs for item in measured] == [[image], [text]]
-    assert measured[0][1].preprocess.kind == script.pyneat.InputKind.Image
-    assert measured[1][1].preprocess.kind == script.pyneat.InputKind.Tensor
-    assert all(options.include_mla_layer_stats and options.include_mla_stage_stats for _, _, options in measured)
-    assert list(combined[0]) == ["image_encoder", "text_encoder"]
-    assert combined[0]["image_encoder"][0].fps != combined[0]["text_encoder"][0].fps
-    assert saved == [tmp_path / "out"]
+
+@pytest.mark.parametrize("image_encoder", ["works", "fails"])
+def test_core_times_each_encoder_alone_on_its_real_prepared_input(
+    tmp_path, load_script, monkeypatch, arguments, image_encoder
+):
+    fixture = Path(__file__).resolve().parents[4] / "tests/fixtures/core-benchmark-report.json"
+    core_report = json.loads(fixture.read_text(encoding="utf-8"))
+    core_fps = {"image_encoder": 100.0, "text_encoder": 200.0}
+    events, frames, core_options = [], [], {}
+    pyneat = MagicMock(__version__="0.6.2", BenchmarkOptions=SimpleNamespace)
+    pyneat.build_info.return_value = {}
+    pyneat.Tensor.from_numpy.side_effect = lambda value, **kwargs: value
+
+    def model(path, options):
+        role = "text_encoder" if "text_encoder" in Path(path).name else "image_encoder"
+
+        def benchmark(options):
+            # Core reads the archive while it measures.
+            assert Path(path).is_file()
+            events.append(f"benchmark {role}")
+            core_options[role] = options
+            return _Saved(**{**core_report, "fps": core_fps[role]})
+
+        component = MagicMock()
+        component.benchmark.side_effect = benchmark
+        component.execution_plan.return_value.to_json.return_value = json.dumps({"model": role})
+        return component
+
+    pyneat.Model.side_effect = model
+    monkeypatch.setitem(sys.modules, "pyneat", pyneat)
+    performance = load_script("performance")
+
+    # test_accuracy.py covers what the class's methods do.
+    encoders = performance.Siglip2VitB16
+    embedding = np.eye(1, encoders.EMBEDDING_SIZE, dtype=np.float32)
+
+    def encode_image(self, image):
+        events.append("image")
+        frames.append(image)
+        if image_encoder == "fails":
+            raise RuntimeError("image encoder failed")
+        return embedding[0]
+
+    def encode_text(self, prompts):
+        assert prompts == [performance.TEXT_PROMPT]
+        events.append("text")
+        return embedding
+
+    for name, stand_in in {
+        "_load_tokenizer": lambda self, path: None,
+        "_load_token_table": lambda self, path: None,
+        "text_inputs": lambda self, prompt: [prompt],
+        "encode_image": encode_image,
+        "encode_text": encode_text,
+        "close": lambda self: events.append("close"),
+    }.items():
+        monkeypatch.setattr(encoders, name, stand_in)
+
+    if image_encoder == "fails":
+        with pytest.raises(RuntimeError, match="image encoder failed"):
+            performance.main(arguments)
+        assert events == ["text", "image", "close"] and not (tmp_path / "report").exists()
+        return
+
+    performance.main(arguments)
+
+    # Both encoders are checked and their runners released before Core times either one.
+    assert events == ["text", "image", "close", "benchmark image_encoder", "benchmark text_encoder"]
+    assert [frame.shape for frame in frames] == [(720, 1280, 3)]
+    for options in core_options.values():
+        assert (options.num_samples, options.min_duration_ms) == (1_000, 60_000)
+        assert options.include_mla_layer_stats and options.include_mla_stage_stats
+    (image_input,), (text_input,) = core_options["image_encoder"].inputs, core_options["text_encoder"].inputs
+    np.testing.assert_array_equal(image_input, encoders.prepare_image(frames[0]))
+    assert text_input == performance.TEXT_PROMPT
+
+    report = json.loads((tmp_path / "report/model-report.json").read_text(encoding="utf-8"))
+    assert report["scope"] == "components" and "metrics" not in report
+    assert set(report["components"]) == {"image_encoder", "text_encoder"}
+    for role, component in report["components"].items():
+        assert component["metrics"]["throughput_fps"] == core_fps[role]
+        assert component["telemetry"] == core_report["telemetry"]
+        assert component["mla_layer_stats"] == core_report["mla_layer_stats"]
+        assert component["mla_stage_stats"] == core_report["mla_stage_stats"]
+        assert component["execution_plan"] == {"model": role}
+    workload = report["components"]["image_encoder"]["workload"]
+    assert "imagenet-2012-val ILSVRC2012_val_00000001.JPEG in a 1280x720 RGB frame" in workload
