@@ -195,7 +195,8 @@ Read the [acceptance bar](../../references/verification.md#the-acceptance-bar) a
     both. Then write the description with
     [`models-write-pr-description`](../models-write-pr-description/SKILL.md). It reports which
     stages ran and where. CI publishes the results. The step is done when every criterion
-    passes or has a reason it does not apply, every local run appears in the description
+    passes, has a reason it does not apply, or needs evidence that only CI or a release can
+    supply and is under `Not verified` with that venue, every local run appears in the description
     labelled local, and every stage not run is under `Not verified`.
 14. Run [`models-review-pr`](../models-review-pr/SKILL.md) in a fresh session or subagent, and give
     it the issue, the target branch, and the description. The step is done when each blocker is

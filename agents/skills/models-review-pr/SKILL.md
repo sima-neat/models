@@ -408,7 +408,8 @@ the introduction says, and check the change against every requirement they state
   checks its main claim rests on, and open the affected pages when a visitor could see a
   difference. Report as a blocker each failed criterion, each `Verification:` claim without an
   observation behind it, and each check the author could have run but left out. The bar is
-  fixed, so a failed criterion stays a blocker however small the change is.
+  fixed: a failed criterion stays a blocker however small the change is, unless `Risk` records
+  it as one of the two fails the bar lets remain.
 - **Local compile.** Each changed build compiled with its runner script in the pinned Model
   Compiler, `verify-artifact` passed, and the compile tests passed on the output. Pull request
   checks compile nothing

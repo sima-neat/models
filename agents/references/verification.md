@@ -24,9 +24,12 @@ skill, in each step's "done when" and in the tables below.
   with the reason. "Mostly", "minor", and "good enough" are a fail.
 - A pass names what you inspected and what you saw. "UI checked and consistent" is not
   evidence and counts as not verified.
-- Fix a fail and repeat the check. Neither the author nor the reviewer can waive it. When
-  the change cannot fix it, stop and ask the user. If the user accepts it, record the failure
-  and that decision under `Risk`.
+- Fix a fail and repeat the check. Neither the author nor the reviewer can waive it. Only two
+  fails may remain:
+  - **On the target branch too.** You ran the same check on the unchanged target branch and saw
+    the same fault. Name the fault, its cause, and that run under `Risk`.
+  - **Accepted by the user.** The change cannot fix it, so you stopped and asked, and the user
+    accepted it. Record the fault and that decision under `Risk`.
 - A check you can run here is never left as not verified. Evidence that only CI, a DevKit, or
   the release can supply goes under `Not verified` with the venue that supplies it.
 - When a criterion looks wrong, apply it as written and propose the correction with evidence.
@@ -35,7 +38,7 @@ skill, in each step's "done when" and in the tables below.
 | Area | Passes only when |
 |---|---|
 | Impact | every changed file maps to the stages, models, and pages it affects, and the user approved each rerun of a model the change is not about |
-| Host checks | every command in step 2 that applies exited 0, or each remaining failure also happens on the unchanged target branch and is named with its cause. Each skipped or deselected test the change relies on is named |
+| Host checks | every command in step 2 that applies exited 0. Each skipped or deselected test the change relies on is named |
 | Published data | every reader of a changed field, endpoint, or file accepts both the new form and the form already published |
 | Browser | every criterion in step 4 passes on every affected page |
 | Report | every claim in the description names its evidence, and nothing unobserved reads as passed |

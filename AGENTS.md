@@ -120,7 +120,7 @@ Read [what a pull request submits](docs/contributing.md). Before you request
 review of any change, run `models-review-pr` on it in a fresh session or subagent.
 
 Before a push, run `models-verify` and meet every criterion of the [acceptance bar](agents/references/verification.md#the-acceptance-bar).
-Its criteria are fixed: a failed one is fixed, never waived. CI publishes the results.
+Its criteria are fixed: only the user can accept a fault the change adds. CI publishes the results.
 
 A pull request runs only `Target Branch Checks` and `PR Sanitization`, on GitHub-hosted
 runners. Every push to a branch of this repository runs `Vulcan Model Orchestrator`. It plans
