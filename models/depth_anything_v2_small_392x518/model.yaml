@@ -101,8 +101,8 @@ reference_metrics:
   conditions: FP32 ONNX Runtime, 654 samples, 518x392 bicubic stretch, per-image scale
     and shift in inverse depth, 10 m cap
   metrics:
-    abs_rel: 0.05519324210215504
-    delta1: 0.9688673300754627
+    abs_rel: 0.05520824868330928
+    delta1: 0.9688435787859906
 
 # The published table, kept for reference and not shown:
 # reference_metrics:
