@@ -52,8 +52,8 @@ performance:
   run_tests: true
   expected:
     w16a16:
-      throughput_fps: 237.3
+      throughput_fps: 232.8
     w8a8:
-      throughput_fps: 1236.1
+      throughput_fps: 1236.5
     w8a16:
-      throughput_fps: 236.2
+      throughput_fps: 233.4

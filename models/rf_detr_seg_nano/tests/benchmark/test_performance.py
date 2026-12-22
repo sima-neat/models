@@ -298,7 +298,8 @@ def test_performance_records_each_components_execution_plan(performance: dict[st
 
 def test_backbone_execution_plan_takes_the_benchmark_frame(performance: dict[str, Any]) -> None:
     (frame,) = performance["components"]["backbone"]["execution_plan"]["edges"][0]["tensors"]
-    assert frame["shape"] == [1, 720, 640, 3]
+    # Core's execution plan reports the configured input_max_width (MAX_ANTIALIASED_WIDTH = 1248).
+    assert frame["shape"] == [1, 720, 1248, 3]
 
 
 def test_mla_stats_collected(performance: dict[str, Any]) -> None:
