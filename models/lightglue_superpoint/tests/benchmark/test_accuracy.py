@@ -6,13 +6,14 @@ from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
 from model_registry.model_tests import measured_shortfalls
 
-# Ground truth for a pairs line: two identity intrinsics and an identity pose.
-IDENTITY = " ".join(["1 0 0 0 1 0 0 0 1"] * 2 + ["1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"])
+# Ground truth for a pairs line: two identity intrinsics and a pose that moves one unit along x.
+GROUND_TRUTH = " ".join(["1 0 0 0 1 0 0 0 1"] * 2 + ["1 0 0 1 0 1 0 0 0 0 1 0 0 0 0 1"])
 
 
 def _write_val(root: Path, images: int) -> Path:
@@ -20,47 +21,45 @@ def _write_val(root: Path, images: int) -> Path:
     consecutive images."""
     names = [f"s/{index}.jpg" for index in range(images)]
     keypoints = np.stack(np.meshgrid(np.linspace(20, 620, 32), np.linspace(20, 460, 16)), -1).reshape(512, 2)
-    for name in names:
+    # Each image sees the points further right, the nearer ones by more, so that every pair has a pose to estimate.
+    step = np.stack([1 + np.arange(512) % 3 / 2, np.zeros(512)], -1)
+    for index, name in enumerate(names):
         directory = root / "val" / Path(name).with_suffix("")
         directory.mkdir(parents=True)
-        np.save(directory / "keypoints.npy", keypoints.astype(np.float32))
+        np.save(directory / "keypoints.npy", (keypoints + index * step).astype(np.float32))
         np.save(directory / "descriptors.npy", np.full((512, 256), 1 / 16, np.float32))
     (root / "annotations").mkdir()
     rows = [f"{name} 1280 960 0 512" for name in names]
     (root / "annotations" / "images.txt").write_text("\n".join(rows) + "\n", encoding="utf-8")
-    pairs = [f"{first} {second} 0 0 {IDENTITY}" for first, second in zip(names, names[1:])]
+    pairs = [f"{first} {second} 0 0 {GROUND_TRUTH}" for first, second in zip(names, names[1:])]
     (root / "annotations" / "pairs_val.txt").write_text("\n".join(pairs) + "\n", encoding="utf-8")
     return root
 
 
-def _diagonal() -> np.ndarray:
-    """An assignment in which each keypoint matches the keypoint of the same index."""
+def _write_val_with_two_usable_pairs(root: Path) -> Path:
+    """Four images in three pairs, where the last image has 511 keypoints, so only the first two pairs are usable."""
+    images = _write_val(root, 4) / "annotations" / "images.txt"
+    rows = images.read_text(encoding="utf-8").replace("s/3.jpg 1280 960 0 512", "s/3.jpg 1280 960 0 511")
+    images.write_text(rows, encoding="utf-8")
+    return root
+
+
+def _diagonal(matches: int = 512) -> np.ndarray:
+    """An assignment in which each of the first keypoints matches the keypoint of the same index."""
     values = np.full((1, 512, 512), 1e-4, np.float32)
-    values[0, np.arange(512), np.arange(512)] = 0.9
+    values[0, np.arange(matches), np.arange(matches)] = 0.9
     return values
 
 
 def test_ground_truth_and_images_read_every_value(tmp_path: Path, load_script: Callable[[str], ModuleType]) -> None:
     script = load_script("accuracy")
     root = _write_val(tmp_path / "yfcc100m-keypoints-val", 2)
-    pairs_file = root / "annotations" / "pairs_val.txt"
 
     ((pair, truth),) = script.read_ground_truth(root).items()
     assert (pair.name0, pair.name1) == ("s/0.jpg", "s/1.jpg")
     np.testing.assert_array_equal(truth.intrinsics0, np.eye(3))
-    np.testing.assert_array_equal(truth.pose, np.eye(4))
+    np.testing.assert_array_equal(truth.pose, [[1, 0, 0, 1], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]])
     assert script.read_images(root)["s/0.jpg"] == script.Image(1280, 960, 0)
-    pairs_file.write_text(pairs_file.read_text(encoding="utf-8").strip() + " 7", encoding="utf-8")
-    with pytest.raises(ValueError, match="39 fields"):
-        script.read_ground_truth(root)
-
-
-def test_mpk_argument_names_exactly_the_model_component(load_script: Callable[[str], ModuleType]) -> None:
-    script = load_script("accuracy")
-
-    assert script.parse_mpks(["model=/data/lightglue_mpk.tar.gz"]) == Path("/data/lightglue_mpk.tar.gz")
-    with pytest.raises(SystemExit, match="exactly model=<path>"):
-        script.parse_mpks(["matcher=/data/lightglue_mpk.tar.gz"])
 
 
 def test_pose_auc_integrates_the_recall_of_the_pose_errors(load_script: Callable[[str], ModuleType]) -> None:
@@ -139,47 +138,131 @@ def test_keypoints_return_to_the_original_image_pixels(rotation: int, load_scrip
     np.testing.assert_allclose(script.original_pixels(points.astype(np.float64), image), stretched * [2, 3])
 
 
-def test_the_mpk_takes_each_input_as_one_row_in_ev74_memory_and_scores_every_pair(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+def _assignment(encoding0: np.ndarray, *others: np.ndarray) -> list[np.ndarray]:
+    """A diagonal assignment whose match count follows the pair's first input, so that one pair scored with another
+    pair's output changes the result."""
+    return [_diagonal(int(np.abs(encoding0).sum() * 7) % 512)]
+
+
+def _pyneat(pyneat_runners: Callable, predict: Callable[..., list[np.ndarray]]) -> list:
+    """The shared PyNeat stand-in, accepting the memory option inference.py names for each input."""
+    runners = pyneat_runners(predict)
+    return runners
+
+
+def test_queued_pairs_match_the_synchronous_path_in_pair_order(
+    tmp_path: Path, pyneat_runners: Callable, load_script: Callable[[str], ModuleType], matcher_dir: Path
+) -> None:
+    _pyneat(pyneat_runners, _assignment)
+    script, inference = load_script("accuracy"), load_script("inference")
+    root = _write_val(tmp_path / "yfcc100m-keypoints-val", 8)
+    pairs = script.usable_pairs(root)
+
+    with inference.LightglueSuperpoint(matcher_dir) as matcher:
+
+        def match_indices(image_a, image_b):
+            features_a, features_b = (inference.Features(*image, image_size=(640, 480)) for image in (image_a, image_b))
+            return matcher.infer(features_a, features_b).indices
+
+        expected = list(script.matched_pairs(root, pairs, match_indices))
+        options = SimpleNamespace(queue_depth=script.QUEUE_DEPTH)
+        with script.RunnerQueue(matcher.model, options) as queue:
+            queued_pairs = list(script.predict(matcher, root, pairs, queue))
+
+    # Every pair gets its own match count, so an output paired with the wrong pair would show.
+    assert len({len(indices) for _, _, indices in expected}) == len(pairs) == 7
+    assert [pair for pair, _, _ in queued_pairs] == pairs
+    for (_, keypoints, indices), (_, expected_keypoints, expected_indices) in zip(queued_pairs, expected, strict=True):
+        np.testing.assert_array_equal(indices, expected_indices)
+        np.testing.assert_array_equal(keypoints, expected_keypoints)
+
+
+def test_main_scores_a_seeded_sample_of_the_usable_pairs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pyneat_runners: Callable, load_script: Callable[[str], ModuleType]
+) -> None:
+    monkeypatch.setitem(sys.modules, "models.superpoint.scripts.inference", None)
+    runners = _pyneat(pyneat_runners, lambda *inputs: [_diagonal()])
+    script, calibration = load_script("accuracy"), load_script("calibration")
+    root = _write_val_with_two_usable_pairs(tmp_path / "yfcc100m-keypoints-val")
+    mpk = tmp_path / "m.tar.gz"
+    mpk.touch()
+    dataset = f"yfcc100m-keypoints-val={tmp_path}"
+    output = tmp_path / "out"
+
+    assert script.main(["--mpk", f"model={mpk}", "--dataset", dataset, "--output", str(output), "--limit", "1"]) == 0
+
+    # The seeded draw, not the first usable pair, reaches the matcher as calibration prepares it.
+    expected = calibration.matcher_inputs(script.features(root, "s/1.jpg"), script.features(root, "s/2.jpg"))
+    (inputs,) = runners[0].inputs
+    for array, value in zip(inputs, expected.values(), strict=True):
+        np.testing.assert_array_equal(array, value)
+    report = json.loads((output / "model-report.json").read_text(encoding="utf-8"))
+    result = report["datasets"]["yfcc100m-keypoints-val"]
+    assert set(result["metrics"]) == {"pose_auc_5", "pose_auc_10", "pose_auc_20"}
+    assert (result["evaluated_samples"], result["available_samples"]) == (1, 2)
+    assert result["details"]["mean_matches"] == 512
+
+
+def test_score_fails_when_fewer_pairs_were_matched_than_sampled(
+    tmp_path: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
     script = load_script("accuracy")
-    _write_val(tmp_path / "yfcc100m-keypoints-val", 3)
-    pyneat = sys.modules["pyneat"]
-    monkeypatch.setattr(pyneat.Tensor, "from_numpy", lambda array, **options: (array, options))
-    runner = pyneat.Model.return_value.build.return_value
-    runner.run.side_effect = lambda tensors, timeout_ms: [SimpleNamespace(to_numpy=lambda copy: _diagonal())]
-    reports: list[dict] = []
-    monkeypatch.setattr(script.model_report, "from_accuracy", lambda datasets: (
-        reports.append(datasets) or SimpleNamespace(save=lambda output: None, document={"datasets": datasets})
-    ))
-    dataset = f"yfcc100m-keypoints-val={tmp_path}"
+    root = _write_val(tmp_path / "yfcc100m-keypoints-val", 3)
+    pairs = script.usable_pairs(root)
+    matched = script.matched_pairs(root, pairs[:1], lambda a, b: np.empty((0, 2), int))
 
-    assert script.main(["--mpk", "model=m.tar.gz", "--dataset", dataset, "--output", "out"]) == 0
-
-    # The runner is built once, on the first pair, and runs both pairs.
-    pyneat.Model.return_value.build.assert_called_once()
-    assert runner.run.call_count == 2
-    tensors = runner.run.call_args.args[0]
-    assert [array.shape for array, _ in tensors] == [(1, 1, 512, 128), (1, 1, 512, 256)] * 2
-    assert all(options == {"copy": True, "memory": pyneat.TensorMemory.EV74} for _, options in tensors)
-    ((dataset_id, result),) = reports[0].items()
-    assert dataset_id == "yfcc100m-keypoints-val"
-    assert set(result["metrics"]) == {"pose_auc_5", "pose_auc_10", "pose_auc_20"}
-    assert (result["evaluated_samples"], result["details"]["mean_matches"]) == (2, 512)
+    with pytest.raises(RuntimeError, match="scored 1 of 2 pairs"):
+        script.score(root, pairs, matched)
 
 
-def test_the_fp32_baseline_scores_the_onnx_with_the_accuracy_scripts_evaluation(
+@pytest.mark.parametrize("scorers", [1, 2])
+def test_each_pair_keeps_its_own_score_with_any_number_of_scorer_threads(
+    scorers: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    script = load_script("accuracy")
+    root = _write_val(tmp_path / "yfcc100m-keypoints-val", 8)
+    # Seven pairs, more than either queue holds, each with its own number of matches.
+    match_counts = [100, 400, 0, 300, 50, 512, 200]
+    indices = [np.column_stack([np.arange(count)] * 2) for count in match_counts]
+    pairs, outputs = script.usable_pairs(root), iter(indices)
+    images, truths = script.read_images(root), script.read_ground_truth(root)
+    monkeypatch.setattr(script, "SCORERS", scorers)
+
+    scored = list(script.pair_errors(root, script.matched_pairs(root, pairs, lambda a, b: next(outputs))))
+
+    assert [matched for _, matched in scored] == match_counts
+    alone = [
+        script.pair_error(
+            images,
+            pair,
+            truths[pair],
+            (script.features(root, pair.name0)[0], script.features(root, pair.name1)[0]),
+            matched,
+        )
+        for pair, matched in zip(pairs, indices)
+    ]
+    np.testing.assert_array_equal(scored, alone)
+
+
+def _converted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, baseline: ModuleType, session: Any) -> Path:
+    """A converted directory whose model.onnx opens as session."""
+    converted = tmp_path / "converted"
+    converted.mkdir()
+    (converted / "model.onnx").touch()
+    session.get_providers = lambda: ["CPUExecutionProvider"]
+    monkeypatch.setattr(baseline.onnx_baseline, "open_session", lambda graph: session)
+    return converted
+
+
+def test_the_baseline_scores_the_onnx_with_the_accuracy_scripts_evaluation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
 ) -> None:
-    baseline = load_script("fp32_baseline_accuracy")
+    baseline = load_script("baseline_accuracy")
     _write_val(tmp_path / "yfcc100m-keypoints-val", 3)
     feeds: list[dict[str, np.ndarray]] = []
     names = ["encoding0", "descriptors0", "encoding1", "descriptors1"]
 
     class Session:
-        def __init__(self, path: str, providers: list[str]) -> None:
-            assert providers == ["CPUExecutionProvider"]
-
         def get_inputs(self) -> list[SimpleNamespace]:
             return [SimpleNamespace(name=name) for name in names]
 
@@ -187,37 +270,40 @@ def test_the_fp32_baseline_scores_the_onnx_with_the_accuracy_scripts_evaluation(
             feeds.append(inputs)
             return [_diagonal().reshape(1, 512, 1, 512)]
 
-    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(InferenceSession=Session))
-    output = tmp_path / "fp32-baseline.json"
-    arguments = ["--onnx", "model.onnx", "--dataset", f"yfcc100m-keypoints-val={tmp_path}", "--output", str(output)]
+    converted = _converted(tmp_path, monkeypatch, baseline, Session())
+    output = tmp_path / "results"
+    dataset = f"yfcc100m-keypoints-val={tmp_path}"
+    arguments = ["--model-dir", str(converted), "--dataset", dataset, "--output", str(output)]
 
     assert baseline.main(arguments) == 0
 
-    result = json.loads(output.read_text(encoding="utf-8"))
-    assert (result["dataset"], result["pairs"], result["mean_matches"]) == ("yfcc100m-keypoints-val", 2, 512)
-    assert set(result["metrics"]) == {"pose_auc_5", "pose_auc_10", "pose_auc_20"}
+    result = json.loads((output / "reference.json").read_text(encoding="utf-8"))
+    assert (result["evaluated_samples"], result["available_samples"]) == (2, 2)
+    (reference,) = result["reference_metrics"]
+    assert set(reference["metrics"]) == {"pose_auc_5", "pose_auc_10", "pose_auc_20"}
+    assert "512.0 per pair" in reference["conditions"]
     # The ONNX gets the matcher's inputs channels-first, not channels-last as the MPK does.
     assert [{name: value.shape for name, value in inputs.items()} for inputs in feeds] == [
-        {"encoding0": (1, 128, 1, 512), "descriptors0": (1, 256, 1, 512), "encoding1": (1, 128, 1, 512),
-         "descriptors1": (1, 256, 1, 512)}] * 2
-    names.reverse()
-    with pytest.raises(SystemExit, match="expected"):
-        baseline.main(arguments)
+        {
+            "encoding0": (1, 128, 1, 512),
+            "descriptors0": (1, 256, 1, 512),
+            "encoding1": (1, 128, 1, 512),
+            "descriptors1": (1, 256, 1, 512),
+        }
+    ] * 2
 
 
-def test_the_fp32_baseline_reads_the_onnxs_assignment_with_image_0_keypoints_as_rows(
+def test_the_baseline_reads_the_onnxs_assignment_with_image_0_keypoints_as_rows(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
 ) -> None:
-    baseline = load_script("fp32_baseline_accuracy")
+    baseline = load_script("baseline_accuracy")
     _write_val(tmp_path / "yfcc100m-keypoints-val", 2)
-    assignment = np.arange(512 * 512, dtype=np.float32).reshape(512, 512)
+    assignment = np.zeros((512, 512), np.float32)
+    assignment[2, 15] = 0.9
 
     class Session:
-        def __init__(self, path: str, providers: list[str]) -> None:
-            pass
-
         def get_inputs(self) -> list[SimpleNamespace]:
-            return [SimpleNamespace(name=name) for name in baseline.INPUT_SHAPES]
+            return [SimpleNamespace(name=name) for name in baseline.calibration.INPUT_SHAPES]
 
         def run(self, outputs: None, inputs: dict[str, np.ndarray]) -> list[np.ndarray]:
             # The ONNX writes entry (i, j) at [0, j, 0, i].
@@ -225,19 +311,87 @@ def test_the_fp32_baseline_reads_the_onnxs_assignment_with_image_0_keypoints_as_
 
     returned: list[np.ndarray] = []
 
-    def evaluate(root: Path, pairs: list, assignment_of: Callable) -> tuple[dict[str, float], float]:
-        returned.append(assignment_of({name: np.zeros(shape, np.float32)
-                                       for name, shape in baseline.INPUT_SHAPES.items()}))
+    def evaluate(root: Path, pairs: list, match_indices: Callable) -> tuple[dict[str, float], float]:
+        first, second = pairs[0].name0, pairs[0].name1
+        image_a = baseline.accuracy.features(root, first)
+        image_b = baseline.accuracy.features(root, second)
+        returned.append(match_indices(image_a, image_b))
         return {}, 0.0
 
-    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(InferenceSession=Session))
+    converted = _converted(tmp_path, monkeypatch, baseline, Session())
     monkeypatch.setattr(baseline.accuracy, "evaluate", evaluate)
-    output = tmp_path / "fp32-baseline.json"
+    dataset = f"yfcc100m-keypoints-val={tmp_path}"
+    arguments = ["--model-dir", str(converted), "--dataset", dataset, "--output", str(tmp_path)]
 
-    baseline.main(["--onnx", "model.onnx", "--dataset", f"x={tmp_path}", "--output", str(output)])
+    baseline.main([*arguments, "--validate-only"])
 
-    np.testing.assert_array_equal(returned, [assignment])
+    np.testing.assert_array_equal(returned, [[[2, 15]]])
 
 
 def test_accuracy_meets_its_expected_values(accuracy: dict[str, Any], model_dir: Path, build_profile: str) -> None:
     assert measured_shortfalls(model_dir, "accuracy", build_profile, accuracy) == []
+    assert accuracy["datasets"]["yfcc100m-keypoints-val"]["evaluated_samples"] == 3978
+
+
+@pytest.fixture
+def matcher_dir(tmp_path: Path) -> Path:
+    folder = tmp_path / "matcher"
+    folder.mkdir()
+    (folder / "lightglue_superpoint_w8a8_mixed_mpk.tar.gz").touch()
+    return folder
+
+
+def test_cli_prints_the_mutual_matches_of_the_paired_extractors_keypoints(
+    load_script: Callable[[str], ModuleType],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    matcher_dir: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    cv2 = pytest.importorskip("cv2")
+    # Reload the actual paired extractor with this test's PyNeat module and restore the old import on exit.
+    module = "models.superpoint.scripts.inference"
+    monkeypatch.setitem(sys.modules, module, None)
+    monkeypatch.delitem(sys.modules, module)
+    script, calibration = load_script("inference"), load_script("calibration")
+    pyneat = script.pyneat
+    extractor_dir = tmp_path / "extractor"
+    extractor_dir.mkdir()
+    (extractor_dir / "superpoint_w8a8_mpk.tar.gz").touch()
+    images = [tmp_path / "a.png", tmp_path / "b.png"]
+    # A landscape and a portrait image, so neither one's size covers both.
+    for path, value, size in zip(images, (20, 70), ((800, 1600), (1500, 700)), strict=True):
+        assert cv2.imwrite(str(path), np.full((*size, 3), value, np.uint8))
+    # SuperPoint finds 512 keypoints at (20, 20) in image A and at (70, 70) in image B.
+    results = []
+    for value in (20, 70):
+        decoded = MagicMock()
+        decoded.keypoints.to_numpy.return_value = np.full((512, 2), value, np.float32)
+        decoded.scores.to_numpy.return_value = np.ones(512, np.float32)
+        decoded.descriptors.to_numpy.return_value = np.full((512, 256), 1 / 16, np.float32)
+        results.append([decoded])
+    pyneat.decode_superpoint.side_effect = results
+    pyneat.Tensor.from_numpy.side_effect = lambda array, **options: array
+    assignment = np.zeros((512, 512), np.float32)
+    assignment[2, 511] = 0.8
+    assignment[5, 511] = 0.5  # Only the stronger pair is mutual.
+    assignment[6, 8] = 0.1  # Exactly the threshold.
+    assignment[511, 12] = 0.4
+    extractor, matcher = MagicMock(), MagicMock()
+    matcher.build.return_value.run.return_value = [SimpleNamespace(to_numpy=lambda copy: assignment.copy())]
+    pyneat.Model.side_effect = lambda path, options: extractor if Path(path).parent == extractor_dir else matcher
+
+    args = ["--model-package-dir", str(extractor_dir), str(matcher_dir), "--input", *map(str, images)]
+    assert script.main(args) == 0
+
+    # Two mutual matches above the threshold: (2, 511) and (511, 12).
+    assert capsys.readouterr().out == "matches=2\n"
+    options = pyneat.Model.call_args_list[0].args[1]
+    assert (options.top_k, options.superpoint.profile) == (512, pyneat.SuperPointProfile.LightGlueV1)
+    assert (options.preprocess.input_max_width, options.preprocess.input_max_height) == (1600, 1500)
+    first, second = extractor.build.return_value.run.call_args_list
+    assert first.args[0][0].mean() < second.args[0][0].mean()
+    encoding_a, _, encoding_b, _ = matcher.build.return_value.run.call_args.args[0]
+    for value, encoding in ((20, encoding_a), (70, encoding_b)):
+        points = np.full((512, 2), value, np.float32)
+        np.testing.assert_array_equal(encoding[0, 0], calibration.encoding(calibration.normalized(points)))

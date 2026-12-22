@@ -1,13 +1,15 @@
 """GenAI measurement boundaries and registered compilation reuse."""
 
+import ast
 import json
 import os
 import signal
-import sys
 from pathlib import Path
 
 import pytest
+from model_registry.benchmark_declarations import benchmark_runner
 from model_registry.errors import ValidationError
+from model_registry.model import load_model
 from model_registry.report_publication import check_report
 from model_report import from_generation
 from model_report import generation_benchmark as bench
@@ -16,6 +18,22 @@ from model_report.board_telemetry import summarize
 from tests.test_report_publication import publish, registered_build
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+
+def test_genai_performance_scripts_of_one_kind_share_their_code():
+    """Every ordinary LLM and VLM runs the same performance.py code, and so does every speculative one."""
+    codes = {}
+    for manifest in sorted(ROOT.glob("models/*/model.yaml")):
+        model = load_model(manifest.parent)
+        if "performance" not in model or benchmark_runner(model) != "mole":
+            continue
+        speculative = any(profile.get("benchmark_baseline") for profile in model["build_profiles"])
+        module = ast.parse((manifest.parent / "scripts/performance.py").read_text(encoding="utf-8"))
+        codes.setdefault(speculative, set()).add(ast.dump(ast.Module(body=module.body[1:], type_ignores=[])))
+    assert set(codes) == {False, True}
+    assert all(len(code) == 1 for code in codes.values())
+    assert all("measure" in next(iter(code)) for code in codes.values())
 
 
 def text_workload(length):
@@ -91,11 +109,10 @@ def test_a_terminated_benchmark_exits_through_its_finally_blocks(monkeypatch, tm
             stopped.append(True)
 
     monkeypatch.setattr(bench, "run_benchmark", run_benchmark)
-    monkeypatch.setattr(sys, "argv", ["performance.py", "--deployment", str(tmp_path), "--output", str(tmp_path)])
     previous = signal.getsignal(signal.SIGTERM)
     try:
         with pytest.raises(SystemExit) as exit_request:
-            bench.main()
+            bench.measure(tmp_path, tmp_path)
     finally:
         signal.signal(signal.SIGTERM, previous)
 
@@ -444,17 +461,18 @@ def test_declared_baseline_stages_its_deployment_and_records_the_compilation(mon
     assert receipt["samples"] == {"text": 50}
 
 
-def test_speculative_main_reads_the_samples_from_the_baseline_receipt(monkeypatch, tmp_path):
+def test_speculative_measure_reads_the_samples_from_the_baseline_receipt(monkeypatch, tmp_path):
     calls = []
     monkeypatch.setattr(bench, "run_benchmark", lambda *args: calls.append(args))
     receipt = tmp_path / "benchmark-baseline.json"
     receipt.write_text(json.dumps({"deployment": "baseline", "samples": {"text": 50, "image": 25}}))
     monkeypatch.setenv("DATASET_DIR", str(tmp_path))
-    monkeypatch.setattr(sys, "argv", ["performance.py", "--deployment", str(tmp_path), "--output", str(tmp_path),
-                                      "--baseline", str(receipt)])
     monkeypatch.setattr(os, "environ", dict(os.environ))
-
-    bench.main()
+    previous = signal.getsignal(signal.SIGTERM)
+    try:
+        bench.measure(tmp_path, tmp_path, receipt)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
 
     assert calls[0][4] == {"text": 50, "image": 25}
 

@@ -60,14 +60,38 @@ build_profiles:
         parameters: {precision: w8a16}
 
 accuracy:
-  # The reference uses padded rectangular batches; accuracy.py runs a square 640x640 input.
   datasets:
   - {id: coco-2017, variant: val, sha256: a40de1caf42b47c5a8976eb97efe3c83f3a41337c4d16d318eb15d65c293f2da, size_bytes: 898368520}
 
 performance: {}
 
+# The published score uses rectangular batches. This evaluation uses square letterboxing
+# and selects one class per cell to match the DevKit's BoxDecode settings.
 reference_metrics:
-- source: https://github.com/ultralytics/ultralytics/blob/f2d3aed634a5b0e4828024718d4a61ab2f83fb19/docs/en/models/yolo26.md
-  dataset: {id: coco-2017, split: val}
-  conditions: 640x640, NMS-free one-to-one head
-  metrics: {coco_map: 0.478}
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: coco-2017
+    split: val
+  conditions: FP32 ONNX Runtime, 5000 samples, 640x640 letterbox, one class per cell,
+    top 300, threshold 0.001, no NMS
+  metrics:
+    coco_map: 0.46566140719775406
+    coco_ap50: 0.6316709822485657
+    coco_ap75: 0.5085372373310781
+    coco_ap_small: 0.28516643600382857
+    coco_ap_medium: 0.5106255961314663
+    coco_ap_large: 0.6369846342073068
+    coco_ar1: 0.3564815828524466
+    coco_ar10: 0.5888713966109633
+    coco_ar100: 0.6460306406665657
+    coco_ar_small: 0.4476497895735615
+    coco_ar_medium: 0.6956186194280249
+    coco_ar_large: 0.8066052073424451
+
+# The published table, kept for reference and not shown:
+# reference_metrics:
+# - source: https://github.com/ultralytics/ultralytics/blob/f2d3aed634a5b0e4828024718d4a61ab2f83fb19/docs/en/models/yolo26.md
+#   dataset: {id: coco-2017, split: val}
+#   conditions: 640x640, NMS-free one-to-one head
+#   metrics: {coco_map: 0.478}
