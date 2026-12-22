@@ -17,8 +17,8 @@ One 256×256×3 (height, width, channel) RGB image, normalized with the ImageNet
 
 Preprocessing:
 
-1. Divide by 255.
-2. Resize to 256×256 with bicubic resampling, without keeping the aspect ratio.
+1. Resize to 256×256 with bicubic resampling, without keeping the aspect ratio.
+2. Divide by 255.
 3. Subtract (0.485, 0.456, 0.406) and divide by (0.229, 0.224, 0.225).
 
 ## Outputs

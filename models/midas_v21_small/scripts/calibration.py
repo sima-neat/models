@@ -1,9 +1,16 @@
-"""MiDaS v2.1 Small preprocessing and NYU Depth V2 sample selection, shared by compile.py and accuracy.py."""
+"""MiDaS v2.1 Small calibration and fidelity preprocessing and NYU Depth V2 sample selection for compile.py.
+
+compile.py wraps the array prepare_calibration_data returns for the Model Compiler, and compares the quantized graph
+with the ONNX on fidelity_samples. Both keep MiDaS's own unclamped float transform. baseline_accuracy.py shares only
+the input size and normalization constants, and clamps the resized pixels as Neat does.
+"""
 
 from __future__ import annotations
 
 import random
+from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 import numpy as np
 from model_inputs.images import image_names, read_images
@@ -44,14 +51,32 @@ def split_names(dataset: Path, split: str) -> list[str]:
     return names
 
 
-def calibration_samples(dataset: Path, count: int) -> np.ndarray:
-    """A seeded sample of the calibration images, preprocessed and stacked in NHWC order."""
+def prepare_calibration_data(dataset: Path, sample_count: int) -> np.ndarray:
+    """A seeded sample of the calibration images, preprocessed and stacked in NHWC order.
+
+    The ONNX input is NCHW. The Model Compiler takes calibration data channels-last.
+    """
+    names = calibration_names(dataset, sample_count)
+    images = read_images(dataset, names)
+
+    return np.stack([preprocess_image(images[name]) for name in names])
+
+
+def calibration_names(dataset: Path, count: int) -> list[str]:
+    """A seeded sample of count calibration images, in sampling order."""
     names = split_names(dataset, CALIBRATION_SPLIT)
     if count > len(names):
         raise ValueError(f"calibration requires {count} images, but {dataset} has {len(names)}")
-    selected = random.Random(CALIBRATION_SEED).sample(names, count)
-    images = read_images(dataset, selected)
-    return np.stack([preprocess_image(images[name]) for name in selected])
+
+    return random.Random(CALIBRATION_SEED).sample(names, count)
+
+
+def fidelity_samples(dataset: Path, selection: Mapping[str, Any]) -> list[np.ndarray]:
+    """The preprocessed calibration images that model.yaml's numerical_fidelity selection declares, HWC float32."""
+    names = fidelity_names(dataset, int(selection["seed"]), int(selection["offset"]), int(selection["samples"]))
+    images = read_images(dataset, names)
+
+    return [preprocess_image(images[name]) for name in names]
 
 
 def fidelity_names(dataset: Path, seed: int, offset: int, samples: int) -> list[str]:

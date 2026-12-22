@@ -78,14 +78,15 @@ performance: {}
 
 # No published score is comparable to this package: the MiDaS README reports NYU Depth V2 delta1 only as an error,
 # at the image's own aspect ratio, and this package takes a 256x256 image without keeping it. The builds compare with
-# the FP32 baseline instead, which scripts/fp32_baseline_accuracy.py measures on this package's own inputs, on the
-# ONNX convert.py writes (surgery.py's compile-time rewrite is exact).
+# the FP32 baseline instead, which scripts/baseline_accuracy.py measures on this package's own inputs, on the ONNX
+# convert.py writes.
 reference_metrics:
-- origin: fp32_baseline
-  script: scripts/fp32_baseline_accuracy.py
+- origin: baseline
+  script: scripts/baseline_accuracy.py
   dataset: {id: nyu-depth-v2, split: test}
-  conditions: FP32 ONNX on ONNX Runtime CPU; each image resized bicubically to 256x256 without keeping its aspect ratio; the prediction resized bicubically to 640x480, aligned per image by scale and shift in inverse depth and capped at 10 m; all 654 test images
-  metrics: {abs_rel: 0.1171, delta1: 0.8642}
+  conditions: FP32 ONNX Runtime, 654 samples, 256x256 bicubic stretch with pixels clamped to 0-255 as Neat does,
+    prediction resized bicubically to 640x480, per-image scale and shift in inverse depth, 10 m cap
+  metrics: {abs_rel: 0.11703329985429313, delta1: 0.8644591518400089}
 
 # The published table, kept for reference and not shown (it prints delta1 as an error, 13.43%, and no AbsRel):
 # reference_metrics:

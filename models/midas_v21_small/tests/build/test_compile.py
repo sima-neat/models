@@ -3,17 +3,20 @@ from __future__ import annotations
 import io
 import json
 import random
+import re
 import sys
 import tarfile
 from collections.abc import Callable
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
+from typing import Any
 
 import numpy as np
 import onnx
 import pytest
 from model_registry.dependencies import onnx_opset_version
-from model_registry.errors import ValidationError
+from model_registry.model import load_model as load_metadata
+from model_utils.compile import audit_float32_single_mla_mpk
 from onnx import numpy_helper
 
 OPSET = onnx_opset_version()
@@ -80,25 +83,19 @@ def test_calibration_takes_a_seeded_sample_of_the_cal_images(
     tmp_path: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
     calibration = load_script("calibration")
-    archive = _write_archive(
-        tmp_path / "cal.tgz",
-        {
-            "nyu_depth_v2/cal/rgb_00009.jpg": _image(64, 48),
-            "nyu_depth_v2/cal/rgb_00002.jpg": _image(64, 48, (0, 0, 255)),
-            "nyu_depth_v2/annotations/depth_cal/sync_depth_00002.png": b"depth",
-            "nyu_depth_v2/cal.txt": b"00009\n00002\n",
-        },
-    )
+    files = {f"nyu_depth_v2/cal/rgb_{index:05d}.jpg": _image(64, 48) for index in range(6, 0, -1)}
+    files["nyu_depth_v2/annotations/depth_cal/sync_depth_00002.png"] = b"depth"
+    files["nyu_depth_v2/cal.txt"] = b"00001\n00002\n"
+    archive = _write_archive(tmp_path / "cal.tgz", files)
 
-    assert calibration.split_names(archive, "cal") == [
-        "nyu_depth_v2/cal/rgb_00002.jpg",
-        "nyu_depth_v2/cal/rgb_00009.jpg",
-    ]
-    samples = calibration.calibration_samples(archive, 1)
-    assert samples.shape == (1, 256, 256, 3) and samples.dtype == np.float32
-    np.testing.assert_array_equal(samples, calibration.calibration_samples(archive, 1))
-    with pytest.raises(ValueError, match="calibration requires 3 images"):
-        calibration.calibration_samples(archive, 3)
+    names = calibration.calibration_names(archive, 4)
+
+    # random.Random(42).sample over the six names in sorted order, whatever the archive order.
+    assert [int(Path(name).stem.removeprefix("rgb_")) for name in names] == [6, 1, 5, 3]
+    samples = calibration.prepare_calibration_data(archive, 4)
+    assert samples.shape == (4, 256, 256, 3) and samples.dtype == np.float32
+    with pytest.raises(ValueError, match="calibration requires 7 images"):
+        calibration.prepare_calibration_data(archive, 7)
 
 
 def test_fidelity_selection_is_the_declared_seeded_sample(
@@ -118,18 +115,16 @@ def test_fidelity_selection_is_the_declared_seeded_sample(
 
 
 def test_the_benchmarks_read_the_directory_the_runners_pass(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, load_script: Callable[[str], ModuleType]
+    tmp_path: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
     """The runners look through the archive's one top-level directory, so the split sits directly under --dataset."""
-    arguments = ["--mpk", "model=m.tar.gz", "--dataset", f"nyu-depth-v2-val={tmp_path}", "--output", str(tmp_path)]
-    message = f"{tmp_path} has no images under test/"
+    accuracy_args = ["--mpk", "model=m.tar.gz", "--dataset", f"nyu-depth-v2-val={tmp_path}", "--output", str(tmp_path)]
+    perf_args = ["--mpk", "m.tar.gz", "--dataset", f"nyu-depth-v2-val={tmp_path}", "--output", str(tmp_path)]
 
-    with pytest.raises(SystemExit, match=message):
-        load_script("accuracy").main(arguments)
-    # performance.py parses its arguments and runs as it loads.
-    monkeypatch.setattr("sys.argv", ["performance.py", *arguments])
-    with pytest.raises(SystemExit, match=message):
-        load_script("performance")
+    with pytest.raises(SystemExit, match=re.escape(f"{tmp_path} has no images under test/")):
+        load_script("accuracy").main(accuracy_args)
+    with pytest.raises(SystemExit, match=re.escape(f"{tmp_path} has no rgb_*.jpg images under test/")):
+        load_script("performance").main(perf_args)
 
 
 @pytest.mark.parametrize("profile_id", ["w16a16", "w8a8"])
@@ -143,106 +138,138 @@ def test_compile_reads_each_declared_build_profile(load_script: Callable[[str], 
         assert parameters["calibration_samples"] == 20
 
 
-def test_compile_rejects_an_undeclared_build_profile(load_script: Callable[[str], ModuleType]) -> None:
-    recipe = load_script("compile")
-
-    with pytest.raises(ValidationError, match="unknown build profile: w32a32"):
-        recipe.component_parameters(recipe.MODEL_DIR, "w32a32", recipe.COMPONENT_ID)
-
-
-def test_numerical_fidelity_compares_the_depth(load_script: Callable[[str], ModuleType]) -> None:
-    recipe = load_script("compile")
-
-    assert recipe.load_metadata(recipe.MODEL_DIR)["numerical_fidelity"]["outputs"] == ["predicted_depth"]
-
-
-@pytest.mark.parametrize(("precision", "calibrates"), [("w8a8", True), ("w16a16", False)])
-def test_quantization_calibrates_only_int8_activations(
-    load_script: Callable[[str], ModuleType], precision: str, calibrates: bool
+@pytest.mark.parametrize("profile_id", ["w16a16", "w8a8"])
+def test_only_int8_activations_need_calibration(
+    load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch, profile_id: str
 ) -> None:
-    recipe = load_script("compile")
+    quantize, recipe = load_script("quantize"), load_script("compile")
+    defines = sys.modules["afe.apis.defines"]
+    monkeypatch.setattr(defines, "QuantizationParams", SimpleNamespace)
+    monkeypatch.setattr(defines, "bfloat16_scheme", lambda: "bf16")
+    monkeypatch.setattr(defines, "quantization_scheme", lambda **kwargs: kwargs)
+    monkeypatch.setattr(defines, "SkipCalibration", lambda: "skip")
+    monkeypatch.setattr(defines, "CalibrationMethod", SimpleNamespace(from_str=lambda name: name))
+    parameters = recipe.component_parameters(recipe.MODEL_DIR, profile_id, recipe.COMPONENT_ID)
 
-    recipe._quantization(precision)
+    config = quantize.quantization_config(parameters)
 
-    arguments = recipe.QuantizationParams.call_args.kwargs
-    calibration = recipe.CalibrationMethod.from_str.return_value if calibrates else recipe.SkipCalibration.return_value
-    assert arguments["calibration_method"] is calibration
+    int8 = profile_id == "w8a8"
+    assert config.calibration_method == ("mse" if int8 else "skip")
+    assert ("calibration_samples" in parameters) == int8
+    assert config.activation_quantization_scheme == (
+        {"asymmetric": True, "per_channel": False, "bits": 8} if int8 else "bf16"
+    )
+    assert config.weight_quantization_scheme == (
+        {"asymmetric": False, "per_channel": True, "bits": 8} if int8 else "bf16"
+    )
 
 
 def test_quantization_rejects_an_undeclared_precision(load_script: Callable[[str], ModuleType]) -> None:
-    recipe = load_script("compile")
-
     with pytest.raises(ValueError, match="unsupported precision 'w4a8'"):
-        recipe._quantization("w4a8")
+        load_script("quantize").quantization_config({"precision": "w4a8"})
 
 
-def test_bf16_builds_quantize_without_calibration_data(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    load_script: Callable[[str], ModuleType],
-) -> None:
-    recipe = load_script("compile")
-    monkeypatch.setattr(
-        recipe,
-        "component_parameters",
-        lambda model_dir, profile_id, component_id: {
-            "precision": "w16a16",
-            "input_name": "pixel_values",
-            "input_shape": [1, 3, 256, 256],
-        },
-    )
-    prepared = tmp_path / "prepared.onnx"
-    monkeypatch.setattr(recipe, "prepare_model", lambda source, output: prepared)
-
-    with pytest.raises(RuntimeError, match="expected exactly one MPK archive"):
-        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "model", "w16a16", None)
-    # The compiler imports the rewritten graph, and BF16 needs no calibration data.
-    assert recipe.onnx_source.call_args.args[0] == str(prepared)
-    assert recipe.load_model.return_value.quantize.call_args.args[0] is None
-
-
-def _mpk_manifest() -> dict:
-    """The manifest layout of CI's w8a8 build: quantize on EV74, the network on the MLA, dequantize on EV74."""
+def _mpk_manifest(profile_id: str) -> dict:
+    """The manifest layout of CI's builds: a transform on EV74, the network on the MLA, and a transform back."""
+    kernels = {
+        "w8a8": ("quantization_transform", "dequantization_transform"),
+        "w16a16": ("cast_transform", "cast_transform"),
+    }[profile_id]
     return {
         "input_nodes": [{"name": "pixel_values", "size": 1 * 3 * 256 * 256 * 4}],
         "plugins": [
-            {"sequence": 1, "processor": "EV74", "config_params": {"kernel": "quantization_transform"}},
+            {"sequence": 1, "processor": "EV74", "config_params": {"kernel": kernels[0]}},
             {"sequence": 2, "processor": "MLA", "config_params": {}},
             {
                 "sequence": 3,
                 "processor": "EV74",
-                "config_params": {"kernel": "dequantization_transform"},
+                "config_params": {"kernel": kernels[1]},
                 "output_nodes": [{"size": 256 * 256 * 4}],
             },
         ],
     }
 
 
-@pytest.mark.parametrize("case", ["valid", "two_mla", "host", "shared_object", "input_size", "output_size"])
-def test_mpk_audit_requires_one_mla_segment_and_the_declared_interface(
-    tmp_path: Path, case: str, load_script: Callable[[str], ModuleType]
+def _stub_compiler(recipe: ModuleType, monkeypatch: pytest.MonkeyPatch, manifest: dict) -> dict[str, Any]:
+    """Replace the AFE calls of compile_model with stand-ins that write an MPK with this manifest."""
+    seen: dict[str, Any] = {}
+
+    class Quantized:
+        def save(self, *, model_name, output_directory):
+            seen["saved"] = (model_name, Path(output_directory))
+            (Path(output_directory) / f"{model_name}.sima").write_bytes(b"sima")
+
+    class Saved:
+        def compile(self, *, output_path, **options):
+            archive = Path(output_path) / f"{seen['quantize']['model_name']}_mpk.tar.gz"
+            files = {"model.elf": b"elf", "model_mpk.json": json.dumps(manifest).encode()}
+            _write_archive(archive, files)
+
+    class Loaded:
+        def quantize(self, **options):
+            seen["quantize"] = options
+            return Quantized()
+
+    def importer(path, shapes, types):
+        seen["importer"] = (path, shapes)
+        return "importer"
+
+    monkeypatch.setattr(recipe, "onnx_source", importer)
+    monkeypatch.setattr(recipe, "load_model", lambda imported, target: Loaded())
+    monkeypatch.setattr(recipe, "AfeModel", SimpleNamespace(load=lambda **options: Saved()))
+    monkeypatch.setattr(recipe, "quantization_config", lambda parameters: ("config", parameters["precision"]))
+    monkeypatch.setattr(recipe, "prepare_calibration_data", lambda path, count: (path, count))
+    monkeypatch.setattr(recipe, "InputName", str)
+    monkeypatch.setattr(recipe, "DataGenerator", dict)
+    monkeypatch.setattr(recipe, "convert_data_generator_to_iterable", lambda generator: generator)
+    return seen
+
+
+@pytest.mark.parametrize("profile_id", ["w16a16", "w8a8"])
+def test_compile_model_quantizes_compiles_and_audits_the_converted_graph(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType], profile_id: str
 ) -> None:
     recipe = load_script("compile")
-    manifest = _mpk_manifest()
+    seen = _stub_compiler(recipe, monkeypatch, _mpk_manifest(profile_id))
+    source = tmp_path / "model.onnx"
+    dataset = tmp_path / "nyu.tgz" if profile_id == "w8a8" else None
+
+    archive, _ = recipe.compile_model(source, tmp_path / "build/model", profile_id, dataset)
+
+    # The compiler imports the converted graph, and only INT8 activations calibrate, on 20 images.
+    assert seen["importer"] == (str(source), {"pixel_values": (1, 3, 256, 256)})
+    assert seen["quantize"]["quantization_config"] == ("config", profile_id)
+    assert seen["quantize"]["calibration_data"] == (None if dataset is None else {"pixel_values": (dataset, 20)})
+    # Only the audited MPK and the saved model reach the component directory.
+    assert archive == tmp_path / f"build/model/midas_v21_small_{profile_id}_mpk.tar.gz"
+    assert sorted(path.name for path in archive.parent.iterdir()) == [
+        f"midas_v21_small_{profile_id}.sima",
+        archive.name,
+    ]
+
+
+@pytest.mark.parametrize("case", ["two_mla", "host", "output_kernel", "input_size", "output_size"])
+def test_a_build_whose_mpk_fails_the_audit_publishes_no_mpk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType], case: str
+) -> None:
+    recipe = load_script("compile")
+    manifest = _mpk_manifest("w16a16")
     plugins = manifest["plugins"]
-    files = {"model.elf": b"elf"}
     if case == "two_mla":
         plugins.insert(2, {"sequence": 2, "processor": "MLA", "config_params": {}})
     elif case == "host":
         plugins.insert(2, {"sequence": 2, "processor": "A65", "config_params": {}})
-    elif case == "shared_object":
-        files["libpostprocess.so"] = b"so"
+    elif case == "output_kernel":
+        plugins[-1]["config_params"]["kernel"] = "dequantization_transform"
     elif case == "input_size":
         manifest["input_nodes"][0]["size"] //= 2
     elif case == "output_size":
         plugins[-1]["output_nodes"][0]["size"] //= 2
-    archive = _write_archive(tmp_path / "model_mpk.tar.gz", files | {"model_mpk.json": json.dumps(manifest).encode()})
+    _stub_compiler(recipe, monkeypatch, manifest)
 
-    if case == "valid":
-        recipe.audit_mpk(archive)
-    else:
-        with pytest.raises(RuntimeError):
-            recipe.audit_mpk(archive)
+    with pytest.raises(RuntimeError, match="MPK"):
+        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "build/model", "w16a16", None)
+    assert not list((tmp_path / "build/model").glob("*_mpk.tar.gz"))
 
 
 @pytest.mark.parametrize(
@@ -252,6 +279,15 @@ def test_mpk_audit_requires_one_mla_segment_and_the_declared_interface(
         (
             {"precision": "w16a16", "input_name": "pixel_values", "input_shape": [1, 3, 256, 320]},
             "unsupported MiDaS v2.1 Small input shape",
+        ),
+        (
+            {
+                "precision": "w8a8",
+                "input_name": "pixel_values",
+                "input_shape": [1, 3, 256, 256],
+                "calibration_samples": 20,
+            },
+            "w8a8 requires --dataset",
         ),
     ],
 )
@@ -266,31 +302,8 @@ def test_compile_rejects_an_undeclared_precision_or_input_shape_before_compiling
     monkeypatch.setattr(recipe, "component_parameters", lambda model_dir, profile_id, component_id: parameters)
 
     with pytest.raises(ValueError, match=message):
-        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "model", "w16a16", None)
+        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "model", parameters["precision"], None)
     assert not (tmp_path / "model").exists()
-
-
-def test_fidelity_samples_are_the_declared_selection_preprocessed(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    load_script: Callable[[str], ModuleType],
-) -> None:
-    recipe = load_script("compile")
-    selections = []
-
-    def fidelity_names(dataset: Path, seed: int, offset: int, samples: int) -> list[str]:
-        selections.append((dataset, seed, offset, samples))
-        return ["first", "second"]
-
-    monkeypatch.setattr(recipe, "fidelity_names", fidelity_names)
-    monkeypatch.setattr(recipe, "read_images", lambda dataset, names: {name: name.encode() for name in names})
-    monkeypatch.setattr(recipe, "preprocess_image", lambda content: content.decode().upper())
-
-    samples = recipe.fidelity_samples(tmp_path / "dataset")
-
-    selection = recipe.load_metadata(recipe.MODEL_DIR)["numerical_fidelity"]["selection"]
-    assert selections == [(tmp_path / "dataset", selection["seed"], selection["offset"], selection["samples"])]
-    assert samples == ["FIRST", "SECOND"]
 
 
 def _upsample_then_project(path: Path, kernel: int = 1) -> Path:
@@ -353,7 +366,7 @@ def test_the_recipe_moves_exactly_the_four_refinenet_projections(
         monkeypatch.setattr(surgery, name, value)
 
     with pytest.raises(ValueError, match="moved 1 projections, expected 4"):
-        surgery.prepare_model(_upsample_then_project(tmp_path / "block.onnx"), tmp_path / "prepared.onnx")
+        surgery.prepare_model(_upsample_then_project(tmp_path / "block.onnx"), tmp_path / "prepared")
 
 
 @pytest.mark.parametrize(
@@ -372,7 +385,7 @@ def test_the_recipe_rejects_a_source_whose_interface_changed(
         monkeypatch.setattr(surgery, name, value)
 
     with pytest.raises(ValueError, match=message):
-        surgery.prepare_model(_upsample_then_project(tmp_path / "block.onnx"), tmp_path / "prepared.onnx")
+        surgery.prepare_model(_upsample_then_project(tmp_path / "block.onnx"), tmp_path / "prepared")
 
 
 @pytest.mark.parametrize(
@@ -407,13 +420,25 @@ def test_compile_main_rejects_an_unknown_invocation_or_missing_fidelity_dataset(
     assert message in capsys.readouterr().err
 
 
-def test_compiled_build_runs_on_one_mla_stage_and_follows_the_onnx(compiled: Path, build_profile: str) -> None:
+def test_compiled_build_runs_on_one_mla_stage_and_follows_the_onnx(
+    compiled: Path, model_dir: Path, build_profile: str, load_script: Callable[[str], ModuleType]
+) -> None:
+    surgery = load_script("surgery")
     (archive,) = (compiled / "model").glob("*_mpk.tar.gz")
-    with tarfile.open(archive, "r:gz") as stream:
-        (manifest,) = [name for name in stream.getnames() if name.endswith("_mpk.json")]
-        plugins = json.load(stream.extractfile(manifest))["plugins"]
-    processors = [str(plugin.get("processor", "")).upper() for plugin in plugins]
-    assert processors.count("MLA") == 1 and not {"A65", "APU"} & set(processors), processors
-    (metric,) = json.loads((compiled / "fidelity.json").read_text(encoding="utf-8"))["metrics"]
-    assert metric["name"] == "predicted_depth"
+    output_kernel = "dequantization_transform" if build_profile == "w8a8" else "cast_transform"
+    audit_float32_single_mla_mpk(
+        archive, {surgery.INPUT: surgery.INPUT_SHAPE}, [surgery.OUTPUT_SHAPE], output_kernel=output_kernel
+    )
+
+    declared = load_metadata(model_dir)["numerical_fidelity"]
+    fidelity = json.loads((compiled / "fidelity.json").read_text(encoding="utf-8"))
+    assert (fidelity["model_id"], fidelity["build_profile_id"], fidelity["status"]) == (
+        model_dir.name,
+        build_profile,
+        declared["status"],
+    )
+    assert fidelity["dataset"] == {key: declared["dataset"][key] for key in ("id", "variant", "sha256")}
+    assert (fidelity["selection"], fidelity["samples"]) == (declared["selection"], declared["selection"]["samples"])
+    (metric,) = fidelity["metrics"]
+    assert [metric["name"]] == declared["outputs"] == [surgery.OUTPUT]
     assert metric["cosine_similarity"] >= FIDELITY_MIN_COSINE[build_profile], metric

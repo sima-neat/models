@@ -1,23 +1,20 @@
-"""Export the pinned MiDaS v2.1 Small checkpoint to a static 256x256 ONNX graph.
+"""Export the pinned MiDaS v2.1 Small checkpoint to a static 256x256 ONNX graph and apply surgery.py's rewrite.
 
-The network is MiDaS's MidasNet_small (isl-org/MiDaS, MIT): an EfficientNet-Lite3 encoder, here timm's
-tf_efficientnet_lite3, and a RefineNet-style decoder that fuses four encoder stages. Its modules keep the
-checkpoint's names, so the checkpoint loads strictly.
+See docs/getting-started.md for setup and commands.
 """
 
-import argparse
+import shutil
+import tempfile
 from pathlib import Path, PurePosixPath
 
 import numpy as np
-import onnx
-from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
-from model_registry.fetch import Fetcher
-from model_registry.model import load_and_validate_model
+from model_registry.dependencies import onnx_opset_version
+from model_utils.convert import fetch_source, parse_arguments
+from model_utils.onnx_graph import fold_constants, open_session, synthetic_input, validate_export
+from surgery import INPUT, INPUT_SHAPE, OUTPUT, OUTPUT_SHAPE, prepare_model
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 CHECKPOINT = "midas_v21_small_256.pt"
-INTERFACE = {"pixel_values": [1, 3, 256, 256], "predicted_depth": [1, 256, 256]}
-OUTPUTS = ("predicted_depth",)
 SEEDS = range(123, 127)
 # Each encoder stage's channels, and the decoder's width at that stage (MiDaS's features=64, expanded).
 ENCODER_CHANNELS = (32, 48, 136, 384)
@@ -26,14 +23,56 @@ DECODER_CHANNELS = (64, 128, 256, 512)
 SHAPE_OPERATIONS = {"Shape", "ConstantOfShape", "Range", "ScatterND", "Where"}
 
 
+def convert(source, output_dir):
+    import torch
+
+    output_dir.mkdir(parents=True, exist_ok=False)
+    output_graph = output_dir / "model.onnx"
+    torch.set_num_threads(4)
+
+    with tempfile.TemporaryDirectory(prefix="midas_v21_small-") as temporary:
+        work = Path(temporary)
+        network = load_model(source)
+
+        export = export_model(network, work / "export.onnx")
+        fold_constants(export, {INPUT: INPUT_SHAPE})
+        validate_export(export, {INPUT: INPUT_SHAPE}, {OUTPUT: OUTPUT_SHAPE}, forbidden_ops=SHAPE_OPERATIONS)
+
+        # compile.py compiles the graph with the projections moved, so that graph is the one checked and published.
+        prepared = prepare_model(export, work / "prepared")
+        largest_difference = compare_with_pytorch(network, prepared)
+        shutil.move(prepared, output_graph)
+
+    print(
+        f"Seeded PyTorch/ONNX depth check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}, "
+        f"largest difference {largest_difference:.2e}: {output_graph}"
+    )
+
+    return output_graph
+
+
 def validate_source(source):
     declared = (source.get("type"), PurePosixPath(str(source.get("uri", ""))).name)
     if declared != ("file", CHECKPOINT):
         raise ValueError(f"Expected the checkpoint file {CHECKPOINT}, model.yaml declares {declared}")
 
 
+def load_model(source):
+    import torch
+
+    network = build_network()
+    # weights_only refuses anything but tensors; strict=True raises on any missing or unexpected weight.
+    network.load_state_dict(torch.load(source, map_location="cpu", weights_only=True), strict=True)
+
+    return network.cpu().float().eval()
+
+
 def build_network():
-    """MidasNet_small as MiDaS defines it for midas_v21_small_256, with the checkpoint's module names."""
+    """MidasNet_small as MiDaS defines it for midas_v21_small_256, with the checkpoint's module names.
+
+    The network is an EfficientNet-Lite3 encoder, here timm's tf_efficientnet_lite3, and a RefineNet-style decoder
+    that fuses four encoder stages. Its modules keep the checkpoint's names, so the checkpoint loads strictly.
+    """
     import timm
     import torch
     from torch import nn
@@ -120,29 +159,42 @@ def build_network():
     return MidasSmall()
 
 
-def validate_export(path):
-    model = onnx.load(path, load_external_data=False)
-    onnx.checker.check_model(model)
-    require_onnx_opset_version(model)
-    inputs, outputs = [value.name for value in model.graph.input], [value.name for value in model.graph.output]
-    if inputs != ["pixel_values"] or outputs != list(OUTPUTS):
-        raise ValueError(
-            f"Expected the input pixel_values and the output predicted_depth, found {inputs} and {outputs}"
+def export_model(network, path):
+    import torch
+
+    with torch.inference_mode():
+        torch.onnx.export(
+            network,
+            (torch.from_numpy(synthetic_input(SEEDS[0], INPUT_SHAPE)),),
+            str(path),
+            input_names=[INPUT],
+            output_names=[OUTPUT],
+            opset_version=onnx_opset_version(),
+            dynamo=False,
         )
-    for value in [*model.graph.input, *model.graph.output]:
-        tensor = value.type.tensor_type
-        shape = [d.dim_value for d in tensor.shape.dim]
-        if tensor.elem_type != onnx.TensorProto.FLOAT or shape != INTERFACE[value.name]:
-            raise ValueError(f"Unexpected dtype or shape for {value.name}")
-    unfolded = sorted({node.op_type for node in model.graph.node} & SHAPE_OPERATIONS)
-    if unfolded:
-        raise ValueError(f"Shape computations survived folding: {unfolded}")
-    if any(tensor.data_location == onnx.TensorProto.EXTERNAL for tensor in model.graph.initializer):
-        raise ValueError("This conversion workflow requires one self-contained ONNX file")
+
+    return path
+
+
+def compare_with_pytorch(network, graph):
+    """Compare the rewritten graph's depth with the checkpoint's on each seed and return the largest difference."""
+    import torch
+
+    session = open_session(graph)
+    largest_difference = 0.0
+    for seed in SEEDS:
+        sample = synthetic_input(seed, INPUT_SHAPE)
+        with torch.inference_mode():
+            expected = network(torch.from_numpy(sample)).numpy()
+        (actual,) = session.run([OUTPUT], {INPUT: sample})
+        compare_outputs(expected, actual)
+        largest_difference = max(largest_difference, float(np.max(np.abs(actual - expected))))
+
+    return largest_difference
 
 
 def compare_outputs(expected, actual):
-    if expected.shape != actual.shape or list(expected.shape) != INTERFACE["predicted_depth"]:
+    if expected.shape != actual.shape or expected.shape != OUTPUT_SHAPE:
         raise ValueError("Unexpected shape for predicted_depth")
     if not np.isfinite(expected).all() or not np.isfinite(actual).all():
         raise ValueError("Non-finite predicted_depth")
@@ -151,74 +203,10 @@ def compare_outputs(expected, actual):
     np.testing.assert_allclose(actual, expected, rtol=1e-3, atol=1e-4 * scale, err_msg="predicted_depth")
 
 
-def fold_constants(path):
-    from onnxsim import simplify
-
-    model, valid = simplify(
-        onnx.load(path),
-        perform_optimization=False,
-        overwrite_input_shapes={"pixel_values": INTERFACE["pixel_values"]},
-        dynamic_input_shape=False,
-    )
-    if not valid:
-        raise RuntimeError("onnxsim could not validate the folded export")
-    onnx.save(model, path)
-
-
-def convert(source, output_dir):
-    import onnxruntime as ort
-    import torch
-
-    output_dir.mkdir(parents=True, exist_ok=False)
-    output = output_dir / "model.onnx"
-    torch.set_num_threads(4)
-    network = build_network()
-    # weights_only refuses anything but tensors; strict=True raises on any missing or unexpected weight.
-    network.load_state_dict(torch.load(source, map_location="cpu", weights_only=True), strict=True)
-    network = network.cpu().float().eval()
-
-    def synthetic(seed):
-        values = np.random.RandomState(seed).standard_normal(INTERFACE["pixel_values"]).astype(np.float32)
-        return torch.from_numpy(values)
-
-    with torch.inference_mode():
-        torch.onnx.export(
-            network,
-            (synthetic(SEEDS[0]),),
-            str(output),
-            input_names=["pixel_values"],
-            output_names=list(OUTPUTS),
-            opset_version=onnx_opset_version(),
-            dynamo=False,
-        )
-    fold_constants(output)
-    validate_export(output)
-
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 4
-    session = ort.InferenceSession(str(output), sess_options=options, providers=["CPUExecutionProvider"])
-    for seed in SEEDS:
-        sample = synthetic(seed)
-        with torch.inference_mode():
-            expected = network(sample).numpy()
-        (actual,) = session.run(list(OUTPUTS), {"pixel_values": sample.numpy()})
-        compare_outputs(expected, actual)
-    print(f"PyTorch/ONNX check passed on {len(SEEDS)} synthetic inputs: {output}")
-    return output
-
-
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--conversion", default="default", help="conversion entry in model.yaml")
-    parser.add_argument("--output-dir", type=Path, required=True)
-    args = parser.parse_args()
-    conversions = load_and_validate_model(MODEL_DIR).get("conversion", {})
-    if args.conversion not in conversions:
-        parser.error(f"unknown conversion {args.conversion!r}; model.yaml declares: {', '.join(sorted(conversions))}")
-    source = conversions[args.conversion]["source"]
+    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
     validate_source(source)
-    path, *_ = Fetcher().fetch_source(source)
-    convert(path, args.output_dir.resolve())
+    convert(fetch_source(source), output_dir)
 
 
 if __name__ == "__main__":
