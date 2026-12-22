@@ -126,7 +126,7 @@ publishes the catalog.
 
 | Job | Runs when | Does |
 | --- | --- | --- |
-| `select` | always | On feature branch pushes, checks formatting against `origin/develop` and lints the repository first. Runs `validate-models`, which also checks `representative-models.yaml` and the number of compile invocations that build automatically ([Limits](../rules.md#limits)). Reads `vars.VULCAN_ENV`. Resolves the Model Compiler pin (`resolve-compiler`) and the base branches (`resolve-base`). Sets `publishable` to false when the dispatch names profiles or components. |
+| `select` | always | On feature branch pushes, checks formatting against `origin/develop` and lints the repository first. Runs `validate-models`, which also checks `representative-models.yaml` and the number of compile invocations that build automatically ([Limits](../rules.md#limits)). Reads the dispatch's `environment` input, or `vars.VULCAN_ENV`. Resolves the Model Compiler pin (`resolve-compiler`) and the base branches (`resolve-base`). Sets `publishable` to false when the dispatch names profiles or components. |
 | `portal` | always, in parallel | Calls `developer-docs.yml` with the staging configuration and uploads the checked site. |
 | `resolve-vulcan-config` | after `select` | Resolves the selected environment's region, buckets, and role settings with the shared resolver. |
 | `resolve-benchmark-runner` | always | Resolves the DevKit runner once. Every benchmark of the run receives it. |
@@ -175,6 +175,7 @@ can succeed while its benchmark jobs fail, so read each build's benchmark jobs t
 
 | Input | Effect |
 | --- | --- |
+| `environment` | `default` uses `vars.VULCAN_ENV`. `staging` and `production` override it for this run. |
 | `models` | Plans those models, whatever `representative-models.yaml` lists. Left empty, the run plans the models a push plans. Only a dispatch that names models passes `--include-on-demand`. |
 | `profiles`, `components` | Limit the plan further. The run publishes compile runs but no package, no catalog entry, and no benchmark. An on-demand model needs both `models` and `profiles`, and still publishes its candidate. |
 | `base_branch` | Replaces the resolved base branches with this one branch. |
@@ -585,7 +586,7 @@ The shared workflow and GitHub's issue events both read the default branch, `mai
 
 | Run | Registry and storage environment | Notes |
 | --- | --- | --- |
-| Orchestrator, push or dispatch | `vars.VULCAN_ENV`, `staging` or `production` | An unset or other value fails `select`, and with it every job that needs `select`, before a compiler runner is requested. `portal`, `resolve-benchmark-runner`, and the staging browser jobs do not need `select` and still run. No input overrides it. The value also selects the compiler runners and names the GitHub environment of each publishing job. |
+| Orchestrator, push or dispatch | `vars.VULCAN_ENV`, `staging` or `production`. A dispatch's `environment` input overrides it. | An unset or other value fails `select`, and with it every job that needs `select`, before a compiler runner is requested. `portal`, `resolve-benchmark-runner`, and the staging browser jobs do not need `select` and still run. The value also selects the compiler runners and names the GitHub environment of each publishing job. |
 | Benchmark called by the orchestrator | the orchestrator's environment | Reads, datasets, and report publication stay in the registry that holds the build. |
 | Benchmark, manual | the `environment` input | See [manual dispatch](#manual-dispatch). |
 | Conversion | the `environment` input | |
@@ -619,7 +620,7 @@ the stage read, without credentials, so that URL must serve unsigned reads, and
 
 | Workflow | Group | A newer run |
 | --- | --- | --- |
-| Orchestrator, push to `develop` or `main` | `model-compile-<ref>-<VULCAN_ENV>` | waits for the running one. GitHub keeps one waiting run per group, so a third push replaces the waiting run, whose changes the newer revision also holds. |
+| Orchestrator, push to `develop` or `main` | `model-compile-<ref>-<environment>` | waits for the running one. GitHub keeps one waiting run per group, so a third push replaces the waiting run, whose changes the newer revision also holds. |
 | Orchestrator, push to another branch | the same | cancels the running one, with its compiles and benchmarks |
 | Orchestrator, dispatch | the same, plus the run ID | runs beside it, and each dispatch runs to completion |
 | Benchmarking | `model-benchmark-` with the resolved environment, ref, source SHA, the `stages` text, model, profile, invocation, and `promoted_missing` | waits, never cancels the running one. A newer run of the same group replaces a waiting one. A manual dispatch of a build waits for the orchestrator's benchmark of it only when every part matches, the `stages` text included: the orchestrator passes only the stages it planned, and a dispatch defaults to `performance,accuracy`. `deployment_branch` is not part of the group. |

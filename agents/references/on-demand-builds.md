@@ -55,8 +55,8 @@ with both `models` and `profiles` set.
   compile fingerprint for every component. The producer adds no new `builds` for an
   on-demand model, so a skip depends on what the catalog Vulcan serves lists there.
   `force_rebuild_all` always compiles.
-- The run publishes in the environment `VULCAN_ENV` names, `staging` or `production`. The
-  `select` job fails when the variable holds any other value. Candidate publication works
+- The run publishes in the environment its `environment` input names, or `VULCAN_ENV` for
+  `default`. The `select` job fails unless the result is `staging` or `production`. Candidate publication works
   in both environments (`publish-candidate --environment` in `cli.py`).
 
 A dispatch that sets `profiles` or `components` is not `publishable` (`select` job, step

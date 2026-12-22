@@ -1,6 +1,6 @@
 name: Vulcan Model Orchestrator
 
-run-name: Vulcan Model Orchestrator (${{ vars.VULCAN_ENV }}) — ${{ github.ref_name }}
+run-name: Vulcan Model Orchestrator (${{ inputs.environment != 'default' && inputs.environment || vars.VULCAN_ENV }}) — ${{ github.ref_name }}
 
 on:
   # Every push publishes its revision's catalog. It plans the models representative-models.yaml selects, and
@@ -8,6 +8,12 @@ on:
   push:
   workflow_dispatch:
     inputs:
+      environment:
+        description: Registry, storage and compiler runners; default uses repository VULCAN_ENV
+        required: true
+        default: default
+        type: choice
+        options: [default, staging, production]
       models:
         description: Comma-separated model IDs; leave empty to plan the models a push plans
         required: false
@@ -42,7 +48,7 @@ env:
 # it left pending. Each manual dispatch runs to completion.
 concurrency:
   group: >-
-    model-compile-${{ github.ref }}-${{ vars.VULCAN_ENV }}${{
+    model-compile-${{ github.ref }}-${{ inputs.environment != 'default' && inputs.environment || vars.VULCAN_ENV }}${{
     github.event_name == 'workflow_dispatch' && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: >-
     ${{ github.event_name != 'workflow_dispatch' &&
@@ -93,7 +99,7 @@ jobs:
       - name: Resolve Vulcan environment
         id: environment
         env:
-          REQUESTED_ENVIRONMENT: ${{ vars.VULCAN_ENV }}
+          REQUESTED_ENVIRONMENT: ${{ inputs.environment != 'default' && inputs.environment || vars.VULCAN_ENV }}
         run: |
           set -euo pipefail
           environment="${REQUESTED_ENVIRONMENT:?Set VULCAN_ENV to staging or production}"

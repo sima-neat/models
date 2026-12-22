@@ -105,9 +105,25 @@ def test_every_push_runs_so_every_branch_revision_gets_a_catalog() -> None:
     assert "push" in on and not on["push"]
 
 
-def test_build_environment_is_owned_by_vulcan_env() -> None:
+# A push has no inputs, so it always runs in the repository's VULCAN_ENV.
+ENVIRONMENT = "${{ inputs.environment != 'default' && inputs.environment || vars.VULCAN_ENV }}"
+
+
+@pytest.mark.parametrize(
+    ("choice", "expected"),
+    [("", "production"), ("default", "production"), ("staging", "staging"), ("production", "production")],
+)
+def test_only_a_dispatch_choice_overrides_vulcan_env(choice, expected) -> None:
+    environment = load(WORKFLOW)["on"]["workflow_dispatch"]["inputs"]["environment"]
+    assert environment["default"] == "default"
+    assert environment["options"] == ["default", "staging", "production"]
+    values = {"inputs.environment": choice, "vars.VULCAN_ENV": "production"}
+    assert evaluate(ENVIRONMENT[3:-3], values) == expected
+
+
+def test_dispatch_inputs() -> None:
     inputs = load(WORKFLOW)["on"]["workflow_dispatch"]["inputs"]
-    assert set(inputs) == {"models", "profiles", "components", "base_branch", "force_rebuild_all"}
+    assert set(inputs) == {"environment", "models", "profiles", "components", "base_branch", "force_rebuild_all"}
     assert inputs["force_rebuild_all"]["type"] == "boolean"
 
 
@@ -115,9 +131,9 @@ def test_build_environment_is_owned_by_vulcan_env() -> None:
 def test_environment_selection_and_runner_mapping(tmp_path, environment) -> None:
     workflow = load(WORKFLOW)
     resolve = step(workflow["jobs"]["select"], "Resolve Vulcan environment")
-    assert resolve["env"]["REQUESTED_ENVIRONMENT"] == "${{ vars.VULCAN_ENV }}"
-    assert "${{ vars.VULCAN_ENV }}" in workflow["run-name"]
-    assert "${{ vars.VULCAN_ENV }}" in workflow["concurrency"]["group"]
+    assert resolve["env"]["REQUESTED_ENVIRONMENT"] == ENVIRONMENT
+    assert ENVIRONMENT in workflow["run-name"]
+    assert ENVIRONMENT in workflow["concurrency"]["group"]
     output = tmp_path / "outputs"
     result = subprocess.run(
         ["bash", "-c", resolve["run"]],
