@@ -21,6 +21,10 @@ Read the guides that govern each part of the description before drafting:
 - [`ci-flow.md`](../../references/ci-flow.md) and
   [`publication.md`](../../references/publication.md) when reading CI job durations, runner
   summaries, or published results.
+- [`verification.md`](../../references/verification.md) to confirm local tests, critical
+  Vulcan and Model Browser API compatibility, previous-production safety, `develop` to `main`
+  merge impact, and local Model Browser preview screenshots (when UI-facing) before reporting
+  the `Verification:` line.
 - [`rules.md` "Where a lesson goes"](../../rules.md#where-a-lesson-goes) for the closing
   `Rule, skill, and knowledge updates:` line.
 - [`writing-docs.md` "Language"](../../references/writing-docs.md#language) for plain English.
@@ -57,7 +61,9 @@ The description is done when:
   and gates, and earlier failures or skips are recorded separately and accurately.
 - Every skipped stage (`run_tests: false`), unrun build or stage, fidelity-only output, and
   missing proof appears under `Not verified`, broken down by build and venue.
-- `Reruns` names invalidated fingerprints and dispatched CI jobs, and the closing
+- `Reruns` names invalidated fingerprints and dispatched CI jobs, `Verification:` confirms
+  that [`verification.md`](../../references/verification.md) ran (local tests, `develop` to
+  `main` production safety, and local preview screenshots when UI-facing), and the closing
   `Rule, skill, and knowledge updates:` line names each lesson or states `none` with the
   reason.
 
@@ -70,6 +76,7 @@ how it meets that need. Say what changed only where the reason does not already 
 
 ## Risk
 - **Reruns:** <which stages rerun for which models, and the input that causes each, or none>
+- **High risk:** <only when the change can break a previous production release, a critical Vulcan or Model Browser API, or a `develop` to `main` merge. State what breaks, who is affected, and the mitigation.>
 - <Each other thing that can break, and for whom. Leave the line out when nothing can.>
 
 ## <model_id>
@@ -99,6 +106,8 @@ Results from commit <sha>.
 <What did not run, by build and venue, and why.>
 
 Tested locally: <the stages that passed, and any that failed or did not run>
+
+Verification: <confirmed verification.md: local tests passed, develop-to-main production safety checked, and local Model Browser preview screenshots checked for consistency, cleanliness, and readability (or UI preview: not applicable)>
 
 Rule, skill, and knowledge updates: <file and lesson, or none with the reason>
 Refs #<issue>
@@ -224,6 +233,7 @@ how it meets that need. Say what changed only where the reason does not already 
 
 ## Risk
 - **Reruns:** <which stages rerun for which models, and the input that causes each, or none>
+- **High risk:** <only when the change can break a previous production release, a critical Vulcan or Model Browser API, or a `develop` to `main` merge. State what breaks, who is affected, and the mitigation.>
 - <Each other thing that can break, and for whom. Leave the line out when nothing can.>
 
 ## What changed
@@ -238,6 +248,8 @@ how it meets that need. Say what changed only where the reason does not already 
 <What did not run, and why.>
 
 Tested locally: <the checks that passed, and any that failed or did not run>
+
+Verification: <confirmed verification.md: local tests passed, develop-to-main production safety checked, and local Model Browser preview screenshots checked for consistency, cleanliness, and readability (or UI preview: not applicable)>
 
 Rule, skill, and knowledge updates: <file and lesson, or none with the reason>
 Refs #<issue>
@@ -297,6 +309,8 @@ Results from commit 0123abc.
 `w8a8` performance stage tests are skipped (`run_tests: false` in `tests/tests.yaml`), and `w8a8` did not run on a second DevKit.
 
 Tested locally: host (Ruff lint and formatting, `python -m pytest`, `model-registry validate models/yolo26n`), compile, `verify-artifact`, compile tests, and fresh DevKit accuracy passed for `w8a8`. Performance ran with its stage test skipped.
+
+Verification: confirmed `agents/references/verification.md` — local tests and validation passed, no `develop`-to-`main` merge blocker or production risk (only `yolo26n` `w8a8` reruns), UI preview: not applicable.
 
 Rule, skill, and knowledge updates: none, because the change applies the existing calibration guidance.
 Refs #<issue>
