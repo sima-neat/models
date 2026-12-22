@@ -123,7 +123,42 @@ def test_matching_state_skips_install_and_still_reports(setup, capsys, branch, c
     key = branch.replace("/", "%252F")
     index = f"{neat_core.PRODUCTION_ARTIFACTS}/{key}/{TAG}"
     assert setup.urls == [f"{index}/metadata-minimal.json", f"{index}/{neat_core.DEPENDENCIES_FILE}"]
+    assert [call[0] for call in setup.calls] == ["neat", "/test/pyneat/bin/python", "dpkg-query"]
     _assert_reporting(setup)
+
+
+@pytest.mark.parametrize("repaired", [True, False])
+@pytest.mark.parametrize("failure", ["import error", "no interpreter"])
+def test_matching_core_that_cannot_import_is_reinstalled_once(setup, monkeypatch, capsys, failure, repaired):
+    run_healthy = neat_core.subprocess.run
+
+    def run(command, **kwargs):
+        result = run_healthy(command, **kwargs)
+        if "import pyneat" not in command[-1] or repaired and _installer_calls(setup):
+            return result
+        if failure == "no interpreter":
+            raise FileNotFoundError(command[0])
+        if kwargs.get("check"):
+            raise subprocess.CalledProcessError(1, command)
+        return subprocess.CompletedProcess(command, 1)
+
+    monkeypatch.setattr(neat_core.subprocess, "run", run)
+
+    if repaired:
+        setup.ensure()
+        _assert_reporting(setup)
+    else:
+        with pytest.raises(ValidationError, match="benchmark setup failed"):
+            setup.ensure()
+
+    assert [call[0] for call in setup.calls[:4]] == [
+        "neat",
+        "/test/pyneat/bin/python",
+        "sima-cli",
+        "/test/pyneat/bin/python",
+    ]
+    assert len(_installer_calls(setup)) == 1
+    _assert_install_reason(capsys, "the installed Core matches the pin, but pyneat cannot be imported")
 
 
 @pytest.mark.parametrize(

@@ -172,13 +172,21 @@ def _check_installed_core(selected_index: str, branch: str, tag: str, environmen
     return installed_mismatch(status, metadata, branch, tag, environment, dependencies)
 
 
+def _runs(command: list[str]) -> bool:
+    """Whether the command starts and exits with status 0."""
+    try:
+        return subprocess.run(command, check=False).returncode == 0
+    except OSError:
+        return False
+
+
 def ensure_neat_core(
     repository: Path,
     *,
     environment: str = "production",
     artifacts_base_url: str | None = None,
 ) -> None:
-    """Resolve one artifact, verify Core/Runner/Scheduler, install if needed, then report the runner."""
+    """Resolve one artifact, verify Core/Runner/Scheduler and that Core imports, install if needed, then report."""
     normalized_environment = ENVIRONMENTS.get(environment)
     if normalized_environment is None:
         raise ValidationError(f"unknown Core artifact environment: {environment}")
@@ -206,6 +214,11 @@ def ensure_neat_core(
         reason = "no NEAT_ARTIFACTS_BASE_URL to compare the installed Core with"
     else:
         reason = _check_installed_core(f"{index}/{tag}", branch, tag, normalized_environment)
+    python = os.environ.get("PYNEAT_PYTHON", str(Path.home() / "pyneat/bin/python"))
+    import_core = [python, "-c", 'import pyneat; print("Core:", pyneat.__version__, pyneat.__file__)']
+    # Matching versions do not prove that Core loads: another package can replace a library it links to.
+    if reason is None and not _runs(import_core):
+        reason = "the installed Core matches the pin, but pyneat cannot be imported"
     try:
         if reason is None:
             print(f"NEAT core already installed ({branch}/{tag}). Skipping install.", flush=True)
@@ -224,8 +237,7 @@ def ensure_neat_core(
                 ],
                 check=True,
             )
-        python = os.environ.get("PYNEAT_PYTHON", str(Path.home() / "pyneat/bin/python"))
-        subprocess.run([python, "-c", 'import pyneat; print("Core:", pyneat.__version__, pyneat.__file__)'], check=True)
+            subprocess.run(import_core, check=True)
         subprocess.run(["dpkg-query", "-W", "*neat*", "simaai-*"], check=True)
     except (OSError, subprocess.SubprocessError) as exc:
         raise ValidationError(f"Neat Core benchmark setup failed: {exc}") from exc
