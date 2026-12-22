@@ -20,7 +20,7 @@ IAM API for every write and for the reads that need credentials.
 | Setting | Comes from |
 | --- | --- |
 | AWS region, buckets, KMS keys | the `resolve-vulcan-config` jobs, which call `sima-neat/.github/.github/workflows/vulcan-resolve-config.yml` with the environment and pass its outputs, such as `aws_region`, to each job |
-| IAM API URL, publisher and promotion roles | the GitHub environment variables `VULCAN_ARTIFACT_REGISTRY_API_URL`, `VULCAN_ARTIFACT_REGISTRY_PUBLISHER_ROLE_ARN`, and `VULCAN_ARTIFACT_REGISTRY_PROMOTION_ROLE_ARN` |
+| IAM API URL, publisher and promotion roles | the GitHub environment variables `VULCAN_ARTIFACT_REGISTRY_API_URL`, `VULCAN_ARTIFACT_REGISTRY_PUBLISHER_ROLE_ARN`, `VULCAN_ARTIFACT_REGISTRY_DEVELOP_PUBLISHER_ROLE_ARN`, and `VULCAN_ARTIFACT_REGISTRY_PROMOTION_ROLE_ARN` |
 | public endpoint in CI | the GitHub environment variable `VULCAN_ARTIFACT_REGISTRY_PUBLIC_READ_URL` |
 | public endpoint in the model browser, `check-main-merge`, and `check_onnx_regressions.py` | `website/scripts/portal-config.mjs`, `artifact-browser/config.js`, `artifact-browser/environment.js`, `scripts/check_main_merge.sh`, and `scripts/check_onnx_regressions.py` |
 
@@ -38,7 +38,9 @@ attempts on a failed connection and on HTTP 429, 502, 503, and 504, with exponen
 
 Reads go through `read_registry_json_authenticated` in `registry_http.py`. It signs a read only under
 `MODEL_REGISTRY_IAM_READ_API_URL`. Every other read goes to `read_registry_json` in `fetch.py` unsigned and retries
-the same statuses with jitter, because every build's benchmark reads at once.
+the same statuses with jitter, because every build's benchmark reads at once. When a public read of a build file
+(`/v1/runs/{id}/artifacts/{name}`) gets a 403 and that variable is set, it repeats the read signed against the IAM API.
+If that fails too, the error reports both failures.
 
 `model-branch-lifecycle.yml` sends its requests with curl in the workflow, because its job has no checkout of this
 repository. It passes the credentials on stdin the same way.
@@ -65,7 +67,7 @@ repository. It passes the credentials on stdin the same way.
 | `POST /v1/runs`, then `PUT /v1/runs/{id}/parameters`, `/inputs/{name}`, `/artifacts/{name}`, `/test-results/{suite}/{name}`, `POST /measurements/batch`, `POST /finalize` | yes | `publish`, `publish-package`, `publish-catalog` (documentation), `publish-conversion`, `plan-stages` (compile plan), `publish-selection` (qualification), `publish-report` |
 | `GET /v1/runs/{id}/provenance` | no | `plan-stages` (compile plan), the model browser |
 | `GET /v1/runs/{id}`, `/test-results`, `/artifacts/{name}/content` | no | the model browser, `scripts/check_onnx_regressions.py` |
-| `GET /v1/runs/{id}/artifacts/{name}` | no, or yes under `MODEL_REGISTRY_IAM_READ_API_URL` | conversion fetches, `scripts/prepare_reference_graph.py`, `plan-stages`, `stage-registry-build`, `download-build`, `publish-catalog`, the model browser |
+| `GET /v1/runs/{id}/artifacts/{name}` | no, or yes under `MODEL_REGISTRY_IAM_READ_API_URL` and for the retry of a denied build-file read | conversion fetches, `scripts/prepare_reference_graph.py`, `plan-stages`, `stage-registry-build`, `download-build`, `publish-catalog`, the model browser |
 | `GET {repository}/catalogs/{revision}` | no | the model browser |
 | `GET {repository}/catalogs/current?git_ref=` | no | `plan-stages`, `publish-catalog`, `publish-branch-deployment`, `scripts/model_promotion.py`, `check-main-merge`, `plan-promoted-benchmarks`, the model browser, `scripts/check_onnx_regressions.py` |
 | `POST {repository}/catalogs/{revision}/snapshots` | yes | `publish-catalog`, `scripts/model_promotion.py` (benchmark refresh) |

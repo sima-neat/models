@@ -278,12 +278,12 @@ rows.append(coco_rows(model.detections(sample.tensors), record["id"], categories
   The class keeps the 300 highest-scoring box-class pairs before filtering unused categories, and
   the output limit applies only to valid detections.
 - Stateful sequences stay synchronous within the sequence ([scheduling](#scheduling)).
-- Map each speech dataset to its reader (`model_inputs.fleurs` or `model_inputs.librispeech`).
-  Apply the seeded limit to each dataset separately, capped at its size. The model
-  transcribes with `speech_accuracy.transcribe_recordings`, and scores with
-  `speech_error_rates.error_rates`. It wraps the class's `transcribe` with
-  `speech_timing.timed_transcribe()`. Bind the language with `functools.partial` only when
-  the benchmark requires a specific prompt, as Nemotron does.
+- Map each speech dataset to its reader (`model_inputs.fleurs` or `model_inputs.librispeech`)
+  and language. Apply the seeded limit to each dataset separately, capped at its size. The model
+  transcribes with `speech_accuracy.transcribe_recordings`, and scores each dataset with
+  `speech_error_rates.error_rates` using its language (unspaced languages return `cer` alone). It
+  wraps the class's `transcribe` with `speech_timing.timed_transcribe()`. Bind the language with
+  `functools.partial` only when the benchmark requires a specific prompt, as Nemotron does.
 - An LLM or VLM that MoLE scores has no model class. It parses `--deployment`, one
   `--dataset <name>=<path>` per dataset, `--output`, and one `--limit <name>=<count>` per dataset
   that sets `samples`, and passes them to `evaluate` from `model_report.genai_accuracy`. That
