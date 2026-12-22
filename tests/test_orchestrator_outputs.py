@@ -75,6 +75,7 @@ def test_plan_outputs_command_writes_the_compile_matrix_and_appends_outputs_and_
     assert read_outputs(outputs) == {
         "compile_matrix_artifact": "compile-matrix-1",
         "conversion_sources": "{}",
+        "regression_profiles": "[]",
         "compile_count": "1",
         "candidate_matrix": '{"include":[]}',
         "candidate_count": "0",

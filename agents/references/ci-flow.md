@@ -10,13 +10,14 @@ is in [branch catalogs](branch-catalogs.md).
 
 | Workflow | File | Trigger | Does |
 | --- | --- | --- | --- |
-| Target Branch Checks | `target-branch-checks.yml` | pull request | Lints, tests, builds the author package, and checks the model browser. |
+| Target Branch Checks | `target-branch-checks.yml` | pull request | Lints, checks Python formatting, tests, builds the author package, and checks the model browser. |
 | PR Sanitization | `pr-sanitization.yml` | pull request opened, edited, reopened, or updated | Calls the `pr-sanitization.yml` workflow of `sima-neat/.github`. What it checks is defined there. |
 | Vulcan Model Orchestrator | `vulcan-model-orchestrator.yml` | every push, manual dispatch | Plans, compiles, benchmarks, and publishes the branch catalog. On `main` it also publishes the selection. Only the first attempt of a production push to `main` deploys the customer browser. |
 | Vulcan Model Compile Batch | `vulcan-model-compile-batch.yml` | called by the orchestrator | Calls the compile workflow once per build of one batch ([matrix batches](#matrix-batches)). |
 | Vulcan Model Compile | `vulcan-model-compile.yml` | called by the compile batch | Compiles, tests, publishes, and benchmarks one build. |
 | Vulcan Model Benchmark Batch | `vulcan-model-benchmark-batch.yml` | called by the orchestrator | Calls the benchmark workflow once per reused build of one batch ([matrix batches](#matrix-batches)). |
 | Vulcan Model Benchmarking | `vulcan-model-benchmarking.yml` | called by the compile workflow and the benchmark batch, manual dispatch | Runs the requested stages of one build on a DevKit and publishes each report. |
+| Vulcan Model Reference Accuracy | `vulcan-model-reference-accuracy.yml` | manual dispatch | Checks the datasets, validates the inputs, or scores one source model on a GPU. |
 | Vulcan Model Convert | `vulcan-model-convert.yml` | manual dispatch | Converts one model and publishes the bundle. |
 | Build and Publish Model Registry | `vulcan-model-registry.yml` | push that changes tooling, models, schemas, tests, or workflows, manual dispatch | Builds and publishes the author package. |
 | Model Registry Package | `model-registry-package.yml` | called | Lints, tests, and builds the author package. Publishes nothing. |
@@ -35,9 +36,13 @@ is in [branch catalogs](branch-catalogs.md).
 
 | Job | Calls | Runs |
 | --- | --- | --- |
-| `package` | `model-registry-package.yml`, job `build` | `ruff check .`, `python -m pytest -n auto` (one worker per runner core), a collect-only pass over every model's stage-output tests, `packaging/model-registry/build.sh`, and `verify_package.sh` |
+| `package` | `model-registry-package.yml`, job `build` | `ruff check .`, `scripts/check_python_format.py`, `python -m pytest -n auto` (one worker per runner core), a collect-only pass over every model's stage-output tests, `packaging/model-registry/build.sh`, and `verify_package.sh` |
 | `portal` | `developer-docs.yml`, job `build` | `npm ci`, the TypeScript check, `npm run build:portal`, `node --test tests/browser/*.test.mjs`, and the Chromium smoke test |
-| `main-merge` | `main-merge-check.yml`, job `check`, only when the base branch is `main` | `scripts/check_main_merge.sh` with the pull request's head commit |
+| `main-merge` | `main-merge-check.yml`, job `check`, only when the base branch is `main` | `scripts/check_main_merge.sh` with the pull request's head commit, then `scripts/check_onnx_regressions.py --all-onnx --branch develop --sha "$HEAD_SHA"` |
+
+On pull requests, the [formatting check](../../docs/local-development.md#check-python-formatting)
+compares the merge result with the pull request's base SHA. Ruff marks the files and
+lines that need formatting on GitHub.
 
 A passing pull request shows that the definitions validate, the host tests pass, and the
 package and portal build. It compiles nothing, verifies no MPK, and measures nothing.
@@ -74,6 +79,12 @@ without credentials and prints one line for each of these blockers:
    withdraw the promotion on
    ([when a promoted profile leaves `model.yaml`](promotion-operations.md#when-a-promoted-profile-leaves-modelyaml)).
 
+It then runs `scripts/check_onnx_regressions.py --all-onnx --branch develop --sha "$HEAD_SHA"`
+against the same public registry endpoint. That step checks every active automatic Modalix ONNX
+profile in `develop`'s catalog and fails the pull request if any stage test is disabled, pending,
+missing expectations, or failing its numerical or saved-report checks (including the 8% baseline
+floor and the 2% baseline exceedance cap, while printing smaller gains as summary notes).
+
 It prints a warning and still passes when `main` promotes an on-demand profile to a
 deployment that `develop` does not promote. That profile shows no results on `main` from
 the merge until the `develop` deployment is promoted on `main`
@@ -82,7 +93,9 @@ which needs the merged definition first.
 
 To merge `develop` into `main`:
 
-1. Merge every change into `develop` first, and do not skip CI on a commit you will merge.
+1. Merge every change into `develop` first, and do not skip CI on a commit you will merge. A squash merge
+   whose message keeps a `[skip ci]` from one of its commit subjects skips the `develop` run too, so remove
+   the marker from the merge message.
 2. Merge a pull request into `develop` that sets `scope: all` in
    `representative-models.yaml`. Wait until the `develop` run of that commit has built and
    measured every model, because `develop` otherwise builds only the models
@@ -93,14 +106,22 @@ To merge `develop` into `main`:
    profile except LLMs and VLMs, and each of those needs a single-model dispatch
    ([manual dispatch](#manual-dispatch)).
 5. Withdraw each promotion that blocker 7 names, on the branch it names.
-6. Confirm that no accuracy test failed on `develop`, and comment out each profile that
-   fails the reference test, because the check accepts a completed result whatever its test
-   outcome ([`rules.md` "Tests"](../rules.md#tests)).
+6. Resolve any regression failure `main-merge` reports. `scripts/check_onnx_regressions.py`
+   blocks the pull request on any disabled, pending, or failing ONNX performance or accuracy
+   test on `develop`, and replays saved reports against the current `tests.yaml` expectations
+   ([`rules.md` "Tests"](../rules.md#tests)). Comment out each profile that fails the 8%
+   baseline check before merging.
 7. Re-run the failed `main-merge` job. Nothing re-runs it for you when a benchmark finishes.
 8. Merge. The orchestrator on `main` compiles and measures nothing and publishes one
    catalog snapshot.
 9. Merge a pull request into `develop` that sets `scope: representative` again. No
    fingerprint reads the file, so this reruns nothing.
+
+After any main promotions, compare the published platform and Core selection
+with the final main catalog. Check the catalog ID, the selected deployment for
+each changed profile and its completed measurements. A promotion can create
+a newer catalog than the one the orchestrator selected. Verify which one the
+customer page shows before declaring the release complete.
 
 After a forced rebuild on `develop`, merge into `main` within 30 days. The registry
 deletes the files of a replaced compile run after that time, and `main`'s catalog may
@@ -116,13 +137,13 @@ publishes the catalog.
 
 | Job | Runs when | Does |
 | --- | --- | --- |
-| `select` | always | Runs `validate-models`, which also checks `representative-models.yaml` and the number of compile invocations that build automatically ([Limits](../rules.md#limits)). Reads `vars.VULCAN_ENV`. Resolves the Model Compiler pin (`resolve-compiler`) and the base branches (`resolve-base`). Sets `publishable` to false when the dispatch names profiles or components. |
+| `select` | always | On feature branch pushes, checks formatting against `origin/develop` and lints the repository first. Runs `validate-models`, which also checks `representative-models.yaml` and the number of compile invocations that build automatically ([Limits](../rules.md#limits)). Reads `vars.VULCAN_ENV`. Resolves the Model Compiler pin (`resolve-compiler`) and the base branches (`resolve-base`). Sets `publishable` to false when the dispatch names profiles or components. |
 | `portal` | always, in parallel | Calls `developer-docs.yml` with the staging configuration and uploads the checked site. |
 | `resolve-vulcan-config` | after `select` | Resolves the selected environment's region, buckets, and role settings with the shared resolver. |
 | `resolve-benchmark-runner` | always | Resolves the DevKit runner once. Every benchmark of the run receives it. |
 | `resolve-staging-browser-config` | `main` and `develop` | Resolves the staging site settings. |
 | `publish-model-browser` | `main` and `develop`, after `portal` and `resolve-staging-browser-config` | Publishes the checked site to staging. |
-| `plan` | after `select` and `resolve-vulcan-config` | Checks out the full history (`fetch-depth: 0`), because the plan compares the commit with its base branch or with the revision of its previous catalog. Assumes the publisher role and runs `scripts/plan_stages.sh`, which runs `plan-stages` and then `plan-outputs` on the plan. Outputs the name `compile-matrix-<attempt>` and, when the plan compiles something, uploads the compile matrix as that artifact. Outputs the benchmarks of reused builds in batches, each entry cut to the model, profile, invocation, and stages a benchmark call reads, the candidate matrix, and the conversion selections. `plan-stages` fails when the conversion selections would not fit one environment variable. It also writes: `plan_conversions` creates and finalizes one `model_compile_plan` run per conversion-backed model, through `--api-url`, which defaults to `VULCAN_ARTIFACT_REGISTRY_API_URL`. |
+| `plan` | after `select` and `resolve-vulcan-config` | Checks out the full history (`fetch-depth: 0`), because the plan compares the commit with its base branch or with the revision of its previous catalog. Assumes the publisher role and runs `scripts/plan_stages.sh`, which runs `plan-stages` and then `plan-outputs` on the plan. Outputs the name `compile-matrix-<attempt>` and, when the plan compiles something, uploads the compile matrix as that artifact. Outputs the benchmarks of reused builds in batches, each entry cut to the model, profile, invocation, and stages a benchmark call reads, the candidate matrix, the planned ONNX `regression_profiles`, and the conversion selections. `plan-stages` fails when the conversion selections would not fit one environment variable. It also writes: `plan_conversions` creates and finalizes one `model_compile_plan` run per conversion-backed model, through `--api-url`, which defaults to `VULCAN_ARTIFACT_REGISTRY_API_URL`. |
 | `authorize-runner-classes` | the plan compiles something | Downloads the compile matrix and, with the config reader role, runs `scripts/authorize_compile_runners.sh` on it. The script reads the environment specification and runs `authorize-runner-matrix --matrix` on the file, which rejects a runner class or market the model has no approval for. Then `authorization-outputs` outputs the authorized matrix in batches, `compile_batches`, which `compile` expands, and `has_on_demand`. |
 | `initialize-catalog` | after authorization, when `publishable`, or on any branch except `develop`, `main`, and `master` whose run builds an on-demand model | Downloads the compile matrix and runs `publish-catalog --selected-matrix` on the file. The catalog reads only the model, profile, and invocation IDs, and authorization changes none of them. The catalog moves to this revision and lists each build whose fingerprint changed as pending, whether or not the run plans its model. |
 | `compile` | one matrix entry per batch of selected builds, `fail-fast: false` | Calls `vulcan-model-compile-batch.yml`, which calls `vulcan-model-compile.yml` once per build. |
@@ -130,7 +151,8 @@ publishes the catalog.
 | `publish-catalog` | `publishable`, after every `compile` call ends | Publishes the final snapshot for the revision. |
 | `benchmark` | `publishable`, after `initialize-catalog`, for each batch of reused builds that lack a benchmark | Calls `vulcan-model-benchmark-batch.yml`, which calls `vulcan-model-benchmarking.yml` once per build. Runs while the changed builds compile. |
 | `benchmark-without-compiles` | nothing compiles, after `publish-catalog` | The same call, for a run with no pending catalog. |
-| `publish-selection` | on `main`, after `publish-catalog` and the benchmarks | Publishes the catalog as the selection for its platform and Core release and makes it the platform's default. It fails when the catalog has pending builds or the registry finds a benchmark without a completed run. |
+| `check-regressions` | after catalog publication and both benchmark paths finish or skip | Checks every planned automatic Modalix ONNX profile, including reused builds. Flags disabled tests, missing expectations, pending packages and missing reports. Replays numerical checks against the current expectations, enforces each primary accuracy metric's 8% baseline floor and 2% exceedance cap even when tests were disabled, and notes smaller gains above the baseline in the job summary. Replays the current model tests on every eligible saved report, even when its recorded verdict was `passed`, while preserving the original verdict in the log. |
+| `publish-selection` | on `main`, after `check-regressions` passes | Publishes the catalog as the selection for its platform and Core release and makes it the platform's default. It fails when the catalog has pending builds or the registry finds a benchmark without a completed run. |
 | `production-portal` | a push to `main`, when `VULCAN_ENV` is `production`, after `select` | Calls `developer-docs.yml` with the production configuration and the customer view, and uploads the checked site. |
 | `publish-production-model-browser` | on the first attempt, after `production-portal` and `publish-selection` both succeed | Publishes the checked site to production with the production settings `resolve-vulcan-config` resolved, so customers get the browser of the release whose selection they now read. |
 | `report-partial-publication` | the plan compiles something | Runs `scripts/report_unpublished_builds.sh`, which lists each `Compile` or `Publish` job that did not succeed, and counts the selected builds that never started, because a compile batch that fails before its builds start lists no job. Then it fails the run. It reads the jobs of the run's latest attempt, into which **Re-run failed jobs** copies every job it does not rerun, so a build that failed and then published on a rerun passes. |
@@ -280,11 +302,13 @@ Runs on a GitHub-hosted runner.
    as data.
 3. `model-registry benchmark-job` prints the backend (`core` for MPKs or `llima` for a
    deployment folder), the runner (`mole` for a deployment that generates text, `pyneat` for
-   every other model, a speech deployment included), and the DevKit job's timeout: 45 minutes, 90 for LLiMa performance, and 4320 for a speculative profile
-   with a `benchmark_baseline`.
-4. `scripts/require_source_board_tooling.sh` fails when the workflow revision and the
-   source revision differ in a file the benchmark fingerprints hash. The newer push then
-   benchmarks the build.
+   every other model, a speech deployment included), and the DevKit job's timeout: 45 minutes, 90 for LLiMa performance plus 240 for each accuracy dataset of a
+   model MoLE measures, and 4320 for a speculative profile with a `benchmark_baseline`.
+4. `scripts/require_source_board_tooling.sh` compares the workflow and source revisions
+   of the shared board tooling. For the Core backend it checks both frame preparation
+   and package staging. The guard knows the backend but lacks the model ID. Accuracy
+   and performance fingerprints include `tools/model_inputs/package.py` only when
+   the stage imports it. A mismatch stops the job so the newer push can run it.
 5. In production the job assumes the publisher role for signed registry reads.
    `scripts/stage_benchmark_inputs.sh` stages the build's receipts and file list from the
    catalog, and the baseline's for a performance stage. It downloads no MPK or deployment
@@ -309,8 +333,8 @@ with `-datasets` appended, `DATASET_DIR` ([benchmark input](../../docs/benchmark
    credentials. It verifies each file against the staged SHA-256 and size, retries a failed
    or cut-off transfer through a fresh link, and restores runtime files from the package
    archive ([staging a published build](publication.md#staging-a-published-build)).
-5. For the `pyneat` runner it installs the Dataset Registry wheel, assumes the dataset
-   reader role, and runs `scripts/cache_accuracy_dataset.sh`, which refuses to run when the
+5. For an accuracy stage, and for the performance stage of the `pyneat` runner, it installs
+   the Dataset Registry wheel, assumes the dataset reader role, and runs `scripts/cache_accuracy_dataset.sh`, which refuses to run when the
    NVMe is not mounted. The script unpacks every dataset into `DATASET_DIR` through
    `scripts/unpack_benchmark_datasets.sh`, so the stages later need no credentials and read
    no archive. A Dataset Registry resolution holds a board-wide lock, so concurrent jobs
@@ -320,10 +344,16 @@ with `-datasets` appended, `DATASET_DIR` ([benchmark input](../../docs/benchmark
 6. `model-registry ensure-neat-core --repository _source --environment production`
    prepares Core.
 7. For the `mole` runner, `scripts/install_mole_benchmark_runtime.sh` installs MoLE from
-   the LLiMa pin and reuses a matching installation on the NVMe.
+   the LLiMa pin and reuses a matching installation on the NVMe. It then pins `filelock`
+   below 4, because lmms-eval 0.7.3, which scores image accuracy, imports a module
+   filelock 4 removed.
 8. `scripts/run_model_performance.sh` measures performance. It needs steps 4 and 6, and
-   step 5 or step 7.
-9. `scripts/run_model_accuracy.sh` measures accuracy. It needs steps 4, 5, and 6.
+   step 5 or step 7. For image models with `inference.py`, the script
+   [runs one prediction](../../docs/benchmarking.md#check-inference-before-timing)
+   on the selected frame before timing. A failed prediction stops the stage even
+   when saved report tests are disabled.
+9. `scripts/run_model_accuracy.sh` measures accuracy. It needs steps 4, 5, and 6, and step 7
+   for the `mole` runner.
 10. After each measurement, `scripts/run_model_tests.sh` runs the model's test of that
     stage on `model-report.json` and writes `passed`, `failed`, or `skipped` to
     `test-status.txt`.
@@ -371,12 +401,15 @@ and the dataset, without the MPKs or `--resources`.
 
 `run_model_accuracy.sh` takes every declared dataset from `DATASET_DIR` with the same script.
 It lists the build with `model-component-artifacts` and passes each MPK as `--mpk`, or
-`--deployment` for a build that is a deployment folder. It passes the build's `runtime_files` folder as
-`--resources` when the compile declared any, and passes `--limit` when `model.yaml` sets
-`accuracy.samples`. It installs `scripts/requirements-accuracy.txt`, runs `accuracy.py`,
-and runs `check-report`. It then runs `check-accuracy-samples`, which fails the run when
-`model.yaml` sets no `accuracy.samples` and a dataset's `evaluated_samples` is below its
-`available_samples`.
+`--deployment` for a deployment folder. For the `pyneat` runner it installs
+`scripts/requirements-accuracy.txt`, passes `--resources` when the compile declared runtime
+files and uses one `--limit` shared by all datasets that set `samples`.
+For the `mole` runner it runs `accuracy.py` offline in MoLE's Python with `--deployment`,
+the datasets and a separate `--limit <name>=<samples>` for each dataset that sets `samples`.
+Hugging Face's cache and temporary files stay in `WORK_DIR`. Both runners check the report
+with `check-report`. The script then runs `check-accuracy-samples`, which fails the run when a dataset that sets no
+`samples` has an `evaluated_samples` below its `available_samples`, or when an ONNX model's
+`evaluated_samples` differs from the `samples` the dataset sets.
 
 ### `publish` and `check`
 
@@ -432,12 +465,54 @@ Nothing runs this workflow automatically, and a conversion is not copied between
 environments. Run it in each environment that needs the conversion, before a model's
 source changes to `conversion` there.
 
+## Reference accuracy
+
+`vulcan-model-reference-accuracy.yml` runs one model's `scripts/baseline_accuracy.py`
+on the ARM64 CPU runner for dataset checks and an on-demand GPU for validation and scoring.
+Dispatch by name works once the workflow is on the default
+branch. To test it earlier, temporarily add `workflow_call` and a caller on the
+feature branch, and remove both before merge.
+
+| Input | Meaning |
+| --- | --- |
+| `environment` | Whose runner, dataset registry and roles the run uses. Default `production`. |
+| `model` | The model directory ID. |
+| `mode` | `datasets` stops after unpacking the pinned archives and needs only a CPU. `validate` loads the model and prepares a small input on a GPU. `score` runs the declared evaluation on a GPU. |
+| `large_gpu` | 48 GB of GPU memory in place of 24 GB. Select it for a checkpoint with `parameter_count_billion` of 8 or more. |
+
+The config job resolves the environment. The reference job selects the first
+accuracy-enabled profile and uses the dataset reader role only to unpack its
+verified inputs. If a dataset has no registered source, check that the environment's
+Dataset Registry package lists that dataset and variant, because the staging and
+production catalogs can differ.
+
+The model's format decides what the script scores:
+
+- An ONNX run retrieves the verified production conversion output from the model
+  registry by its conversion fingerprint and artifact digest. It does not re-export
+  on the GPU. When the registry has no such output, run **Vulcan Model Convert**
+  ([publish a conversion](../../docs/conversion-artifacts.md#publish-a-conversion))
+  first. ResNet-50, which has no conversion, fetches its pinned graph directly.
+  A `score` run validates a small input before it scores the full selection with CUDA.
+- A checkpoint run loads the pinned Hugging Face checkpoint. A gated checkpoint needs
+  the read token of an approved account, which only the baseline step receives. `score`
+  does not validate a checkpoint first, so run `validate` before it.
+
+Only `score` uploads `reference.json` and `reference-metrics.yaml`. Both hold
+aggregates only. Keep generated answers local. Check the model, dataset, sample
+selection, precision and scoring protocol before copying the reviewed entry into
+`model.yaml`. DevKit regression expectations come from a separate run of the
+compiled package.
+
+No push runs this workflow. It publishes no conversion, writes nothing to the model
+registry, and never records a reference as a DevKit result.
+
 ## Registry package workflow
 
 `vulcan-model-registry.yml` runs on a push that changes `deps/manifest.json`, `models/`,
 `schemas/`, `taxonomies/`, `datasets/`, `artifact-browser/`, `.github/workflows/`,
 `scripts/`, `tests/`, `conftest.py`, `packaging/model-registry/`, `tools/model_registry/`,
-`tools/model_report/`, `tools/model_inputs/`, or `pyproject.toml`.
+`tools/model_utils/`, `tools/model_report/`, `tools/model_inputs/`, or `pyproject.toml`.
 
 | Job | Does |
 | --- | --- |
@@ -446,8 +521,10 @@ source changes to `conversion` there.
 | `publish` | Publishes the package files under `models-utils/model-registry` with the shared artifact publisher. |
 | `promote-latest` | On a branch, calls the shared `vulcan-update-latest-artifacts.yml`, which defines what the `latest` tag moves to. |
 
-The package holds `model_registry` without the CI-only modules, plus `model_report` and
-`model_inputs` ([module map](architecture.md#module-map)).
+The package holds `model_registry` without the CI-only modules, plus `model_report`,
+`model_inputs` and `model_utils`, which every ONNX `convert.py` and `compile.py` imports
+([module map](architecture.md#module-map)). A branch build's version is `0.1.0+<commit>`, so an
+author can tell whether it matches the checkout they compile.
 
 ## Model browser publication
 
@@ -552,6 +629,7 @@ The shared workflow and GitHub's issue events both read the default branch, `mai
 | Benchmark called by the orchestrator | the orchestrator's environment | Reads, datasets, and report publication stay in the registry that holds the build. |
 | Benchmark, manual | the `environment` input | See [manual dispatch](#manual-dispatch). |
 | Conversion | the `environment` input | |
+| Reference accuracy | the `environment` input | The GPU and datasets use the same environment. |
 | Registry package | `vars.VULCAN_ENV`, or staging when unset | |
 | Portal build and automatic publication | staging | `portal` and `publish-model-browser`. |
 | Production browser publication | production | `production-portal` and `publish-production-model-browser`, on a push to `main` in production after `publish-selection` succeeds. |
@@ -561,7 +639,7 @@ The shared workflow and GitHub's issue events both read the default branch, `mai
 Every benchmark runs on a DevKit with the `vulcan-staging` label, for either registry
 environment. Routing does not enter any fingerprint.
 
-Compile and benchmark jobs set `SIMA_DATASET_S3_URI` to the selected environment's dataset
+Compile, benchmark and reference jobs set `SIMA_DATASET_S3_URI` to the selected environment's dataset
 storage. How `dataset-registry` uses it, and what fills that storage, is defined in the
 Dataset Registry repository.
 
@@ -615,12 +693,13 @@ from a push to this repository or a manual dispatch.
 | `stage` and `promoted` | GitHub-hosted | none | the publisher role, for production registry reads only |
 | Benchmark on DevKit | DevKit | `performance.py`, `accuracy.py`, and the benchmark tests | the dataset reader role, passed only to the caching step, which runs no model code |
 | `publish` (benchmark workflow) | GitHub-hosted | none | the publisher role |
+| `reference` | self-hosted CPU for datasets, GPU for validation and scoring | `baseline_accuracy.py` on a verified ONNX bundle or pinned checkpoint. | Dataset reader credentials only while unpacking. The Hugging Face token only for checkpoint evaluation. |
 | `convert` | self-hosted | `convert.py` and the conversion tests | the publisher role, assumed after conversion and its tests |
 | Publish jobs of the release state, branch lifecycle, and Main metadata workflows | GitHub-hosted | none | the publisher role of their target |
 | Package and browser publish jobs | set by the shared workflows in `sima-neat/.github` | none in this repository | the role this repository passes as `role_to_assume` |
 | Issue triage | set by the shared workflow in `sima-neat/.github` | none | the workflow token with `issues: write` |
 
-The three self-hosted jobs that run model code (Compile, Benchmark on DevKit, and `convert`)
+The self-hosted jobs that run model code (Compile, Benchmark on DevKit, `convert` and `reference`)
 each request `id-token: write` and name a GitHub environment. What model code could obtain
 there is limited by the roles' trust policies, which live outside this repository.
 

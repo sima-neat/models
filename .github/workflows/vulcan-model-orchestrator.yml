@@ -75,6 +75,18 @@ jobs:
       - name: Install registry tooling
         run: python -m pip install .
 
+      - name: Check Python formatting and lint on feature branches
+        if: >-
+          github.event_name == 'push' && github.ref_type == 'branch' && !github.event.deleted &&
+          github.ref_name != 'develop' && github.ref_name != 'main' &&
+          !startsWith(github.ref_name, 'release-') && !startsWith(github.ref_name, 'integration/')
+        env:
+          RUFF_OUTPUT_FORMAT: github
+        run: |
+          python -m pip install 'ruff==0.17.4'
+          python scripts/check_python_format.py origin/develop
+          python -m ruff check .
+
       - name: Validate every model and the taxonomy
         run: model-registry validate-models --repository .
 
@@ -218,6 +230,7 @@ jobs:
     environment: ${{ needs.select.outputs.vulcan_environment }}
     outputs:
       conversion_sources: ${{ steps.plan.outputs.conversion_sources }}
+      regression_profiles: ${{ steps.plan.outputs.regression_profiles }}
       compile_count: ${{ steps.plan.outputs.compile_count }}
       compile_matrix_artifact: ${{ steps.plan.outputs.compile_matrix_artifact }}
       benchmark_count: ${{ steps.plan.outputs.benchmark_count }}
@@ -622,15 +635,42 @@ jobs:
       devkit_runner: ${{ toJSON(needs.resolve-benchmark-runner.outputs) }}
     secrets: inherit
 
+  check-regressions:
+    name: Check ONNX regression coverage and published scores
+    needs: [select, plan, publish-catalog, benchmark, benchmark-without-compiles]
+    if: >-
+      !cancelled() &&
+      needs.plan.result == 'success' &&
+      needs.publish-catalog.result == 'success'
+    runs-on: ubuntu-latest
+    environment: ${{ needs.select.outputs.vulcan_environment }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install '.[tests]'
+      - name: Check new and reused measurements
+        env:
+          REGISTRY_READ_API_URL: ${{ vars.VULCAN_ARTIFACT_REGISTRY_PUBLIC_READ_URL }}
+          REGRESSION_PROFILES: ${{ needs.plan.outputs.regression_profiles }}
+        run: >-
+          python scripts/check_onnx_regressions.py
+          --api-url "${REGISTRY_READ_API_URL:?VULCAN_ARTIFACT_REGISTRY_PUBLIC_READ_URL is required}"
+
   # A merge into main is a release: its complete catalog becomes the selection customers on its platform and Core
   # see, and the platform's default. The registry rejects a catalog with pending builds or unmeasured benchmarks.
   publish-selection:
     name: Publish the platform and Core selection
-    needs: [select, resolve-vulcan-config, publish-catalog, benchmark, benchmark-without-compiles]
+    needs: [select, resolve-vulcan-config, publish-catalog, benchmark, benchmark-without-compiles, check-regressions]
     if: >-
       !cancelled() &&
       github.ref_name == 'main' &&
-      needs.publish-catalog.result == 'success'
+      needs.publish-catalog.result == 'success' &&
+      needs.check-regressions.result == 'success'
     runs-on: ubuntu-latest
     environment: ${{ needs.select.outputs.vulcan_environment }}
     permissions:

@@ -1,4 +1,4 @@
-"""Numerical fidelity of an ONNX build: tools/model_registry/fidelity.py."""
+"""Numerical fidelity of an ONNX build: tools/model_utils/fidelity.py."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from typing import Any
 import numpy as np
 import pytest
 from jsonschema import Draft202012Validator
-from model_registry.fidelity import compare_with_onnx, fidelity_report, write_fidelity_report
+from model_utils.fidelity import compare_with_onnx, fidelity_report, measure_fidelity, write_fidelity_report
 
 ROOT = Path(__file__).resolve().parents[1]
 FIDELITY_SCHEMA = ROOT / "schemas" / "numerical-fidelity.schema.json"
@@ -126,6 +126,27 @@ def test_write_fidelity_report_writes_the_models_declared_comparison(
     assert report["reference"] == "ONNX source (ONNX Runtime)"
     assert report["candidate"] == "Quantized AFE graph (JAX execute)"
     assert capsys.readouterr().out == "Fidelity logits: cosine 1.00000, normalized RMSE 0.00000\n"
+
+
+def test_measure_fidelity_compares_and_writes_report(tmp_path: Path, onnx_source: list[dict[str, np.ndarray]]) -> None:
+    samples = [np.full((4, 5, 3), 1.0, np.float32)]
+    quantized = Quantized([[np.full((1, 2, 3), 1.0), np.full((1, 2), 1.0)]])
+    model_dir = tmp_path / "models" / "fixture"
+    model_dir.mkdir(parents=True)
+    fixture = json.loads(json.dumps(FIDELITY))
+    import yaml
+
+    model_yaml = yaml.safe_load((ROOT / "models" / "resnet_18" / "model.yaml").read_text(encoding="utf-8"))
+    model_yaml["numerical_fidelity"] = fixture
+    (model_dir / "model.yaml").write_text(yaml.safe_dump(model_yaml, sort_keys=False), encoding="utf-8")
+
+    report = measure_fidelity(
+        model_dir, tmp_path / "model.onnx", quantized, "w8a8", samples, "image", ["scores", "features"], tmp_path
+    )
+
+    assert json.loads((tmp_path / "fidelity.json").read_text(encoding="utf-8")) == report
+    assert [metric["name"] for metric in report["metrics"]] == ["scores", "features"]
+    assert all(metric["cosine_similarity"] == pytest.approx(1.0) for metric in report["metrics"])
 
 
 def test_fidelity_report_sums_each_output_over_every_sample() -> None:

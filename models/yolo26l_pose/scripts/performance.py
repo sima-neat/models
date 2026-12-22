@@ -1,68 +1,71 @@
-"""Benchmark one compiled MPK with Neat's YOLO26 pose decoder on a COCO image and save its report."""
+"""Benchmark YOLO26l-pose on one 720p COCO person frame on a Modalix DevKit.
 
-import argparse
-import json
-import random
-from pathlib import Path
+See docs/getting-started.md for setup and commands.
+"""
+
+# Copied from models/yolo26n_pose/scripts/performance.py
+
+from __future__ import annotations
 
 import model_report
+import numpy as np
 import pyneat
-from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH, letterbox_to_720p, read_rgb
+from inference import Yolo26lPose
+from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH
+from model_inputs.package import model_package
+from model_report.performance import parse_performance_args
+from utils.performance_helpers import load_inputs
 
 ANNOTATIONS = "annotations/person_keypoints_val2017.json"
 IMAGES = "val2017"
 
 
-def sample_image(dataset: Path) -> Path:
-    """One val2017 image with a labelled person, as pose accuracy scores, chosen with a fixed seed so every run
-    measures the same input."""
-    coco = json.loads((dataset / ANNOTATIONS).read_text(encoding="utf-8"))
-    labelled = sorted({annotation["image_id"] for annotation in coco["annotations"] if annotation["num_keypoints"]})
-    if not labelled:
-        raise SystemExit(f"{dataset / ANNOTATIONS} labels no person keypoints")
-    file_names = {record["id"]: record["file_name"] for record in coco["images"]}
-    return dataset / IMAGES / file_names[random.Random(0).choice(labelled)]
+def benchmark(pose: Yolo26lPose, frame: np.ndarray, image_name: str) -> model_report.Report:
+    options = pyneat.BenchmarkOptions()
+    options.num_samples = 1_000
+    options.min_duration_ms = 60_000
+    options.include_mla_layer_stats = True
+    options.include_mla_stage_stats = True
+    options.inputs = [pose.frame_tensor(frame)]
+
+    postprocess = pose.model.info().selection.selected_post_kind
+    if pose.uses_cpu_letterbox:
+        preprocessing = "Neat normalization"
+        not_timed = (
+            f"CPU image decoding, 720p letterboxing, CPU letterboxing to {pose.INPUT_SIZE}x{pose.INPUT_SIZE}, "
+            "unpacking, un-letterboxing, copying and validating people."
+        )
+    else:
+        preprocessing = "Neat preprocessing"
+        not_timed = (
+            "CPU image decoding and 720p letterboxing, unpacking people, copying them to NumPy and validating them."
+        )
+
+    return model_report.from_performance(
+        pose.model.benchmark(options),
+        {"model": pose.model},
+        workload=(
+            f"{image_name} in a {FRAME_WIDTH}x{FRAME_HEIGHT} RGB frame, {preprocessing}, YoloV26Pose decoder, "
+            f"top {pose.TOP_K} people scoring at least {pose.SCORE_THRESHOLD}, {postprocess} post-processing. "
+            f"Not timed: {not_timed}"
+        ),
+    )
 
 
-parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--mpk", required=True, help="compiled model archive")
-parser.add_argument("--dataset", required=True, help="coco-2017-val=<extracted directory>")
-parser.add_argument("--output", required=True, help="directory for model-report.json")
-parser.add_argument("--resources", help="directory holding the package's licenses folder (unused)")
-args = parser.parse_args()
-dataset_id, dataset_dir = args.dataset.split("=", 1)
-image = sample_image(Path(dataset_dir))
+def main(argv: list[str] | None = None) -> None:
+    args = parse_performance_args(__doc__, argv)
+    image, frame = load_inputs(args.dataset_dir, ANNOTATIONS, IMAGES)
 
-options = pyneat.ModelOptions()
-# Neat letterboxes, normalizes, quantizes and tessellates the frame inside the measured pipeline.
-options.preprocess.kind = pyneat.InputKind.Image
-# Size Neat's input buffers for the benchmark frame, not the 1920x1080 default.
-options.preprocess.input_max_width = FRAME_WIDTH
-options.preprocess.input_max_height = FRAME_HEIGHT
-options.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
-options.preprocess.resize.enable = pyneat.AutoFlag.On
-# The default mean 0 and stddev 1, marked explicit, turn normalization on: pixels / 255.
-options.preprocess.normalize.has_explicit_stats = True
-options.decode_type = pyneat.BoxDecodeType.YoloV26Pose
-# An application's decoder keeps a few confident detections, not every candidate.
-options.top_k = 10
-options.score_threshold = 0.25
-model = pyneat.Model(args.mpk, options)
-# Request 1000 samples and a 60 s minimum measurement duration.
-benchmark_options = pyneat.BenchmarkOptions()
-benchmark_options.num_samples = 1000
-benchmark_options.min_duration_ms = 60000
-benchmark_options.include_mla_layer_stats = True
-benchmark_options.include_mla_stage_stats = True
-frame = letterbox_to_720p(read_rgb(image))
-benchmark_options.inputs = [pyneat.Tensor.from_numpy(frame, copy=True, image_format=pyneat.PixelFormat.RGB)]
-postprocess = model.info().selection.selected_post_kind
-report = model_report.from_performance(
-    model.benchmark(benchmark_options),
-    {"model": model},
-    workload=(
-        f"{dataset_id} {image.name} in a {FRAME_WIDTH}x{FRAME_HEIGHT} RGB frame, Neat preprocessing, "
-        f"YoloV26Pose box decoder, top 10 above 0.25, {postprocess} post-processing"
-    ),
-)
-report.save(args.output)
+    with model_package("yolo26l_pose", {"model": args.mpk}) as model_package_dir:
+        with Yolo26lPose(model_package_dir) as pose:
+            # The class's output checks stop the stage before timing if the runner fails.
+            pose.infer(frame)
+
+        # The runner is closed. Core can benchmark the model while its package is still available.
+        report = benchmark(pose, frame, f"{args.dataset_id} {image.name}")
+
+    report.save(args.output)
+
+
+if __name__ == "__main__":
+    main()

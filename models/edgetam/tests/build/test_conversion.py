@@ -51,7 +51,7 @@ def test_source_must_be_the_pinned_checkpoint(converter: ModuleType) -> None:
 def test_checkpoint_tensors_take_transformers_names(
     load_script: Callable[[str], ModuleType], original: str, renamed: str
 ) -> None:
-    assert load_script("surgery").renamed_key(original) == renamed
+    assert load_script("utils.convert_helpers").renamed_key(original) == renamed
 
 
 def test_declared_outputs_are_one_graph_per_component_in_compile_order(
@@ -95,7 +95,7 @@ def synthetic_clip(calibration: ModuleType, frames: int) -> tuple[list[np.ndarra
             draw.rectangle((stripe, 0, stripe + 20, 480), fill=(110, 140, 120))
         left, top = 200 + 12 * frame, 150 + 6 * frame
         draw.ellipse((left, top, left + 180, top + 120), fill=(220, 60, 40))
-        clip.append(calibration.preprocess(image))
+        clip.append(calibration.preprocess_image(image))
     scale_x, scale_y = 1024 / 640, 1024 / 480
     return clip, (200 * scale_x, 150 * scale_y, 380 * scale_x, 270 * scale_y)
 
@@ -125,7 +125,7 @@ def test_converted_graphs_track_like_transformers_edgetam(
     # surgery's configuration leaves the vision part at its default; the reference takes EdgeTAM's vision model.
     reference = EdgeTamVideoModel(surgery.video_config())
     reference.vision_encoder = EdgeTamVisionModel(EdgeTamVisionConfig(backbone_config=converter.BACKBONE))
-    reference.load_state_dict(surgery.load_state(checkpoint), strict=True)
+    reference.load_state_dict(load_script("utils.convert_helpers").load_state(checkpoint), strict=True)
     reference.eval()
     frames, (left, top, right, bottom) = synthetic_clip(calibration, 6)
     prompts = {

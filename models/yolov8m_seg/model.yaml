@@ -61,13 +61,35 @@ build_profiles:
         parameters: {precision: w8a16}
 
 accuracy:
-  # The reference uses padded rectangular batches; accuracy.py runs a square 640x640 input.
+  # The published score uses padded rectangular batches. Both benchmarks here use square 640x640 inputs.
   datasets:
   - {id: coco-2017, variant: val, sha256: a40de1caf42b47c5a8976eb97efe3c83f3a41337c4d16d318eb15d65c293f2da, size_bytes: 898368520}
 
 performance: {}
 
 reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: coco-2017
+    split: val
+  conditions: FP32 ONNX Runtime, 5000 samples, 640x640 letterbox, one class per cell,
+    threshold 0.001, class-wise NMS at IoU 0.7, top 300, masks decoded at 160x160
+  metrics:
+    coco_mask_map: 0.3997779020326289
+    coco_mask_ap50: 0.6217278585407191
+    coco_mask_ap75: 0.4294109415731836
+    coco_mask_ap_small: 0.21206687731777632
+    coco_mask_ap_medium: 0.4529644270502152
+    coco_mask_ap_large: 0.565526119486979
+    coco_mask_ar1: 0.31431135262979426
+    coco_mask_ar10: 0.49514157942997
+    coco_mask_ar100: 0.5283334481916501
+    coco_mask_ar_small: 0.3244776439664825
+    coco_mask_ar_medium: 0.5943924581576143
+    coco_mask_ar_large: 0.6901453604132206
+    coco_box_map: 0.48577547547991706
+    coco_box_ap50: 0.6523818425160983
 - source: https://github.com/ultralytics/ultralytics/blob/f2d3aed634a5b0e4828024718d4a61ab2f83fb19/docs/en/models/yolov8.md
   dataset: {id: coco-2017, split: val}
   conditions: 640x640, NMS at IoU 0.7

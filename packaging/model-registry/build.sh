@@ -36,10 +36,12 @@ BUILD_ROOT="$(mktemp -d)"
 trap 'rm -rf "${BUILD_ROOT}"' EXIT
 SOURCE_ROOT="${BUILD_ROOT}/source"
 mkdir -p "${SOURCE_ROOT}"
-# Validation reads the metric vocabulary from model_report, and a model's scripts import model_inputs.
+# Validation reads the metric vocabulary from model_report, and a model's scripts import model_inputs and
+# model_utils.
 cp -R "${ROOT_DIR}/tools/model_registry" "${SOURCE_ROOT}/model_registry"
 cp -R "${ROOT_DIR}/tools/model_report" "${SOURCE_ROOT}/model_report"
 cp -R "${ROOT_DIR}/tools/model_inputs" "${SOURCE_ROOT}/model_inputs"
+cp -R "${ROOT_DIR}/tools/model_utils" "${SOURCE_ROOT}/model_utils"
 find "${SOURCE_ROOT}" -type d -name __pycache__ -prune -exec rm -rf {} +
 for ci_module in report_publication registry candidates promotions neat_core catalog_selection orchestrator_outputs; do
   rm "${SOURCE_ROOT}/model_registry/${ci_module}.py"

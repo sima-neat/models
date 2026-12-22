@@ -46,6 +46,7 @@ def plan_outputs(plan: dict[str, Any]) -> tuple[str, dict[str, str], list[str]]:
     benchmark_count = len(benchmark_matrix["include"])
     outputs = {
         "conversion_sources": _unescaped_json(plan["conversion_sources"]),
+        "regression_profiles": _unescaped_json(plan.get("regression_profiles", [])),
         "compile_count": str(compile_count),
         "candidate_matrix": _unescaped_json(candidate_matrix),
         "candidate_count": str(len(candidate_matrix["include"])),
