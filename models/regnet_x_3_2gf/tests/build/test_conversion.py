@@ -1,9 +1,11 @@
 """Small checks for conversion failures that a synthetic smoke input can miss."""
 
 import json
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
+from unittest.mock import MagicMock
 
 import numpy as np
 import onnx
@@ -33,10 +35,36 @@ def test_output_agreement(case, converter: ModuleType):
         actual[0, 7] = 3.9
     else:
         actual += 1e-5
-        converter.compare_outputs(expected, actual)
+        converter.helpers.require_matching_logits(
+            expected, actual, converter.INTERFACE["logits"], rtol=converter.RTOL, atol=converter.ATOL
+        )
         return
     with pytest.raises((ValueError, AssertionError)):
-        converter.compare_outputs(expected, actual)
+        converter.helpers.require_matching_logits(
+            expected, actual, converter.INTERFACE["logits"], rtol=converter.RTOL, atol=converter.ATOL
+        )
+
+
+@pytest.mark.parametrize("matches", [True, False])
+def test_only_a_graph_that_matches_pytorch_is_published(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, converter: ModuleType, matches: bool
+):
+    monkeypatch.setitem(sys.modules, "torch", MagicMock())
+    monkeypatch.setattr(converter, "load_model", MagicMock())
+    monkeypatch.setattr(converter, "export_model", lambda model, path: path.write_bytes(b"graph"))
+    for check in ("fold_constants", "validate_export"):
+        monkeypatch.setattr(converter, check, MagicMock())
+    comparison = MagicMock(side_effect=None if matches else AssertionError("logits differ"))
+    monkeypatch.setattr(converter, "compare_outputs", comparison)
+    output_dir = tmp_path / "onnx"
+
+    if matches:
+        assert converter.convert(tmp_path / "model.safetensors", output_dir) == output_dir / "model.onnx"
+        assert (output_dir / "model.onnx").read_bytes() == b"graph"
+    else:
+        with pytest.raises(AssertionError, match="logits differ"):
+            converter.convert(tmp_path / "model.safetensors", output_dir)
+        assert list(output_dir.iterdir()) == []
 
 
 @pytest.mark.parametrize("case", ["valid", "opset", "name", "dtype", "shape"])
@@ -57,11 +85,13 @@ def test_fixed_onnx_interface(tmp_path, case, converter: ModuleType):
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", OPSET + 1 if case == "opset" else OPSET)])
     path = tmp_path / "model.onnx"
     onnx.save(model, path)
+    inputs = {"pixel_values": converter.INTERFACE["pixel_values"]}
+    outputs = {name: converter.INTERFACE[name] for name in converter.OUTPUTS}
     if case == "valid":
-        converter.validate_export(path)
+        converter.validate_export(path, inputs, outputs)
     else:
         with pytest.raises(ValueError):
-            converter.validate_export(path)
+            converter.validate_export(path, inputs, outputs)
 
 
 def test_source_must_be_the_hugging_face_file_set(converter: ModuleType):
@@ -80,11 +110,15 @@ def test_config_must_name_the_architecture_and_imagenet_classes(tmp_path, archit
         json.dumps({"architecture": architecture, "num_classes": classes}), encoding="utf-8"
     )
     if (architecture, classes) == ("regnetx_032", 1000):
-        converter.validate_config(tmp_path)
+        converter.helpers.validate_config(tmp_path, converter.ARCHITECTURE, converter.CLASS_COUNT)
     else:
         with pytest.raises(ValueError, match="expected"):
-            converter.validate_config(tmp_path)
+            converter.helpers.validate_config(tmp_path, converter.ARCHITECTURE, converter.CLASS_COUNT)
 
 
 def test_converted_onnx_keeps_the_interface(converted: Path, converter: ModuleType):
-    converter.validate_export(converted)
+    converter.validate_export(
+        converted,
+        {"pixel_values": converter.INTERFACE["pixel_values"]},
+        {name: converter.INTERFACE[name] for name in converter.OUTPUTS},
+    )
