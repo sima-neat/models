@@ -732,11 +732,13 @@ output channel, and activations never take one per channel.
 - INT8 rounds each weight on its own. When a depthwise filter has large weights that sum
   to about zero, rounding moves that sum, and the filter's output shifts with the
   brightness of its input. Look for such filters in the first layers of a w8a8 model, and
-  run those layers BF16. In a host simulation on 64 pairs, that cut LightStereo-S's loss
-  against FP32 from 11.8% to 4.1%.
+  run those layers BF16.
 - A read-out that averages positions by their softmax probabilities, as stereo and depth
   models do, turns a small probability error into a large position error. In a w8a8 build,
-  run it BF16 from the softmax to the output, weights included.
+  run it BF16 from the softmax to the output, weights included, and rewrite it as
+  [`centred-softmax-readout`](optimization_patterns.md#centred-softmax-readout). On a DevKit,
+  this and BF16 first layers cut LightStereo-S's `w8a8_mixed` loss against FP32 from 15.7% to
+  7.4%.
 - An `ai.sima` `AnnotatePrecision` node sets the precision of the operation before it, and
   one between a convolution or addition and its activation stops the two from fusing. Put
   one mark after the activation, and it covers both. A `ConvTranspose` and the
