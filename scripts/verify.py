@@ -41,6 +41,11 @@ REPRESENTATIVE_MODELS = (
     "superpoint",  # a license that forbids the download
 )
 REPRESENTATIVE_COMPARE_TASKS = ("object_detection", "text_generation")
+# Compare offers these tasks for any model, and every other task for vision models only (comparableTask in
+# artifact-browser/compare-view.js). It shows its default task in place of one it does not offer.
+GENERATIVE_TASKS = ("text_generation", "visual_question_answering")
+# The builds artifact-browser/preview.py shows as not measured yet.
+UNBENCHMARKED_IN_PREVIEW = {("yolo26n", "w16a16")}
 REPRESENTATIVE_GUIDES = (
     "docs/README.md",  # the start page, with its own component
     "docs/metadata-schema.md",  # tables and code
@@ -119,7 +124,7 @@ def affected_pages(
 ) -> list[dict[str, Any]]:
     """Each page a changed path reaches, with the reason. A path nobody mapped reaches every page."""
     pages: dict[str, dict[str, Any]] = {}
-    compared_tasks = {task for model in models.values() for task in model["tasks"]}
+    compared_tasks = comparable_tasks(models)
     guides = guides_by_file()
 
     def add(new_pages: Iterable[dict[str, Any]]) -> None:
@@ -150,8 +155,8 @@ def affected_pages(
             for model_id in sorted(consumers_at_base(dataset_id) - current):
                 reason = f"{path} (no longer evaluated by {model_id})"
                 add(model_pages(models[model_id], names, reason) if model_id in models else [catalog_page(reason)])
-            for task in sorted({task for model_id in current for task in models[model_id]["tasks"]}):
-                add([compare_page(task, path)])
+            tasks = {task for model_id in current for task in models[model_id]["tasks"]}
+            add(compare_page(task, path) for task in sorted(tasks & compared_tasks))
         elif folder == "docs":
             if path.endswith(".md") and (ROOT / path).is_file():
                 add([docs_page(path, path)])
@@ -168,6 +173,16 @@ def affected_pages(
     return list(pages.values())
 
 
+def comparable_tasks(models: dict[str, dict]) -> set[str]:
+    return {
+        task
+        for model in models.values()
+        if benchmarked_profiles(model, "performance")
+        for task in model["tasks"]
+        if task in GENERATIVE_TASKS or model["model_type"] == "vision"
+    }
+
+
 def page(url: str, ready: str, reason: str, **fields: Any) -> dict[str, Any]:
     slug = re.sub(r"[^a-z0-9]+", "-", url.lower()).strip("-") or "catalog"
     return {"url": url, "slug": slug, "ready": ready, "reasons": [reason], "own_content": False, "shape": url, **fields}
@@ -182,7 +197,7 @@ def catalog_page(reason: str, model: dict | None = None) -> dict[str, Any]:
 
 def compare_page(task: str, reason: str) -> dict[str, Any]:
     # The task control renders before the measurements do, and "Add model" after them.
-    return page(f"/?view=compare&compare_task={task}", "[data-compare-add]", reason)
+    return page(f"/?view=compare&compare_task={task}", "[data-compare-add]", reason, compare_task=task)
 
 
 def guides_by_file() -> dict[str, list[str]]:
@@ -259,7 +274,10 @@ def expected_accuracy(model: dict, profile_id: str, names: dict[str, str]) -> di
     metrics = {metric_heading(name): metric_unit(name) for name, m in METRICS.items() if m["stage"] == "accuracy"}
     # The preview publishes no benchmark for an on-demand deployment folder, so its page has no accuracy table.
     folder = any(component["interface"]["format"] == "huggingface" for component in model["components"])
-    return {"measured": not (folder and model.get("build-on-demand")), "datasets": rows, "units": metrics}
+    measured = (
+        not (folder and model.get("build-on-demand")) and (model["id"], profile_id) not in UNBENCHMARKED_IN_PREVIEW
+    )
+    return {"measured": measured, "datasets": rows, "units": metrics}
 
 
 def metric_heading(name: str) -> str:

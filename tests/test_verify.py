@@ -22,9 +22,11 @@ def speech_model(model_id: str, *dataset_ids: str, **fields) -> dict:
     return {
         "id": model_id,
         "display_name": model_id.title(),
+        "model_type": "audio",
         "tasks": ["automatic_speech_recognition"],
         "components": [{"interface": {"format": "onnx"}}],
         "build_profiles": [{"id": "w8a16"}, {"id": "w16a16"}],
+        "performance": {},
         "accuracy": {
             "datasets": {f"{name}-test": {"id": name, "required_metrics": ["cer"]} for name in dataset_ids},
         },
@@ -52,8 +54,36 @@ def test_a_dataset_edit_reaches_every_profile_of_the_models_that_evaluate_it() -
     assert set(urls(["datasets/fleurs-ja-jp.yaml"], MODELS)) == {
         "/?model=whisper&variant=w8a16",
         "/?model=whisper&variant=w16a16",
-        "/?view=compare&compare_task=automatic_speech_recognition",
     }
+
+
+def vision_model(model_id: str, task: str) -> dict:
+    return speech_model(model_id, "coco-2017", model_type="vision", tasks=[task])
+
+
+def test_compare_is_planned_only_for_a_task_it_offers() -> None:
+    models = {**MODELS, "resnet": vision_model("resnet", "image_classification")}
+    models["qwen"] = speech_model("qwen", "fleurs", model_type="llm", tasks=["text_generation"])
+    unmeasured = {**vision_model("sam", "video_object_segmentation"), "performance": None}
+
+    assert verify.comparable_tasks({**models, "sam": unmeasured}) == {"image_classification", "text_generation"}
+    assert "/?view=compare&compare_task=image_classification" in urls(["datasets/coco-2017.yaml"], models)
+
+
+def test_the_rules_copied_from_the_browser_match_it() -> None:
+    compare = (ROOT / "artifact-browser/compare-view.js").read_text(encoding="utf-8")
+    preview = (ROOT / "artifact-browser/preview.py").read_text(encoding="utf-8")
+
+    assert f"const GENERATIVE_TASKS = {json.dumps(verify.GENERATIVE_TASKS)};" in compare
+    assert 'model.model_type === "vision"' in compare
+    assert f"_UNBENCHMARKED = {verify.UNBENCHMARKED_IN_PREVIEW}".replace("'", '"') in preview
+
+
+def test_a_build_the_preview_never_measured_expects_no_accuracy_table() -> None:
+    model = vision_model("yolo26n", "object_detection")
+
+    assert not verify.expected_accuracy(model, "w16a16", NAMES)["measured"]
+    assert verify.expected_accuracy(model, "w8a16", NAMES)["measured"]
 
 
 def test_a_model_that_stopped_evaluating_a_dataset_is_still_inspected() -> None:
@@ -65,9 +95,9 @@ def test_a_model_that_stopped_evaluating_a_dataset_is_still_inspected() -> None:
 
 def test_a_model_edit_reaches_compare_for_the_tasks_it_has_and_the_tasks_it_left() -> None:
     compare = "/?view=compare&compare_task="
-    models = {**MODELS, "resnet": speech_model("resnet", "coco-2017", tasks=["image_classification"])}
+    models = {**MODELS, "resnet": vision_model("resnet", "image_classification")}
 
-    assert f"{compare}automatic_speech_recognition" in urls(["models/whisper/model.yaml"], models)
+    assert f"{compare}image_classification" in urls(["models/resnet/model.yaml"], models)
     moved = urls(["models/whisper/model.yaml"], models, tasks={"image_classification", "task_nobody_has"})
     assert f"{compare}image_classification" in moved
     assert f"{compare}task_nobody_has" not in moved

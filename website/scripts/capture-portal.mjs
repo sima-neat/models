@@ -48,6 +48,10 @@ async function checkPage(browser, base, entry) {
     if (entry.title && await page.locator('.detail-title h2').innerText() !== entry.title) {
       problems.push(`the page title must read "${entry.title}"`);
     }
+    if (entry.compare_task) {
+      const shown = await page.locator('.compare-filters select').first().inputValue();
+      if (shown !== entry.compare_task) problems.push(`Compare shows ${shown} in place of ${entry.compare_task}`);
+    }
     if (entry.model) {
       const rows = await readAccuracyTable(page);
       problems.push(...accuracyProblems(rows, entry.accuracy));
