@@ -102,6 +102,37 @@ def test_shared_and_unknown_paths_reach_every_kind_of_page(path: str) -> None:
     assert sum("view=compare" in url for url in pages) == len(verify.REPRESENTATIVE_COMPARE_TASKS)
 
 
+@pytest.mark.parametrize(
+    ("path", "reaches_guides"),
+    [
+        ("website/src/css/custom.css", True),
+        ("website/docusaurus.config.ts", True),
+        ("new-folder/file.txt", True),
+        ("artifact-browser/brand.css", True),
+        ("artifact-browser/styles.css", False),
+    ],
+)
+def test_only_files_the_guides_load_reach_the_representative_guides(path: str, reaches_guides: bool) -> None:
+    guides = {url for url in urls([path], MODELS) if url.startswith("/docs/")}
+
+    expected = {"/docs/", "/docs/metadata-schema/", "/docs/illustration-guide/"}
+    assert guides == (expected if reaches_guides else set())
+
+
+def test_the_browser_files_the_guides_import_are_listed() -> None:
+    sources = [path for path in (ROOT / "website/src").rglob("*") if path.suffix in (".css", ".js", ".ts", ".tsx")]
+    imports = [
+        name
+        for source in sources
+        for name in re.findall(r"(?:from|@import) '[./]*(artifact-browser/[^']+)'", source.read_text(encoding="utf-8"))
+    ]
+    assert set(imports) == verify.GUIDE_BROWSER_FILES
+
+
+def test_the_representative_guides_exist() -> None:
+    assert [guide for guide in verify.REPRESENTATIVE_GUIDES if not (ROOT / guide).is_file()] == []
+
+
 def test_the_representative_models_exist() -> None:
     assert [
         name for name in verify.REPRESENTATIVE_MODELS if not (ROOT / "models" / name / "model.yaml").is_file()

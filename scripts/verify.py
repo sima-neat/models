@@ -41,6 +41,13 @@ REPRESENTATIVE_MODELS = (
     "superpoint",  # a license that forbids the download
 )
 REPRESENTATIVE_COMPARE_TASKS = ("object_detection", "text_generation")
+REPRESENTATIVE_GUIDES = (
+    "docs/README.md",  # the start page, with its own component
+    "docs/metadata-schema.md",  # tables and code
+    "docs/illustration-guide.md",  # images
+)
+# The guides share these browser files and load no other.
+GUIDE_BROWSER_FILES = {f"artifact-browser/{name}" for name in ("analytics.js", "brand.css", "portal-shell.js")}
 # Paths no published page reads. The preview alone takes its made-up scores from tests/tests.yaml.
 # A path that is in neither this list nor affected_pages counts as reaching every page.
 NOT_SHOWN = re.compile(
@@ -156,6 +163,8 @@ def affected_pages(
             for model_id in REPRESENTATIVE_MODELS:
                 if model_id in models:
                     add(model_pages(models[model_id], names, path)[:1])
+            if folder != "artifact-browser" or path in GUIDE_BROWSER_FILES:
+                add(docs_page(guide, path) for guide in REPRESENTATIVE_GUIDES)
     return list(pages.values())
 
 
