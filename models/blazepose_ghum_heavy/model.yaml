@@ -6,7 +6,7 @@ tasks: [pose_estimation]
 
 modalities:
   inputs: [image]
-  outputs: [landmarks]
+  outputs: [landmarks, masks]
 
 architecture: blazepose
 

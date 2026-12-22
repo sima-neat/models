@@ -71,8 +71,18 @@ When a final sigmoid rounds many BF16 scores to 1, test exporting its input
 (the logit) and applying sigmoid once on the CPU in FP32. Casting the rounded
 probability to FP32 cannot separate tied scores. Check the decoded result
 against the original graph and update consumers that expect a probability.
-On a DevKit, BlazePose GHUM Heavy's BF16 sigmoid gave 3,596 of 6,352 COCO
-val2017 crops a pose probability of 1.
+This changes the package's outputs, so keep the sigmoid when the package must
+match the original model and its score stays within your accuracy limit.
+BlazePose GHUM Heavy keeps it: on a DevKit its BF16 sigmoid gave 634 of 921
+COCO val2017 crops a pose probability of 1, and keypoint mAP was 0.349 against
+0.360 in FP32.
+
+Every output costs time and memory, even one the application never reads,
+because the model still computes and converts it. Restoring BlazePose GHUM
+Heavy's 256x256 mask and 64x64x39 heatmap beside its three small outputs
+lowered DevKit throughput from 416 to 369 fps, and raised latency from 4.4 to
+7.1 ms and MLA memory from 46 to 71 MiB. Drop an output only when no consumer
+needs it, and state that the package differs from the original model.
 
 ## Outputs
 

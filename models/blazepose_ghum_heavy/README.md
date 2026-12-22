@@ -36,8 +36,8 @@ Postprocessing:
 1. Keep the crop when `Identity_1` is above 0.5.
 2. Keep the first 33 records of `Identity`, `Identity_3` and `Identity_4`.
 3. Apply a sigmoid to the visibility, landmark presence, mask and heatmap logits.
-4. Take the 7×7 heatmap cells around each landmark's (x / 4, y / 4). If one reaches 0.5, set x and y to 4 times their weighted mean position.
-5. Map each landmark to the image: x to left + x × s / 256, y to top + y × s / 256, and z to z × s / 256. Before it, x and y are input pixels. z is depth from the hip midpoint, on about x's scale, smaller nearer the camera.
+4. Around each landmark's cell (⌊x / 4⌋, ⌊y / 4⌋), take the 7×7 cells inside its heatmap. If one reaches 0.5, set x and y to 4 times their probability-weighted mean position. Skip landmarks outside the heatmap.
+5. Map input pixels to the image: x to left + x × s / 256, y to top + y × s / 256, and z to z × s / 256. z is depth from the hip midpoint, smaller nearer the camera.
 
 Landmarks, the person's left side first in each pair:
 

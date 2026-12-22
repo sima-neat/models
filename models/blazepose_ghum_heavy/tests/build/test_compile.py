@@ -18,20 +18,20 @@ from model_utils.compile import audit_float32_single_mla_mpk
 from onnx import helper, numpy_helper
 
 OPSET = onnx_opset_version()
-# Limits on the 5 fidelity people. The values in the comments are what w16a16 lost on Model Compiler 3.0.1.0. At the
-# 1.25 crop CI measured three times the local landmark presence error, so each limit allows at least nine times the loss
-# (1 - cosine) or error, rounded to two decimals, and landmark presence's is at least 0.05.
+# Limits on the 5 fidelity people. The values in the comments are w16a16's on Model Compiler 3.0.1.0, the same in CI
+# and in the Neat SDK. Each limit allows several times that loss and still fails a heatmap shifted by one cell, a mask
+# shifted by 8 pixels, and another person's visibility.
 # A cosine follows an output's large values and ignores the scale of a single value, so the pose probability and the
 # sigmoid of the landmark logits get a ceiling on their error instead. Visibility's is on its mean error: w16a16
 # moves one landmark's visibility by 0.28, so a ceiling on its largest error would pass any change.
 FIDELITY_FLOORS = {
     "Identity": 0.97,  # 0.9971
-    "Identity_2": 0.88,  # 0.9872
-    "Identity_3": 0.99,  # 0.9994
+    "Identity_2": 0.95,  # 0.9872
+    "Identity_3": 0.995,  # 0.9994
     "Identity_4": 0.98,  # 0.9982
 }
 MAX_ERRORS = {"Identity_1": 0.27, "Identity.landmark_presence": 0.05}  # 0.029 and 0.0028
-MEAN_ERRORS = {"Identity.visibility": 0.26}  # 0.028
+MEAN_ERRORS = {"Identity.visibility": 0.15}  # 0.028
 
 
 def _source_graph(channel_pads: tuple[str, ...], case: str = "valid") -> onnx.ModelProto:
@@ -139,6 +139,15 @@ def test_crop_scales_bilinearly_and_repeats_the_image_edge_outside_it(load_scrip
     np.testing.assert_allclose(pixels[:, 133:, :], 200, atol=1e-3)
 
 
+def test_decode_image_returns_rgb(load_script: Callable[[str], ModuleType]) -> None:
+    import cv2
+
+    # OpenCV encodes BGR, so this pixel is red.
+    red = cv2.imencode(".png", np.uint8([[[0, 0, 255]]]))[1].tobytes()
+
+    np.testing.assert_array_equal(load_script("calibration").decode_image(red), [[[255, 0, 0]]])
+
+
 def _coco_archive(path: Path) -> None:
     """cal2017 and val2017 splits of four 64x64 images each, image i filled with 10 * i in cal2017 and 200 in
     val2017. In each split images 0-2 hold one labelled person, image 2 also a crowd and image 3 only an unlabelled
@@ -175,10 +184,7 @@ def test_calibration_draws_a_seeded_sample_of_labelled_cal2017_people(
     archive = tmp_path / "coco.tgz"
     _coco_archive(archive)
 
-    people = calibration.calibration_people(archive, 2)
-
-    assert people == calibration.calibration_people(archive, 2)
-    assert len({person["id"] for person in people}) == 2
+    assert [person["id"] for person in calibration.calibration_people(archive, 2)] == [10, 20]
     assert {person["id"] for person in calibration.calibration_people(archive, 3)} == {0, 10, 20}
     with pytest.raises(ValueError, match="cannot select 4 calibration people from 3 labelled cal2017 people"):
         calibration.calibration_people(archive, 4)
@@ -207,11 +213,8 @@ def test_fidelity_takes_labelled_cal2017_people_from_an_offset_in_a_seeded_order
     archive = tmp_path / "coco.tgz"
     _coco_archive(archive)
 
-    people = calibration.fidelity_people(archive, 7, 1, 2)
-
-    order = [person["id"] for person in calibration.fidelity_people(archive, 7, 0, 3)]
-    assert [person["id"] for person in people] == order[1:]
-    assert sorted(order) == [0, 10, 20]
+    assert [person["id"] for person in calibration.fidelity_people(archive, 7, 0, 3)] == [20, 0, 10]
+    assert [person["id"] for person in calibration.fidelity_people(archive, 7, 1, 2)] == [0, 10]
     with pytest.raises(ValueError, match="the selection needs 4 people, and .* labels 3 in cal2017"):
         calibration.fidelity_people(archive, 7, 1, 3)
 
@@ -302,6 +305,18 @@ def test_rewrite_check_rejects_a_graph_that_changes_an_output(
 
     with pytest.raises(RuntimeError, match="prepared output Identity differs"):
         surgery.validate_rewrite(source, changed)
+
+
+def test_surgery_checks_the_graph_it_writes(
+    tmp_path: Path, source: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    surgery = load_script("surgery")
+    checked = []
+    monkeypatch.setattr(surgery, "validate_rewrite", lambda *paths: checked.append(paths))
+
+    prepared = surgery.prepare_model(source, tmp_path / "out")
+
+    assert checked == [(source, prepared)]
 
 
 class Quantized:

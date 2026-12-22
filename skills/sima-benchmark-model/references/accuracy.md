@@ -391,20 +391,34 @@ mode.
 ## A model that takes one object's crop
 
 When a model takes a crop around one object, such as a single-person landmark
-model behind a detector, crop each labelled object from its ground-truth box
+model behind a detector, crop the labelled object from its ground-truth box
 with the scale the application that runs the model uses. Score each crop by the
 model's presence or confidence output, and state the scale. The scale moves the
 score. The score also leaves out detection, so it does not compare with a
 detector's score on the same split.
+
+Before you choose the images and write the decoding, read two things:
+
+- The model card's scope. Leave out inputs it excludes, and state the filter.
+  A model that returns one pose cannot say which of two people in a crop it
+  found.
+- The original pipeline's postprocessing. Port each step that moves a result,
+  even when it needs an output your application would otherwise drop.
+
 [BlazePose GHUM Heavy](https://github.com/sima-neat/models/tree/develop/models/blazepose_ghum_heavy)
-crops each labelled COCO val2017 person as a square 1.65 times its box's longer
-side, as the Apps example that runs it does. It scores keypoint mAP 0.2234 in
-FP32 there, and 0.2037 at 1.25 times.
+crops a COCO val2017 person as a square 1.65 times its box's longer side, as the
+Apps example that runs it does. Its FP32 keypoint mAP shows both effects:
+
+| Images | Raw landmarks | Refined with the model's heatmap, as MediaPipe does |
+|---|---|---|
+| every image with a labelled person (2,346) | 0.224 | 0.259 |
+| images that annotate exactly one person (921) | 0.308 | 0.360 |
 
 If average precision drops, count tied confidence scores. To isolate the
 effect of ranking, keep the DevKit predictions fixed and break ties with the
-FP32 scores for the same inputs. On BlazePose GHUM Heavy, breaking only the
-ties at 1 raised COCO keypoint mAP from 0.2093 to 0.2213. This diagnostic
+FP32 scores for the same inputs. On BlazePose GHUM Heavy over every labelled
+person, without the heatmap, breaking only the ties at 1 raised
+COCO keypoint mAP from 0.2093 to 0.2213. This diagnostic
 uses a second model run. Report the deployed model’s own score separately.
 
 ## Baseline

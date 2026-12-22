@@ -135,20 +135,24 @@ def test_pose_moves_a_landmark_to_the_weighted_mean_of_its_heatmap_window(
 ) -> None:
     model = load_script("inference").BlazeposeGhumHeavy
     records = np.zeros((39, 5), np.float32)
-    # 130 / 4 and 90 / 4 put the landmarks in heatmap cell (column 32, row 22). The window reaches 3 cells.
-    records[:, :3] = [130.0, 90.0, 7.0]
+    # 131 / 4 and 91 / 4 put the landmarks in heatmap cell (column 32, row 22). The window reaches 3 cells.
+    records[:, :3] = [131.0, 91.0, 7.0]
     outputs = _outputs(records)
     heatmap = outputs[3][0]
     heatmap[:] = -80
-    # Landmark 0: probabilities 0.75 and 0.25 at columns 33 and 35. A stronger cell outside the window is ignored.
-    heatmap[22, 33, 0], heatmap[22, 35, 0], heatmap[22, 36, 0] = np.log(3.0), -np.log(3.0), 80
-    # Landmark 1: its best probability, 0.4, is below 0.5.
-    heatmap[20, 30, 1] = np.log(0.4 / 0.6)
+    # Landmark 0: probabilities 0.75 and 0.25 in two corners of the window. Stronger cells just outside its four
+    # sides are ignored.
+    heatmap[19, 29, 0], heatmap[25, 35, 0] = np.log(3.0), -np.log(3.0)
+    for row, column in ((18, 32), (26, 32), (22, 28), (22, 36)):
+        heatmap[row, column, 0] = 80
+    # Landmark 1's best probability is 0.49, and landmark 2's is 0.5.
+    heatmap[20, 30, 1], heatmap[20, 30, 2] = np.log(0.49 / 0.51), 0
 
     pose = model.pose(outputs, 256, 256)
 
-    np.testing.assert_allclose(pose.landmarks[0], [33.5 * 4, 22 * 4, 7], rtol=1e-6)
-    np.testing.assert_allclose(pose.landmarks[1:], [[130, 90, 7]] * 32)
+    np.testing.assert_allclose(pose.landmarks[0], [30.5 * 4, 20.5 * 4, 7], rtol=1e-6)
+    np.testing.assert_allclose(pose.landmarks[2], [30 * 4, 20 * 4, 7], rtol=1e-6)
+    np.testing.assert_allclose(pose.landmarks[[1, *range(3, 33)]], [[131, 91, 7]] * 31)
 
 
 def test_pose_clips_the_heatmap_window_at_the_border_and_leaves_landmarks_outside_it(
@@ -158,6 +162,7 @@ def test_pose_clips_the_heatmap_window_at_the_border_and_leaves_landmarks_outsid
     records = np.zeros((39, 5), np.float32)
     records[1, :2] = [256.0, 100.0]
     records[2, :2] = [100.0, -4.0]
+    records[3, :2] = [-4.0, 100.0]
     outputs = _outputs(records)
     outputs[3][:] = 80
 
@@ -165,7 +170,7 @@ def test_pose_clips_the_heatmap_window_at_the_border_and_leaves_landmarks_outsid
 
     # The corner's window holds cells 0 to 3, whose mean is 1.5.
     np.testing.assert_allclose(pose.landmarks[0, :2], [6, 6])
-    np.testing.assert_allclose(pose.landmarks[1:3, :2], [[256, 100], [100, -4]])
+    np.testing.assert_allclose(pose.landmarks[1:4, :2], [[256, 100], [100, -4], [-4, 100]])
 
 
 def test_pose_returns_the_segmentation_as_probabilities(load_script: Callable[[str], ModuleType]) -> None:

@@ -582,6 +582,12 @@ derives the invocation from `--build-profile`. The recipe does this:
   range: BlazePose's `w16a16` visibility moved by up to 0.28 and by 0.028 on
   average. A score output of one value per sample gets a limit on its largest
   error, because a cosine over a few values ignores their scale.
+  Fix the seeded selection before you see its result, and state which inputs it
+  leaves out. A sigmoid is steep near 0.5: `w16a16` moved BlazePose's pose
+  probability by at most 0.03 on the five selected crops, which the model scores
+  above 0.97, and by up to 0.38 on five other crops, three of which it scores
+  0.10, 0.75, and 0.81. A decision at a threshold of 0.5 can flip there, so
+  report such inputs separately.
 - The MPK audit identifies the model's outputs by their order and byte sizes,
   not by their names. The MPK's outputs are the plugin outputs in `*_mpk.json`
   that no other plugin reads, and the compiler names them after its last
