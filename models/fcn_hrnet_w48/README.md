@@ -29,8 +29,9 @@ Preprocessing:
 
 Postprocessing:
 
-1. Resize `logits` bilinearly to the image's height and width.
-2. At each pixel, take the class with the highest score.
+1. Resize `logits` bilinearly to the output width and height, such as 1280×720.
+2. At each pixel, take the index of the highest score, from 0 to 149, as an 8-bit unsigned integer.
+3. To fit the class map to another size, such as the original image, resize it with nearest-neighbor sampling so that class indices are not blended.
 
 Class index i is class i of the standard 150-class ADE20K scene-parsing order, from 0 wall, 1 building, 2 sky, and 3 floor to 149 flag.
 

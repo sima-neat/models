@@ -1,49 +1,89 @@
-"""Export FCN-HRNet-W48 (ADE20K, 512x512) from its MMSegmentation checkpoint and check ONNX against PyTorch.
+"""Export FCN-HRNet-W48 (ADE20K, 512x512) from its MMSegmentation checkpoint, cut it with surgery.py and check it.
 
-MMSegmentation's own code needs mmcv, which has no wheel for the conversion environment, so this script rebuilds the
-network in plain PyTorch under the checkpoint's own key names and loads every tensor strictly. The rebuild ports
-mmseg/models/backbones/hrnet.py, mmseg/models/decode_heads/decode_head.py's resize_concat, fcn_head.py and
-mmseg/models/utils/wrappers.py (MMSegmentation, Apache-2.0) as they run at inference, operation for operation: each
-lower-resolution fuse input is upsampled by 2**(j - i) and then resized to the target size, and the decode head resizes
-all four branches before concatenating them, even where a resize keeps the size. SyncBN becomes BatchNorm2d, and each
-fuse sum starts from its first term instead of from zero, which adds nothing. The export is the model's forward pass at
-the shipped 512x512 input: the decode head's logits at a quarter of the input resolution, then the resize of those
-logits to the input that MMSegmentation's predict_by_feat makes, up to where its post-processing resizes them to each
-image and takes the argmax. surgery.py cuts that last resize at compile time.
+See docs/getting-started.md for environment setup and conversion commands.
 """
 
-import argparse
 import shutil
 import tempfile
 from pathlib import Path, PurePosixPath
 
 import numpy as np
-import onnx
-from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
-from model_registry.fetch import Fetcher
-from model_registry.model import load_and_validate_model
+from model_registry.dependencies import onnx_opset_version
+from model_utils.convert import fetch_source, parse_arguments
+from model_utils.onnx_graph import fold_constants, open_session, validate_export
+from surgery import CLASS_COUNT, EXPORT_OUTPUT_SHAPE, INPUT, INPUT_SHAPE, OUTPUT, OUTPUT_SHAPE, prepare_model
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
 CHECKPOINT = "fcn_hr48_512x512_160k_ade20k_20200614_214407-a52fc02c.pth"
-# Each branch's channels; branch i runs at 1/2**(i + 2) of the input resolution.
+# Each branch's channels. Branch i runs at 1/2**(i + 2) of the input resolution.
 WIDTHS = (48, 96, 192, 384)
-IMAGE_SIZE = 512
-CLASS_COUNT = 150
-INTERFACE = {
-    "image": [1, 3, IMAGE_SIZE, IMAGE_SIZE],
-    "logits": [1, CLASS_COUNT, IMAGE_SIZE, IMAGE_SIZE],
-}
+# Random inputs, how far each logit may be from PyTorch's, and the share of pixels that must keep their class.
 SEEDS = range(123, 133)
+RTOL, ATOL = 1e-3, 1e-3
+MIN_CLASS_AGREEMENT = 0.999
+
+
+def convert(source, output_dir):
+    import torch
+
+    output_dir.mkdir(parents=True, exist_ok=False)
+    output_graph = output_dir / "model.onnx"
+    torch.set_num_threads(4)
+    network = load_model(source)
+
+    with tempfile.TemporaryDirectory(prefix="fcn-hrnet-") as temporary:
+        work = Path(temporary)
+        export = export_model(network, work / "export.onnx")
+        fold_constants(export, {INPUT: INPUT_SHAPE}, perform_optimization=True)
+        validate_export(export, {INPUT: INPUT_SHAPE}, {OUTPUT: EXPORT_OUTPUT_SHAPE})
+
+        # compile.py compiles the graph cut at the decode head's logits, so that graph is the one checked and published.
+        cut_graph = prepare_model(export, work / "prepared")
+        largest_difference = compare_outputs(network, cut_graph)
+        shutil.move(cut_graph, output_graph)
+
+    print(
+        f"Synthetic-input PyTorch/ONNX decode-head logits check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}, "
+        f"largest difference {largest_difference:.2e}: {output_graph}"
+    )
+
+    return output_graph
+
+
+def validate_source(source):
+    declared = (source.get("type"), PurePosixPath(str(source.get("uri", ""))).name)
+    if declared != ("file", CHECKPOINT):
+        raise ValueError(f"Expected the checkpoint file {CHECKPOINT}, model.yaml declares {declared}")
+
+
+def load_model(source):
+    """The rebuilt network with every checkpoint tensor loaded strictly, through PyTorch's weights-only unpickler."""
+    import torch
+
+    checkpoint = torch.load(source, map_location="cpu", weights_only=True)
+    classes = (checkpoint.get("meta") or {}).get("CLASSES")
+    if classes is not None and len(classes) != CLASS_COUNT:
+        raise ValueError(f"Expected {CLASS_COUNT} ADE20K classes, the checkpoint names {len(classes)}")
+
+    network = build_network(WIDTHS, CLASS_COUNT)
+    network.load_state_dict(checkpoint["state_dict"], strict=True)
+
+    return network.eval()
 
 
 def build_network(widths, class_count):
-    """FCN with an HRNetV2 backbone, in MMSegmentation's module layout so the checkpoint's keys load unchanged."""
+    """FCN with an HRNetV2 backbone in MMSegmentation's module layout, so the checkpoint's keys load unchanged.
+
+    Ports MMSegmentation's hrnet.py, decode_head.py, fcn_head.py and wrappers.py (Apache-2.0) as they run at inference.
+    """
+    # Plain PyTorch, as MMSegmentation's own modules need mmcv, which has no wheel for the conversion environment.
     import torch
     from torch import nn
     from torch.nn import functional
 
     def norm(channels):
+        # The checkpoint's SyncBN layers run as BatchNorm2d at inference.
         return nn.BatchNorm2d(channels, eps=1e-5)
 
     def resize(tensor, size):
@@ -136,10 +176,12 @@ def build_network(widths, class_count):
                     if j == i:
                         terms.append(tensors[j])
                     elif j > i:
+                        # Upsampled by 2**(j - i) and then resized to branch i's size, as MMSegmentation does even
+                        # where the sizes already match.
                         terms.append(resize(layer(tensors[j]), tensors[i].shape[2:]))
                     else:
                         terms.append(layer(tensors[j]))
-                # Summed in branch order, as MMSegmentation sums them.
+                # Summed in branch order from the first term, as MMSegmentation sums them.
                 total = terms[0]
                 for term in terms[1:]:
                     total = total + term
@@ -212,7 +254,7 @@ def build_network(widths, class_count):
             return self.activate(self.bn(self.conv(tensor)))
 
     class FCNHead(nn.Module):
-        """MMSegmentation's FCNHead with resize_concat: all branches resized to branch 0's size, then concatenated."""
+        """MMSegmentation's FCNHead with resize_concat: all branches, branch 0 too, resized to branch 0's size."""
 
         def __init__(self):
             super().__init__()
@@ -238,111 +280,58 @@ def build_network(widths, class_count):
     return FCNHRNet()
 
 
-def validate_source(source):
-    declared = (source.get("type"), PurePosixPath(str(source.get("uri", ""))).name)
-    if declared != ("file", CHECKPOINT):
-        raise ValueError(f"Expected the checkpoint file {CHECKPOINT}, model.yaml declares {declared}")
+def export_model(network, path):
+    import torch
 
-
-def validate_export(path):
-    model = onnx.load(path, load_external_data=False)
-    onnx.checker.check_model(model)
-    require_onnx_opset_version(model)
-    values = [*model.graph.input, *model.graph.output]
-    if [value.name for value in values] != list(INTERFACE):
-        raise ValueError("Expected input image and output logits")
-    for value in values:
-        tensor = value.type.tensor_type
-        shape = [d.dim_value for d in tensor.shape.dim]
-        if tensor.elem_type != onnx.TensorProto.FLOAT or shape != INTERFACE[value.name]:
-            raise ValueError(f"Unexpected dtype or shape for {value.name}")
-    if any(tensor.data_location == onnx.TensorProto.EXTERNAL for tensor in model.graph.initializer):
-        raise ValueError("This conversion workflow requires one self-contained ONNX file")
-
-
-def fold_constants(path):
-    from onnxsim import simplify
-
-    model, valid = simplify(
-        onnx.load(path), overwrite_input_shapes={"image": INTERFACE["image"]}, dynamic_input_shape=False
+    torch.onnx.export(
+        network,
+        (torch.zeros(INPUT_SHAPE),),
+        str(path),
+        input_names=[INPUT],
+        output_names=[OUTPUT],
+        opset_version=onnx_opset_version(),
+        do_constant_folding=True,
+        dynamo=False,
     )
-    if not valid:
-        raise RuntimeError("onnxsim could not validate the folded FCN-HRNet export")
-    onnx.save(model, path)
+
+    return path
+
+
+def compare_outputs(network, graph):
+    """Compare the cut graph with the PyTorch decode head's logits on each seed and return the largest difference."""
+    import torch
+
+    session = open_session(graph)
+    largest_difference = 0.0
+    for seed in SEEDS:
+        # Normalized images lie in about [-2.1, 2.7]. The samples cover that range.
+        sample = np.random.RandomState(seed).uniform(-2.1, 2.7, INPUT_SHAPE).astype(np.float32)
+        with torch.inference_mode():
+            # The decode head's logits, before the resize to the input that surgery.py cuts.
+            expected = network.decode_head(network.backbone(torch.from_numpy(sample))).numpy()
+
+        (actual,) = session.run([OUTPUT], {INPUT: sample})
+        compare_logits(expected, actual)
+        largest_difference = max(largest_difference, float(np.max(np.abs(actual - expected))))
+
+    return largest_difference
 
 
 def compare_logits(expected, actual):
     """The ONNX logits must match PyTorch's and pick the same class at nearly every pixel."""
-    if actual.shape != expected.shape or not np.isfinite(actual).all():
+    if actual.shape != expected.shape or list(actual.shape) != OUTPUT_SHAPE or not np.isfinite(actual).all():
         raise ValueError(f"Unexpected or non-finite logits: {actual.shape} vs {expected.shape}")
-    np.testing.assert_allclose(actual, expected, rtol=1e-3, atol=1e-3)
+
+    np.testing.assert_allclose(actual, expected, rtol=RTOL, atol=ATOL)
     agreement = float(np.mean(actual.argmax(1) == expected.argmax(1)))
-    if agreement < 0.999:
+    if agreement < MIN_CLASS_AGREEMENT:
         raise ValueError(f"ONNX and PyTorch agree on only {agreement:.4%} of pixel classes")
 
 
-def load_reference(path):
-    """The rebuilt network with every checkpoint tensor loaded strictly, through PyTorch's weights-only unpickler."""
-    import torch
-
-    checkpoint = torch.load(path, map_location="cpu", weights_only=True)
-    classes = (checkpoint.get("meta") or {}).get("CLASSES")
-    if classes is not None and len(classes) != CLASS_COUNT:
-        raise ValueError(f"Expected {CLASS_COUNT} ADE20K classes, the checkpoint names {len(classes)}")
-    network = build_network(WIDTHS, CLASS_COUNT)
-    network.load_state_dict(checkpoint["state_dict"], strict=True)
-    return network.eval()
-
-
-def convert(source, output_dir):
-    import onnxruntime as ort
-    import torch
-
-    torch.set_num_threads(4)
-    output_dir.mkdir(parents=True, exist_ok=False)
-    output = output_dir / "model.onnx"
-    reference = load_reference(source)
-    with tempfile.TemporaryDirectory(prefix="fcn-hrnet-") as temporary:
-        exported = Path(temporary) / "model.onnx"
-        torch.onnx.export(
-            reference,
-            (torch.zeros(INTERFACE["image"]),),
-            str(exported),
-            input_names=["image"],
-            output_names=["logits"],
-            opset_version=onnx_opset_version(),
-            do_constant_folding=True,
-            dynamo=False,
-        )
-        fold_constants(exported)
-        validate_export(exported)
-        shutil.move(exported, output)
-
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 4
-    session = ort.InferenceSession(str(output), sess_options=options, providers=["CPUExecutionProvider"])
-    for seed in SEEDS:
-        # Normalized images lie in about [-2.1, 2.7]; the samples cover that range.
-        sample = np.random.RandomState(seed).uniform(-2.1, 2.7, INTERFACE["image"]).astype(np.float32)
-        with torch.inference_mode():
-            expected = reference(torch.from_numpy(sample)).numpy()
-        compare_logits(expected, session.run(["logits"], {"image": sample})[0])
-    print(f"Synthetic-input PyTorch/ONNX logits check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}: {output}")
-    return output
-
-
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--conversion", default="default", help="conversion entry in model.yaml")
-    parser.add_argument("--output-dir", type=Path, required=True)
-    args = parser.parse_args()
-    conversions = load_and_validate_model(MODEL_DIR).get("conversion", {})
-    if args.conversion not in conversions:
-        parser.error(f"unknown conversion {args.conversion!r}; model.yaml declares: {', '.join(sorted(conversions))}")
-    source = conversions[args.conversion]["source"]
+    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
     validate_source(source)
-    path, *_ = Fetcher().fetch_source(source)
-    convert(path, args.output_dir.resolve())
+    convert(fetch_source(source), output_dir)
 
 
 if __name__ == "__main__":

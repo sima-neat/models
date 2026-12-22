@@ -1,9 +1,11 @@
-"""FCN-HRNet preprocessing and ADE20K image selection, shared by compile.py and its fidelity check."""
+"""Provide compile.py and baseline_accuracy.py with FCN-HRNet preprocessing and ADE20K image selection."""
 
 from __future__ import annotations
 
 import random
+from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 import cv2
 import numpy as np
@@ -21,30 +23,47 @@ CALIBRATION_SPLIT = "training"
 CALIBRATION_SEED = 42
 
 
-def preprocess_image(content: bytes) -> np.ndarray:
-    """Decode, stretch and normalize one image into the model's float32 HWC input."""
-    image = cv2.imdecode(np.frombuffer(content, np.uint8), cv2.IMREAD_COLOR)
-    if image is None:
-        raise ValueError("could not decode the image")
-    image = cv2.resize(image, (IMAGE_SIZE, IMAGE_SIZE), interpolation=cv2.INTER_LINEAR)
-    return (cv2.cvtColor(image, cv2.COLOR_BGR2RGB).astype(np.float32) - MEAN) / STD
+def prepare_calibration_data(dataset: Path, sample_count: int) -> np.ndarray:
+    """Return seeded training images as an NHWC float32 batch (the ONNX input is NCHW, AFE takes channels-last)."""
+    names = calibration_names(dataset, sample_count)
+    images = read_images(dataset, names)
+
+    return np.stack([preprocess_image(images[name]) for name in names])
+
+
+def calibration_names(dataset: Path, count: int) -> list[str]:
+    names = split_names(dataset, CALIBRATION_SPLIT)
+    if count < 1 or len(names) < count:
+        raise ValueError(f"cannot select {count} calibration images from {len(names)} {CALIBRATION_SPLIT} images")
+
+    return random.Random(CALIBRATION_SEED).sample(names, count)
 
 
 def split_names(dataset: Path, split: str) -> list[str]:
     names = [name for name in image_names(dataset, IMAGE_SUFFIXES) if PurePosixPath(name).parent.name == split]
     if not names:
         raise ValueError(f"{dataset} has no images under {split}/")
+
     return names
 
 
-def calibration_samples(dataset: Path, count: int) -> np.ndarray:
-    """A seeded sample of the archive's training images, preprocessed and stacked in NHWC order."""
-    names = split_names(dataset, CALIBRATION_SPLIT)
-    if count < 1 or len(names) < count:
-        raise ValueError(f"cannot select {count} calibration images from {len(names)} {CALIBRATION_SPLIT} images")
-    selected = random.Random(CALIBRATION_SEED).sample(names, count)
-    images = read_images(dataset, selected)
-    return np.stack([preprocess_image(images[name]) for name in selected])
+def preprocess_image(content: bytes) -> np.ndarray:
+    """Decode, stretch and normalize one image into the model's float32 HWC input."""
+    image = cv2.imdecode(np.frombuffer(content, np.uint8), cv2.IMREAD_COLOR)
+    if image is None:
+        raise ValueError("could not decode the image")
+
+    image = cv2.resize(image, (IMAGE_SIZE, IMAGE_SIZE), interpolation=cv2.INTER_LINEAR)
+
+    return (cv2.cvtColor(image, cv2.COLOR_BGR2RGB).astype(np.float32) - MEAN) / STD
+
+
+def fidelity_samples(dataset: Path, selection: Mapping[str, Any]) -> list[np.ndarray]:
+    """The preprocessed training images that model.yaml's numerical_fidelity selection declares, HWC float32."""
+    names = fidelity_names(dataset, int(selection["seed"]), int(selection["offset"]), int(selection["samples"]))
+    images = read_images(dataset, names)
+
+    return [preprocess_image(images[name]) for name in names]
 
 
 def fidelity_names(dataset: Path, seed: int, offset: int, samples: int) -> list[str]:
@@ -52,5 +71,7 @@ def fidelity_names(dataset: Path, seed: int, offset: int, samples: int) -> list[
     names = split_names(dataset, CALIBRATION_SPLIT)
     if offset + samples > len(names):
         raise ValueError(f"fidelity selection needs {offset + samples} images, but {dataset} has {len(names)}")
+
     random.Random(seed).shuffle(names)
+
     return names[offset : offset + samples]

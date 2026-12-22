@@ -1,60 +1,160 @@
-"""Measure the FP32 baseline: the converted ONNX on a host, scored exactly as accuracy.py scores the MPK.
+"""Score FCN-HRNet-W48's converted FP32 ONNX on ADE20K val with accuracy.py's images and mIoU.
 
-The baseline is the accuracy the package would reach without compilation or quantization, on the same ADE20K
-validation images and scoring. The ONNX has no Neat pipeline, so each image is preprocessed on the host with the
-checkpoint's OpenCV bilinear resize, here a stretch to the package's 512x512 input rather than its keep-ratio fit
-to 2048x512, and MMSegmentation's mean and std, where the board uses Neat's preprocessing. Run it on a host with
-onnx, onnxruntime, OpenCV and tools/model_report on PYTHONPATH, on the model.onnx that convert.py writes,
-which the script cuts with surgery.py as the package does:
+See docs/local-accuracy-development.md for host baseline setup and commands.
 
-    PYTHONPATH=tools python models/fcn_hrnet_w48/scripts/baseline_accuracy.py \\
-        --onnx model.onnx --dataset ade20k-val=<directory> --output fp32-baseline.json
+Shared with accuracy.py: image selection, label maps, nearest-neighbor alignment to each label grid, confusion matrix
+and mIoU. Host replacements: calibration.py stretches images to 512x512 with OpenCV bilinear and MMSegmentation's
+ImageNet statistics, and 128x128 logits interpolate bilinearly (align_corners=False) to 1280x720 before argmax in place
+of Neat decode.
 """
+
+# Copied from models/fcn_hrnet_w18/scripts/baseline_accuracy.py
 
 from __future__ import annotations
 
-import argparse
-import json
-import tempfile
-from collections.abc import Iterator, Sequence
+import contextlib
+import time
+from collections import deque
+from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import accuracy
 import numpy as np
-from calibration import preprocess_image
+import onnxruntime as ort
+from calibration import IMAGE_SIZE, preprocess_image
+from model_report import log, onnx_baseline
+from model_report.accuracy import log_progress, prefetched
+
+INPUT = "image"
+CLASS_COUNT = accuracy.CLASS_COUNT
+LOGITS_SIZE = IMAGE_SIZE // 4
+# FcnHrnetW48's default class map, which accuracy.py aligns to each label grid.
+OUTPUT_WIDTH, OUTPUT_HEIGHT = 1280, 720
+# Scorers interpolate logits on worker threads while ONNX Runtime runs the next image.
+SCORERS = 6
 
 
-def onnx_logits(onnx: Path, images: Sequence[Path]) -> Iterator[np.ndarray]:
-    """Run the converted ONNX on the CPU after surgery.py cuts it, as the package compiles it.
+def _interpolation(source: int, target: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Source indices and weights of a bilinear resize with align_corners=False, as PyTorch interpolates."""
+    position = np.maximum((np.arange(target) + 0.5) * (source / target) - 0.5, 0.0)
+    low = np.minimum(np.floor(position).astype(np.int64), source - 1)
+    high = np.minimum(low + 1, source - 1)
 
-    The cut graph returns the 128x128 logits, from the NCHW layout of the image the MPK reads as HWC.
+    return low, high, (position - low).astype(np.float32)
+
+
+def candidate_classes(logits: np.ndarray) -> np.ndarray:
+    """The classes whose interpolated logit can be the largest at some pixel, in ascending order.
+
+    Every interpolated value is a weighted average of the four logits of the cell around it. In a cell, some class
+    reaches at least the largest of the classes' smallest corners, and a class whose largest corner is below that
+    cannot win there. Interpolating only the other classes therefore gives the same argmax, ties included.
     """
-    # surgery.py imports onnx, which the DevKit's test environment lacks, so it loads here with onnxruntime.
-    import onnxruntime
-    from surgery import prepare_model
+    top_left = logits[:, :-1, :-1]
+    bottom_left = logits[:, 1:, :-1]
+    top_right = logits[:, :-1, 1:]
+    bottom_right = logits[:, 1:, 1:]
 
-    with tempfile.TemporaryDirectory(prefix="fcn-hrnet-fp32-") as temporary:
-        graph = prepare_model(onnx, Path(temporary))
-        session = onnxruntime.InferenceSession(str(graph), providers=["CPUExecutionProvider"])
-    (input_name,) = [value.name for value in session.get_inputs()]
-    for image in accuracy.prefetched(lambda path: preprocess_image(path.read_bytes()), images):
-        yield session.run(None, {input_name: image.transpose(2, 0, 1)[None]})[0]
+    floor = np.minimum(np.minimum(top_left, bottom_left), np.minimum(top_right, bottom_right)).max(axis=0)
+    ceiling = np.maximum(np.maximum(top_left, bottom_left), np.maximum(top_right, bottom_right))
+
+    return np.flatnonzero((ceiling >= floor).any(axis=(1, 2)))
+
+
+def segment(logits: np.ndarray, height: int, width: int) -> np.ndarray:
+    """Each pixel's class: the argmax of the CHW logits interpolated bilinearly to height x width."""
+    if logits.shape != (CLASS_COUNT, LOGITS_SIZE, LOGITS_SIZE) or not np.isfinite(logits).all():
+        raise ValueError(f"expected finite {CLASS_COUNT}x{LOGITS_SIZE}x{LOGITS_SIZE} logits, got {logits.shape}")
+
+    logits = logits.astype(np.float32, copy=False)
+    candidates = candidate_classes(logits)
+    if candidates.size == 1:
+        return np.full((height, width), candidates[0], np.uint8)
+
+    left, right, across = _interpolation(LOGITS_SIZE, width)
+    top, bottom, down = _interpolation(LOGITS_SIZE, height)
+    down = down[:, None]
+
+    # Resize one class at a time to bound memory. Strict comparison keeps the lowest class ID on ties.
+    best = np.full((height, width), -np.inf, np.float32)
+    classes = np.empty((height, width), np.uint8)
+
+    for class_id in candidates:
+        plane = logits[class_id]
+        columns = plane[:, left] * (1 - across) + plane[:, right] * across
+        scores = columns[top] * (1 - down) + columns[bottom] * down
+        classes[scores > best] = class_id
+        np.maximum(best, scores, out=best)
+
+    return classes
+
+
+def score_image(root: Path, image: Path, logits: np.ndarray) -> np.ndarray:
+    """One image's confusion counts, from its [1, classes, 128, 128] logits, as accuracy.py scores the class map."""
+    label = accuracy.label_map(root, image)
+    classes = segment(logits[0], OUTPUT_HEIGHT, OUTPUT_WIDTH)
+    aligned = accuracy.align_to_label(classes, label.shape)
+
+    return accuracy.confusion(aligned, label)
+
+
+def predict(session: ort.InferenceSession, root: Path, images: Sequence[Path]) -> np.ndarray:
+    def load_image(path: Path) -> np.ndarray:
+        # The ONNX reads the NCHW layout of the image the MPK reads as HWC.
+        image = preprocess_image(path.read_bytes())
+        return image.transpose(2, 0, 1)[None]
+
+    counts = np.zeros((CLASS_COUNT, CLASS_COUNT), np.int64)
+    started = time.monotonic()
+
+    with (
+        contextlib.closing(prefetched(load_image, images)) as pixel_values,
+        ThreadPoolExecutor(SCORERS) as scorers,
+    ):
+        pending: deque = deque()
+
+        for count, (image, pixels) in enumerate(zip(images, pixel_values, strict=True), start=1):
+            (logits,) = session.run(None, {INPUT: pixels})
+            pending.append(scorers.submit(score_image, root, image, logits))
+
+            while len(pending) > 2 * SCORERS:
+                counts += pending.popleft().result()
+
+            log_progress(count, len(images), started)
+
+        while pending:
+            counts += pending.popleft().result()
+
+    return counts
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--onnx", type=Path, required=True, help="the converted model.onnx")
-    parser.add_argument("--dataset", required=True, help=f"{accuracy.DATASET}=<extracted directory>")
-    parser.add_argument("--output", type=Path, required=True, help="JSON file for the metrics")
-    parser.add_argument("--limit", type=int, help="score a seeded sample of images, for a quick check")
-    args = parser.parse_args(argv)
-    root, images, _ = accuracy.parse_dataset(parser, args.dataset, args.limit)
+    args = onnx_baseline.parse_args(__file__, __doc__, argv)
 
-    measured = accuracy.scores(accuracy.accumulate(root, images, onnx_logits(args.onnx, images)))
-    rounded = {"miou": round(measured["miou"], 4), "pixel_accuracy": round(measured["pixel_accuracy"], 4)}
-    output = {"dataset": accuracy.DATASET, "images": len(images), "metrics": rounded}
-    args.output.write_text(json.dumps(output, indent=2) + "\n", encoding="utf-8")
-    print(json.dumps(rounded))
+    root, images, available = accuracy.load_dataset(args.dataset_dir, args.limit)
+    if args.validate_only:
+        images = images[:1]
+
+    graph = args.model_dir / "model.onnx"
+    session = onnx_baseline.open_session(graph)
+
+    counts = predict(session, root, images)
+
+    if args.validate_only:
+        return 0
+
+    # accuracy.py reports pixel accuracy as a detail, not a metric.
+    measured = accuracy.evaluate(counts)
+    log(f"pixel accuracy {measured['pixel_accuracy']:.4f} over {measured['classes']} classes")
+    metrics = {"miou": measured["miou"]}
+
+    conditions = (
+        f"{IMAGE_SIZE}x{IMAGE_SIZE} OpenCV bilinear stretch, ImageNet-normalized; single scale; logits interpolated "
+        f"bilinearly to {OUTPUT_WIDTH}x{OUTPUT_HEIGHT} before argmax, then nearest-neighbor to each label map"
+    )
+    onnx_baseline.save(args, {graph: session}, [image.stem for image in images], available, metrics, conditions)
+
     return 0
 
 

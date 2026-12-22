@@ -91,8 +91,8 @@ An INT8 compile can log `Saturation was detected for integer convolution.
 Weights were set to zero to avoid numeric saturation` for some convolutions,
 often the stem and the first residual block. The warning alone does not show
 an accuracy loss: a W8A8 segmenter whose compile logged it for its stem
-convolution and first bottleneck scored 0.3588 ADE20K mIoU against 0.3612 for
-its FP32 baseline. When the log shows it, compare the build's measured accuracy
+convolution and first bottleneck lost less than 1% ADE20K mIoU against its
+FP32 baseline. When the log shows it, compare the build's measured accuracy
 with the FP32 baseline before adding a BF16 region or a mixed-precision profile,
 because a BF16 region costs throughput that a small drop does not justify.
 
