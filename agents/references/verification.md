@@ -101,13 +101,13 @@ This applies when a visitor could see a difference. Besides `artifact-browser/` 
 `hero.png`, the taxonomy, `tools/model_report/metrics.json`, and `docs/`. No fingerprint
 reads most of these, so a change that reruns nothing can still break a page.
 
-1. Start the preview with `python artifact-browser/preview.py`, and open every affected page.
-   A model page is `/?model=<model_id>&variant=<build_profile>`. For a change to portal code,
-   build the portal and add `--root website/portal-build`.
-2. Capture each page at 390, 768, and 1440 pixels, in light and dark. When the change touches
-   what an audience sees, also set `MODEL_BROWSER_UI_MODE=customer`.
-3. Look at every capture and judge each criterion below.
-4. Fix each fail, capture the page again, and repeat until every criterion passes.
+1. Run `python scripts/verify.py browser --base origin/develop`. It finds the affected pages,
+   checks what a rule can prove, and captures them at 390, 768, and 1440 pixels in both themes
+   and for both audiences.
+2. Look at every capture and judge each criterion below, as
+   [`models-verify`](../skills/models-verify/SKILL.md) describes.
+3. Fix each fail, capture the pages again, and repeat until
+   `python scripts/verify.py review <evidence directory>` accepts the review.
 
 | Criterion | Passes only when | Fails, for example |
 |---|---|---|

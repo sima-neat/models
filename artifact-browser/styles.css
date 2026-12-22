@@ -689,6 +689,13 @@ main { width: min(1240px, 100%); margin: 0 auto; padding: 0 clamp(16px, 4vw, 48p
   .kpi:nth-child(3) { border-left: 0; }
   .kpi:nth-child(n + 3) { border-top: 1px solid var(--line); }
   .kpi:nth-child(even) .info-mark::after { left: auto; right: 12px; }
+  /* A reading's tooltip starts at its row, because one that starts at a mark near the edge widens the page. */
+  .detail-card th { position: relative; }
+  .detail-card .info-mark { position: static; }
+  .detail-card .info-mark::after { left: 0; }
+  /* A long reading wraps inside its card, and a unit such as inferences/s stays whole. */
+  .detail-card tbody td { white-space: normal; }
+  .detail-card td small, .kpi strong small { white-space: nowrap; }
   .disclosure-meta { display: none; }
 }
 

@@ -1,55 +1,21 @@
 // Load the assembled portal in Chromium against the preview API fixture and fail
 // when a page does not start: a module or stylesheet that does not load, an
 // uncaught error, a console error, or a page that never renders its content.
-import {spawn} from 'node:child_process';
+import {execFileSync} from 'node:child_process';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {chromium} from 'playwright';
+import {accuracyProblems, layoutProblems, readAccuracyTable, startPreview, watchPage} from './portal-checks.mjs';
 import {portalConfig} from './portal-config.mjs';
 
-const siteDirectory = join(dirname(fileURLToPath(import.meta.url)), '..');
-const preview = join(siteDirectory, '..', 'artifact-browser', 'preview.py');
-const portal = join(siteDirectory, 'portal-build');
+const repository = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const port = Number(process.env.SMOKE_PORT || 8766);
-const pageAssets = new Set(['document', 'script', 'stylesheet']);
 const config = portalConfig();
 const customer = config.uiMode === 'customer';
 
-function startPreview() {
-  const server = spawn(process.env.PYTHON || 'python3', [preview, '--root', portal, '--port', String(port)], {
-    env: {...process.env, MODEL_BROWSER_UI_MODE: config.uiMode},
-    stdio: ['ignore', 'pipe', 'inherit'],
-  });
-  const ready = new Promise((resolve, reject) => {
-    server.once('exit', (code) => reject(new Error(`preview server exited with code ${code}`)));
-    server.stdout.on('data', (chunk) => {
-      const url = String(chunk).match(/Model browser preview: (\S+)/)?.[1];
-      if (url) resolve(new URL(url));
-    });
-  });
-  return {server, ready};
-}
-
 async function checkPage(browser, url, readySelector) {
   const page = await browser.newPage();
-  const problems = [];
-  page.on('pageerror', (error) => problems.push(`uncaught error: ${error.message}`));
-  page.on('console', (message) => {
-    // Handled API 404s also log "Failed to load resource"; asset failures are caught below.
-    if (message.type() === 'error' && !message.text().startsWith('Failed to load resource')) {
-      problems.push(`console error: ${message.text()}`);
-    }
-  });
-  page.on('response', (response) => {
-    if (pageAssets.has(response.request().resourceType()) && response.status() >= 400) {
-      problems.push(`${response.status()} ${response.url()}`);
-    }
-  });
-  page.on('requestfailed', (request) => {
-    if (pageAssets.has(request.resourceType())) {
-      problems.push(`${request.failure()?.errorText} ${request.url()}`);
-    }
-  });
+  const problems = watchPage(page);
   const catalogLanding = url.pathname === '/' && !url.search;
   const registryRequests = [];
   if (catalogLanding) page.on('request', request => {
@@ -669,7 +635,51 @@ async function checkLicensedDownloads(browser, base) {
   }
 }
 
-const {server, ready} = startPreview();
+// The accuracy table holds what model.yaml and datasets/ declare: one dataset, then several that report different metrics.
+async function checkDeclaredAccuracy(browser, base) {
+  const models = ['resnet_50', 'nemotron_3_5_asr_streaming_0_6b_320ms'];
+  const plan = JSON.parse(execFileSync(process.env.PYTHON || 'python3', [
+    join(repository, 'scripts', 'verify.py'), 'browser', '--plan', ...models.flatMap((model) => ['--model', model]),
+  ], {encoding: 'utf8'}));
+  for (const {url, ready: selector, accuracy} of plan.pages) {
+    const page = await browser.newPage();
+    try {
+      await page.goto(new URL(url, base).href);
+      await page.locator(selector).waitFor();
+      const problems = accuracyProblems(await readAccuracyTable(page), accuracy);
+      for (const width of [390, 768, 1440]) {
+        await page.setViewportSize({width, height: 1000});
+        problems.push(...(await layoutProblems(page)).map((problem) => `${width}px: ${problem}`));
+      }
+      if (problems.length) throw new Error(`${url}: ${problems.join('; ')}`);
+      console.log(`ok  Declared accuracy · ${url}`);
+    } finally { await page.close(); }
+  }
+}
+
+// layoutProblems must notice each fault it exists for, or the pages above pass without being checked.
+async function checkLayoutFaults(browser) {
+  const page = await browser.newPage({viewport: {width: 390, height: 844}});
+  const faults = {
+    'wider than the screen': '<div style="width:500px">wide</div>',
+    'does not fit its card': '<div class="detail-card" style="width:200px;overflow:hidden"><table style="table-layout:fixed;width:200px"><tr><td style="white-space:nowrap">a reading that is far longer than its card</td></tr></table></div>',
+    'shows the text "NaN"': '<p>NaN ms</p>',
+    'an image did not load': '<div style="height:9000px"></div><img loading="lazy" alt="hero" width="20" height="20" src="data:image/png;base64,AAAA">',
+  };
+  try {
+    for (const [fault, html] of Object.entries(faults)) {
+      await page.setContent(html);
+      const problems = await layoutProblems(page);
+      if (problems.length !== 1 || !problems[0].includes(fault)) throw new Error(`"${fault}" was reported as ${JSON.stringify(problems)}`);
+    }
+    await page.setContent('<article>Reports NaN when a value is undefined.</article>');
+    const problems = await layoutProblems(page);
+    if (problems.length) throw new Error(`A guide's own words were reported: ${problems.join('; ')}`);
+    console.log('ok  Layout faults are noticed');
+  } finally { await page.close(); }
+}
+
+const {server, ready} = startPreview({port, uiMode: config.uiMode});
 let failed = false;
 try {
   // The first catalog model may have no benchmark data.
@@ -705,6 +715,8 @@ try {
     await checkTaskComparison(browser, variantUrl);
     await checkGenerativeBenchmark(browser, new URL('/?model=qwen3_5_0_8b&variant=w4a16', variantUrl));
     await checkLicensedDownloads(browser, variantUrl);
+    await checkDeclaredAccuracy(browser, variantUrl);
+    await checkLayoutFaults(browser);
     for (const [name, url, readySelector] of checks) {
       const problems = await checkPage(browser, url, readySelector);
       console.log(`${problems.length ? 'FAIL' : 'ok'}  ${name}  ${url.pathname}${url.search}`);
