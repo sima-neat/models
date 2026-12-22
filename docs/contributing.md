@@ -181,11 +181,13 @@ A pull request runs `Target Branch Checks` on the merge result:
 - the `model-registry` package build
 - the model browser build and its checks
 - for a pull request into `main`, a check that `develop` has built and measured
-  everything `main` will show. It reads the registry and prints each missing build
-  or result. A maintainer re-runs it once those exist. It also fails while `develop`
-  or `main` still promotes a build of a profile that `model.yaml` no longer declares
-  as an on-demand build, and it names the branch to withdraw it on
-  ([withdraw a promoted build](model-promotion.md#withdraw-a-promoted-build)).
+  everything `main` will show and that every active automatic ONNX model passes
+  its regression tests. It reads the public registry without credentials and
+  prints each missing build, missing result, disabled or pending test, or
+  failing score. A maintainer re-runs it once those are resolved. It also fails
+  while `develop` or `main` still promotes a build of a profile that
+  `model.yaml` no longer declares as an on-demand build, and it names the branch
+  to withdraw it on ([withdraw a promoted build](model-promotion.md#withdraw-a-promoted-build)).
 
 A pull request also runs `PR Sanitization`. A pull request into `main` must come from
 `develop` or a `release-*` branch. Any other pull request must target `develop`,
@@ -252,10 +254,9 @@ When a stage fails:
 - A failed benchmark test still publishes its report, with test status
   `failed`, and then fails the run. Fix the script, or update `expected` in
   `tests/tests.yaml` when a reviewed change moved the value ([set up
-  `tests/tests.yaml`](adding-a-model.md#set-up-teststestsyaml)). When the new
-  value is more than 8% worse than the reference score, comment the profile out
-  instead ([comment out a variant far below its reference
-  score](adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)).
+  `tests/tests.yaml`](adding-a-model.md#set-up-teststestsyaml)). If a dataset's
+  primary accuracy metric fails the [reference check](adding-a-model.md#comment-out-a-variant-far-below-its-reference-score),
+  fix the profile or exclude it from release.
 - When the failure is not in your model's files, tell a maintainer.
 
 Each fix is a focused change to `model.yaml`, the recipe, or a script, with
@@ -320,6 +321,8 @@ Reviewers also check that:
 
 - a change to a model's scripts, inputs, or outputs updates that model's
   tests, `tests/tests.yaml`, README, and hero in the same pull request
+- the description links each changed expectation to its published DevKit
+  report and explains each skipped test with a tracking issue
 - the description states which stages the change reruns, following [what a
   change reruns](adding-a-model.md#9-know-what-a-change-reruns)
 - model-specific code is under `models/<model-id>/scripts/`, and shared code
@@ -329,7 +332,7 @@ If CI exposes a model-specific failure after the merge, update the recipe or
 `model.yaml` with reproducible evidence and tests. To withhold a build profile
 that does not work, comment it out in `model.yaml`, so that CI neither
 compiles nor benchmarks it. Do that only after the profile is proven unusable,
-not as a shortcut around an unresolved failure. A profile whose accuracy is
+not as a shortcut around an unresolved failure. A profile whose primary accuracy metric is
 more than 8% worse than its reference score counts as unusable, as [comment out a
 variant far below its reference
 score](adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)

@@ -36,7 +36,7 @@ is in [branch catalogs](branch-catalogs.md).
 | --- | --- | --- |
 | `package` | `model-registry-package.yml`, job `build` | `ruff check .`, `scripts/check_python_format.py`, `python -m pytest -n auto` (one worker per runner core), a collect-only pass over every model's stage-output tests, `packaging/model-registry/build.sh`, and `verify_package.sh` |
 | `portal` | `developer-docs.yml`, job `build` | `npm ci`, the TypeScript check, `npm run build:portal`, `node --test tests/browser/*.test.mjs`, and the Chromium smoke test |
-| `main-merge` | `main-merge-check.yml`, job `check`, only when the base branch is `main` | `scripts/check_main_merge.sh` with the pull request's head commit |
+| `main-merge` | `main-merge-check.yml`, job `check`, only when the base branch is `main` | `scripts/check_main_merge.sh` with the pull request's head commit, then `scripts/check_onnx_regressions.py --all-onnx --branch develop --sha "$HEAD_SHA"` |
 
 On pull requests, the [formatting check](../../docs/local-development.md#check-python-formatting)
 compares the merge result with the pull request's base SHA. Ruff marks the files and
@@ -77,6 +77,12 @@ without credentials and prints one line for each of these blockers:
    withdraw the promotion on
    ([when a promoted profile leaves `model.yaml`](promotion-operations.md#when-a-promoted-profile-leaves-modelyaml)).
 
+It then runs `scripts/check_onnx_regressions.py --all-onnx --branch develop --sha "$HEAD_SHA"`
+against the same public registry endpoint. That step checks every active automatic Modalix ONNX
+profile in `develop`'s catalog and fails the pull request if any stage test is disabled, pending,
+missing expectations, or failing its numerical or saved-report checks (including the 8% baseline
+floor and the 2% baseline exceedance cap, while printing smaller gains as summary notes).
+
 It prints a warning and still passes when `main` promotes an on-demand profile to a
 deployment that `develop` does not promote. That profile shows no results on `main` from
 the merge until the `develop` deployment is promoted on `main`
@@ -96,10 +102,11 @@ To merge `develop` into `main`:
    profile except LLMs and VLMs, and each of those needs a single-model dispatch
    ([manual dispatch](#manual-dispatch)).
 5. Withdraw each promotion that blocker 7 names, on the branch it names.
-6. Review failed benchmark tests individually, including performance. Confirm
-   that no accuracy test failed on `develop`, and comment out each profile that
-   fails the reference test, because the check accepts a completed result whatever its test
-   outcome ([`rules.md` "Tests"](../rules.md#tests)).
+6. Resolve any regression failure `main-merge` reports. `scripts/check_onnx_regressions.py`
+   blocks the pull request on any disabled, pending, or failing ONNX performance or accuracy
+   test on `develop`, and replays saved reports against the current `tests.yaml` expectations
+   ([`rules.md` "Tests"](../rules.md#tests)). Comment out each profile that fails the 8%
+   baseline check before merging.
 7. Re-run the failed `main-merge` job. Nothing re-runs it for you when a benchmark finishes.
 8. Merge. The orchestrator on `main` compiles and measures nothing and publishes one
    catalog snapshot.
@@ -140,7 +147,8 @@ publishes the catalog.
 | `publish-catalog` | `publishable`, after every `compile` call ends | Publishes the final snapshot for the revision. |
 | `benchmark` | `publishable`, after `initialize-catalog`, for each reused build that lacks a benchmark | Calls `vulcan-model-benchmarking.yml`. Runs while the changed builds compile. |
 | `benchmark-without-compiles` | nothing compiles, after `publish-catalog` | The same call, for a run with no pending catalog. |
-| `publish-selection` | on `main`, after `publish-catalog` and the benchmarks | Publishes the catalog as the selection for its platform and Core release and makes it the platform's default. It fails when the catalog has pending builds or the registry finds a benchmark without a completed run. |
+| `check-regressions` | after catalog publication and both benchmark paths finish or skip | Checks every planned automatic Modalix ONNX profile, including reused builds. Flags disabled tests, missing expectations, pending packages and missing reports. Replays numerical checks against the current expectations, enforces each primary accuracy metric's 8% baseline floor and 2% exceedance cap even when tests were disabled, and notes smaller gains above the baseline in the job summary. Replays the current model tests on every eligible saved report, even when its recorded verdict was `passed`, while preserving the original verdict in the log. |
+| `publish-selection` | on `main`, after `check-regressions` passes | Publishes the catalog as the selection for its platform and Core release and makes it the platform's default. It fails when the catalog has pending builds or the registry finds a benchmark without a completed run. |
 | `production-portal` | a push to `main`, when `VULCAN_ENV` is `production`, after `select` | Calls `developer-docs.yml` with the production configuration and the customer view, and uploads the checked site. |
 | `publish-production-model-browser` | on the first attempt, after `production-portal` and `publish-selection` both succeed | Publishes the checked site to production with the production settings `resolve-vulcan-config` resolved, so customers get the browser of the release whose selection they now read. |
 | `report-partial-publication` | the plan compiles something | Lists each `Compile` or `Publish` job that did not succeed and fails the run. |

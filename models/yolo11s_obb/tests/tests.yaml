@@ -7,12 +7,16 @@ accuracy:
   expected:
     w16a16:
       dota-v1-0-val:
-        dota_obb_map50: 0.7628
-        dota_obb_map: 0.4970
+        dota_obb_map50: 0.7608
+        dota_obb_map: 0.4961
     w8a8:
       dota-v1-0-val:
-        dota_obb_map50: 0.7627
-        dota_obb_map: 0.4943
+        dota_obb_map50: 0.7615
+        dota_obb_map: 0.4941
 performance:
-  run_tests: false
-  skip_reason: Measure one 1280x720 frame through Neat's graph with the class's decoder settings before setting the target.
+  run_tests: true
+  expected:
+    w8a8:
+      throughput_fps: 302.0
+    w16a16:
+      throughput_fps: 65.9

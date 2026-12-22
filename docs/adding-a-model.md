@@ -655,10 +655,36 @@ the model has `scripts/convert.py`, `compile` always, `accuracy` when
 `model.yaml` declares `accuracy`, and `performance` when it declares
 `performance`. `model-registry validate` rejects a missing or extra entry.
 
-Each entry sets `run_tests`. `true` runs the stage's test file. `false` skips
-it and needs a `skip_reason`; a skipped measurement still publishes its report,
-with test status `skipped`. Skip a stage only while its tests cannot run, for
-example before the model has a published report to expect values from.
+`run_tests` controls the stage for every build profile. Keep it enabled.
+When one profile needs a new measurement, put only that profile in `pending`
+with the reason and tracking issue. Leave the other targets in `expected`.
+Use `expected: {}` if every profile is pending.
+
+```yaml
+performance:
+  run_tests: true
+  expected:
+    w8a8:
+      throughput_fps: 125.4
+  pending:
+    w16a16: "Waiting for a measurement with native decoding. See #1671."
+```
+
+A pending profile **fails** its test and still publishes its report. After
+reviewing the report, move the measured values into `expected` and remove the
+pending entry. If a stage cannot run tests at all, `run_tests: false` needs
+a `skip_reason` with the reason and tracking issue.
+
+After benchmarking, CI checks every planned ONNX profile, including reused
+builds. Disabled tests, missing targets, missing evidence and missing measured
+baselines fail this check (and pull requests into `main` run the same check
+across every active automatic ONNX profile before merge). CI checks each
+primary accuracy metric against its measured baseline even when the original
+test was skipped: it fails when a score falls more than 8% below or rises more
+than 2% above the FP32 baseline, and prints smaller gains up to 2% as notes in
+the job summary. It compares saved scores with the current targets and replays
+the current model tests on every eligible saved report, even when its recorded
+verdict was `passed`. The original run keeps its verdict.
 
 A running `accuracy` or `performance` entry also states what the model must
 deliver on a DevKit in `expected`, keyed by every build profile the stage
@@ -744,43 +770,59 @@ def test_performance_records_the_execution_plan_the_browser_draws(performance: d
         assert plan["nodes"] and plan["edges"]
 ```
 
-Update `expected` when a reviewed change moves a published value, such as a
-new compiler or a faster script, in the same pull request or right after its
-reports publish. Edits to tests and `tests.yaml` rerun no stage. When the new value is
-more than 8% worse than the reference score, comment the profile out instead, as the
-next section describes.
+When a change affects timing or scoring, check each profile's published
+DevKit report. Compare the inputs, sample count, decoder settings and timed
+steps. For example, keeping 300 detections per frame changes the work a
+decoder does compared with keeping 10. Explain the difference before updating
+`expected`. If scoring changed, [refresh the matching baseline](local-accuracy-development.md#baseline)
+too. Link the reports in the pull request and [replay the updated tests](#run-the-tests-locally).
+Editing `tests.yaml` alone triggers no compilation or benchmark.
 
 ### Comment out a variant far below its reference score
 
 A build's primary accuracy metric must stay within 8% of its
 [reference score](concepts.md#reference-score) in the worse direction. For
 example, mAP may fall by up to 8%, while a depth error may rise by up to 8%.
-The check uses the first reference metric that `expected` names.
+For each dataset, the check uses the first metric in the reference entry
+that also appears in `expected`. For example, if mAP comes first and you
+also track small-object AP, only mAP gets the 8% check. Both metrics get
+the 5% check against their previous DevKit results.
 
 Record the matched [baseline](local-accuracy-development.md#baseline) for each
-dataset: FP32 for an ONNX model, BF16 for an LLM or VLM. Until an ONNX model has
-one, CI skips the reference comparison. Only other model formats can fall back to
+dataset, using FP32 for an ONNX model and BF16 for an LLM or VLM. Without a
+measured baseline, an ONNX model's reference comparison is unverified and
+`check-regressions` and `main-merge` fail it.
+Only other model formats can fall back to
 the authors' score for the evaluated split. The check ignores entries
 with `accuracy_gate: false`. These require a `note` explaining the protocol
 difference and code owner approval. The model page still shows measured baselines.
 
-The shared limit is `ACCURACY_ALLOWED_REFERENCE_DROP` in
-`tools/model_registry/model_tests.py`.
+The shared limits in `tools/model_registry/model_tests.py` are enforced by
+different checks:
 
-Both of these checks apply the limit.
-
-- `model-registry validate` and `model-registry validate-models` check a
-  declared profile's `expected` accuracy. Staging, planning, publication, and
-  promotion can still load a revision whose expected accuracy fails the check.
-- The DevKit accuracy test checks the measured value, even when it passes
-  the separate 5% regression check against `expected`.
+- **8% floor (`ACCURACY_ALLOWED_REFERENCE_DROP`):** applies to both expected
+  and measured accuracy. `model-registry validate` and `model-registry validate-models`
+  check each declared profile's `expected` accuracy (staging, planning,
+  publication, and promotion can still load a revision whose expected accuracy
+  fails), while the DevKit accuracy test and `scripts/check_onnx_regressions.py`
+  check the measured value, even when it passes the separate 5% regression
+  check against `expected`.
+- **2% exceedance cap (`ACCURACY_ALLOWED_BASELINE_GAIN`):** enforced on
+  measured ONNX reports by `scripts/check_onnx_regressions.py` in
+  `check-regressions` and `main-merge` (not by `model-registry validate` or the
+  local DevKit accuracy test). Gains in `(0%, 2%]` above the FP32 baseline are
+  printed as notes in CI summaries, while a quantized score more than 2% better
+  than the FP32 baseline fails the regression gate so you check for a stale
+  baseline, checkpoint mismatch, or preprocessing/decoding difference before
+  releasing.
 
 For example, Depth Anything V2 Small `w8a8_mixed` scored 0.055556 AbsRel on
 NYU Depth V2. That is close to its previous DevKit expectation of 0.0559 but
 8.37% above the FP32 baseline of 0.051266. The reference check fails.
 
-When either check fails, comment the profile out in `model.yaml`, so that CI
-neither compiles nor benchmarks it. Commenting a profile out does not withdraw a
+If a profile fails this check, fix it or comment it out in `model.yaml` so CI
+skips its compilation and benchmarks. If it is the only profile, fix the
+model or exclude it from the release. Commenting a profile out does not withdraw a
 promoted build of it, and the model browser keeps listing that build while its
 promotion stands. Ask a maintainer to withdraw it on both `develop` and `main`
 ([withdraw a promoted build](model-promotion.md#withdraw-a-promoted-build)).

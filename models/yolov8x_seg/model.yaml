@@ -73,23 +73,23 @@ reference_metrics:
   dataset:
     id: coco-2017
     split: val
-  conditions: FP32 ONNX Runtime, 5000 samples, 640x640 letterbox, threshold 0.001,
-    best 30000 anchor/class pairs, class-aware NMS at IoU 0.7, top 300
+  conditions: FP32 ONNX Runtime, 5000 samples, 640x640 letterbox, one class per cell,
+    threshold 0.001, class-wise NMS at IoU 0.7, top 300, masks decoded at 160x160
   metrics:
-    coco_mask_map: 0.43217635343887817
-    coco_mask_ap50: 0.6681807509722458
-    coco_mask_ap75: 0.4621851182536041
-    coco_mask_ap_small: 0.2502969955952535
-    coco_mask_ap_medium: 0.48564516893898146
-    coco_mask_ap_large: 0.603484373125072
-    coco_mask_ar1: 0.34194575243991976
-    coco_mask_ar10: 0.5453986030033326
-    coco_mask_ar100: 0.5794163911454333
-    coco_mask_ar_small: 0.3830232088216034
-    coco_mask_ar_medium: 0.6437106971327177
-    coco_mask_ar_large: 0.759189834930395
-    coco_box_map: 0.5335155028239603
-    coco_box_ap50: 0.699278181678286
+    coco_mask_map: 0.42605450526259253
+    coco_mask_ap50: 0.6582882481367043
+    coco_mask_ap75: 0.4549382597919176
+    coco_mask_ap_small: 0.2419010989396251
+    coco_mask_ap_medium: 0.48012436565449107
+    coco_mask_ap_large: 0.5941518176163694
+    coco_mask_ar1: 0.33043394914582747
+    coco_mask_ar10: 0.5210477866884352
+    coco_mask_ar100: 0.552788490034915
+    coco_mask_ar_small: 0.35361444586615465
+    coco_mask_ar_medium: 0.6192561749661705
+    coco_mask_ar_large: 0.713223545317795
+    coco_box_map: 0.5217253933437064
+    coco_box_ap50: 0.6877784754407359
 - source: https://github.com/ultralytics/ultralytics/blob/f2d3aed634a5b0e4828024718d4a61ab2f83fb19/docs/en/models/yolov8.md
   dataset: {id: coco-2017, split: val}
   conditions: 640x640, NMS at IoU 0.7
