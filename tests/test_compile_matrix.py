@@ -641,7 +641,7 @@ def test_a_speech_deployments_performance_tracks_the_first_dataset_and_accuracy_
     """PyNeat measures a speech deployment on its first accuracy dataset, FLEURS, and scores it on every one."""
     models = {}
     for changed in (None, "fleurs", "librispeech"):
-        model = load_and_validate_model(ROOT / "models" / "whisper_small", SCHEMA)
+        model = load_and_validate_model(ROOT / "models" / "whisper_large_v3_turbo", SCHEMA)
         for pin in model["accuracy"]["datasets"].values():
             if pin["id"] == changed:
                 pin["sha256"] = "e" * 64
@@ -662,13 +662,13 @@ def test_a_speech_deployments_performance_tracks_the_first_dataset_and_accuracy_
 
 @pytest.mark.parametrize("dataset_id", ["fleurs", "librispeech"])
 def test_a_speech_deployments_dataset_pins_do_not_recompile_it(tmp_path: Path, dataset_id: str) -> None:
-    manifest = _copy_repository(tmp_path, "whisper_small") / "model.yaml"
-    before = compile_fingerprint(tmp_path, "whisper_small", "w8a16", "w8a16", COMPILER_VERSION)
+    manifest = _copy_repository(tmp_path, "whisper_large_v3_turbo") / "model.yaml"
+    before = compile_fingerprint(tmp_path, "whisper_large_v3_turbo", "w8a16", "w8a16", COMPILER_VERSION)
     model = yaml.safe_load(manifest.read_text(encoding="utf-8"))
     next(pin for pin in model["accuracy"]["datasets"] if pin["id"] == dataset_id)["sha256"] = "e" * 64
     manifest.write_text(yaml.safe_dump(model, sort_keys=False), encoding="utf-8")
 
-    assert compile_fingerprint(tmp_path, "whisper_small", "w8a16", "w8a16", COMPILER_VERSION) == before
+    assert compile_fingerprint(tmp_path, "whisper_large_v3_turbo", "w8a16", "w8a16", COMPILER_VERSION) == before
 
 
 def test_mole_performance_ignores_the_accuracy_datasets() -> None:

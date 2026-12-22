@@ -20,5 +20,5 @@ def test_accuracy_scores_the_declared_sample_of_librispeech_that_fits_the_window
 ) -> None:
     left_out = accuracy["datasets"]["librispeech-val"]["details"]["longer_than_window"]
     declared_sample_scored(accuracy, "librispeech-val", available=2939, left_out=left_out)
-    # The seeded sample of 2,000 holds 1 of test-other's 7 recordings longer than 30 s.
-    assert left_out == 1
+    # The seeded sample of 650 holds none of test-other's 7 recordings longer than 30 s.
+    assert left_out == 0

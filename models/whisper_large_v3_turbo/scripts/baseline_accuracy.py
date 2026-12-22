@@ -1,29 +1,8 @@
-r"""Score the FP32 Whisper Large v3 Turbo checkpoint on FLEURS English test and LibriSpeech test-other on the host with
-OpenAI's standard Whisper decoding.
+"""Score FP32 Whisper Large v3 Turbo on FLEURS English and Japanese test and LibriSpeech test-other on a host.
 
-The script downloads the checkpoint files that compilation.source in model.yaml pins, or reuses them from the model
-registry's cache, and refuses any file whose SHA-256 or size differs. It runs the checkpoint in FP32 with PyTorch and
-transformers, on CUDA with TF32 disabled when PyTorch finds a GPU and otherwise on the CPU, using OpenAI's standard
-decoding: beam search (5 beams), timestamps, automatic language detection, and temperature fallback on repetitive or
-low-confidence windows. The log-mel features of one 30 s window, the recording order, the recordings left out as
-longer than the window, the sample of each dataset and the scorer are the ones accuracy.py uses.
-
-The Modalix deployment decodes greedily without timestamps or temperature fallback, so the gap to the DevKit's scores
-includes decoding as well as quantization, and model.yaml keeps these scores out of the accuracy gate.
-
-A dataset that declares samples in model.yaml is capped at that many seeded recordings, and one without is scored
-whole: all 647 FLEURS recordings and 2,000 of the 2,939 LibriSpeech recordings.
-
-Set fleurs and librispeech to the extracted fleurs-en-us-test and librispeech-val directories. From the repository
-root, in an environment with tools/model_report/requirements-genai-baseline.txt installed:
-
-    python -m pip install -e .
-    python models/whisper_large_v3_turbo/scripts/baseline_accuracy.py \
-        --dataset "fleurs-en-us-test=$fleurs" --dataset "librispeech-val=$librispeech" --output results
-
-Set MODEL_REGISTRY_CACHE to reuse a checkpoint cache. It writes results/reference.json and
-results/reference-metrics.yaml, with aggregate scores and no transcripts. --validate-only transcribes the first
-selected recording of each dataset and writes nothing.
+See docs/local-accuracy-development.md for host setup. Shares accuracy.py's 30 s window filter, recording order,
+sampling and scorer, and replaces Neat's greedy server with PyTorch/transformers FP32 OpenAI standard decoding (beam
+size 5, timestamps, automatic language detection, temperature fallback).
 """
 
 from __future__ import annotations
@@ -42,7 +21,7 @@ import yaml
 from model_inputs import fleurs, subset
 from model_registry.fetch import Fetcher
 from model_registry.model import load_and_validate_model
-from model_report import accuracy_value_error, log
+from model_report import accuracy_value_error, log, speech_baseline
 from model_report.speech_transcript import StageClock, Step
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
@@ -160,7 +139,7 @@ def fetch_checkpoint() -> tuple[Path, dict[str, Any]]:
 
 def validate(transcriber: FP32Transcriber, name: str, dataset: Path, limit: int | None) -> None:
     """Transcribe the first recording of accuracy.score's selection that fits the window."""
-    reader = accuracy.DATASETS[name]
+    reader, _ = accuracy.DATASETS[name]
     available = reader.recordings(dataset)
     recordings = subset.sample(available, None if limit is None else min(limit, len(available)))
     window_samples = transcriber.window_seconds * reader.SAMPLE_RATE
@@ -191,14 +170,15 @@ def recordings_scored(name: str, entry: dict[str, Any], selected: int) -> str:
 
 def reference_entry(name: str, pin: dict[str, Any], entry: dict[str, Any], selected: int, window: float) -> dict:
     """The candidate reference_metrics entry of one dataset's score."""
+    _, language = accuracy.DATASETS[name]
+    scoring = speech_baseline.scoring_conditions(language)
     return {
         "origin": "baseline",
         "script": "scripts/baseline_accuracy.py",
-        "accuracy_gate": False,
         "dataset": {"id": pin["id"], "split": entry["split"]},
         "conditions": (
             f"FP32 checkpoint on PyTorch through transformers; {DECODING}; one {window:g}-second window per recording; "
-            f"{recordings_scored(name, entry, selected)}; wer and cer after Whisper's English text normalization"
+            f"{recordings_scored(name, entry, selected)}; {scoring}"
         ),
         "note": NOTE,
         "metrics": {metric: round(value, 4) for metric, value in entry["metrics"].items()},
