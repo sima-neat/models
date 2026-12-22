@@ -337,11 +337,11 @@ are outside their respective benchmarks.
 A speech recognition model, Whisper included, measures recordings of the first dataset
 `model.yaml` lists under `accuracy`. Its accuracy stage scores that dataset too, and any
 others listed. MoLE measures neither. Every speech model times its recordings with the
-same shared code. Parakeet TDT 0.6B v3,
-Nemotron 3.5 ASR Streaming 0.6B 320 ms, Fluid Speech Pro, and the Whisper models
-read FLEURS en-US test here, and their accuracy also scores LibriSpeech test-other.
-Nemotron 80 ms scores FLEURS alone. Nemotron 320 ms and the Whisper models also
-score FLEURS Japanese test, by character error rate alone.
+same shared code. Parakeet TDT 0.6B v3, Nemotron 3.5 ASR Streaming 0.6B 320 ms,
+Fluid Speech Pro, and Whisper Large v3 Turbo read FLEURS en-US test here, while
+Whisper Small and Whisper Medium read FLEURS Japanese test. Nemotron 80 ms scores
+FLEURS alone. Nemotron 320 ms, Whisper Small, and Whisper Medium also score FLEURS
+Japanese test, by character error rate alone.
 For Parakeet, Nemotron and Fluid Speech Pro, `performance_recordings` in
 [`tools/model_inputs/fleurs.py`](../tools/model_inputs/fleurs.py) selects the
 first recordings in filename order that together hold at least 30 s of audio,

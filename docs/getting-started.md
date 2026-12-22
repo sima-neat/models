@@ -930,8 +930,8 @@ The DevKit commands in steps 7 and 8 expect MPKs. For a deployment folder, pass
   [performance](benchmarking.md#llima-text-and-image-performance). Its
   [accuracy](local-accuracy-development.md#llms-and-vlms) takes one `--dataset` per dataset
   in `model.yaml`. A model without `accuracy.py` has no accuracy stage.
-- Whisper takes `--dataset` for both. Performance uses FLEURS English, the first dataset in
-  `model.yaml`, and accuracy also scores LibriSpeech and FLEURS Japanese.
+- Whisper takes `--dataset` for both. Performance uses the first FLEURS dataset in
+  `model.yaml`, and accuracy scores every dataset `model.yaml` declares.
 
 ## If something fails
 

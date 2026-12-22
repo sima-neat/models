@@ -177,7 +177,7 @@ def test_performance_measures_each_window_clip_as_one_step_and_reports_no_stages
     monkeypatch.setattr(performance, "CLIP_COUNT", 2)
     # Two warm-up passes and two measured ones over the two clips, which hold 40 s.
     served.transcripts = ["First clip.", "Second clip."] * 4
-    arguments = ["--deployment", str(deployment), "--dataset", f"fleurs-en-us-test={tmp_path / 'dataset'}"]
+    arguments = ["--deployment", str(deployment), "--dataset", f"fleurs-ja-jp-test={tmp_path / 'dataset'}"]
     monkeypatch.setattr(sys, "argv", ["performance.py", *arguments, "--output", str(tmp_path / "results")])
 
     performance.main()
@@ -475,7 +475,7 @@ def test_baseline_reproduces_the_published_reference_entries_apart_from_scores(m
         "details": {"longer_than_window": 0},
     }
     written_japanese = baseline.reference_entry(
-        "fleurs-ja-jp-test", pins["fleurs-ja-jp-test"], japanese_entry, 650, 30.0
+        "fleurs-ja-jp-test", {"id": "fleurs-ja-jp", "variant": "test"}, japanese_entry, 650, 30.0
     )
     assert "Japanese normalization" in written_japanese["conditions"]
     assert "accuracy_gate" not in written_japanese
@@ -483,9 +483,10 @@ def test_baseline_reproduces_the_published_reference_entries_apart_from_scores(m
 
 @pytest.fixture
 def baseline_run(model, load_script, monkeypatch, write_silent_fleurs, write_librispeech, tmp_path):
-    """The baseline script with a stand-in checkpoint and transcriber over small FLEURS and LibriSpeech splits, and
-    the arguments that score both."""
+    """The baseline script with a stand-in checkpoint and transcriber over the model's declared datasets."""
     baseline = load_script("baseline_accuracy")
+    published = yaml.safe_load((ROOT / "models" / model / "model.yaml").read_text(encoding="utf-8"))
+    declared = [f"{pin['id']}-{pin['variant']}" for pin in published["accuracy"]["datasets"]]
     write_silent_fleurs(tmp_path / "fleurs", {"b.wav": 1, "a.wav": 1})
     # The 31 s recording would lose its last second to the window, so it is left out.
     seconds = {"1-2-0001.wav": 31, "1-2-0000.wav": 1, "3-4-0000.wav": 2}
@@ -493,7 +494,12 @@ def baseline_run(model, load_script, monkeypatch, write_silent_fleurs, write_lib
         tmp_path / "librispeech",
         {name: ("SENTENCE", np.zeros(length * 16000, "<i2")) for name, length in seconds.items()},
     )
-    state = types.SimpleNamespace(transcripts=[], heard=[])
+    paths = {
+        "fleurs-en-us-test": tmp_path / "fleurs",
+        "fleurs-ja-jp-test": tmp_path / "fleurs",
+        "librispeech-val": tmp_path / "librispeech",
+    }
+    state = types.SimpleNamespace(transcripts=[], heard=[], declared=declared)
 
     class Transcriber:
         window_seconds = 30.0
@@ -515,40 +521,44 @@ def baseline_run(model, load_script, monkeypatch, write_silent_fleurs, write_lib
     monkeypatch.setattr(baseline, "FP32Transcriber", Transcriber)
     source = {"identity": "set", "files": {"config.json": "0" * 64}}
     monkeypatch.setattr(baseline, "fetch_checkpoint", lambda: (tmp_path / "checkpoint", source))
-    arguments = [
-        "--dataset",
-        f"fleurs-en-us-test={tmp_path / 'fleurs'}",
-        "--dataset",
-        f"librispeech-val={tmp_path / 'librispeech'}",
-        "--output",
-        str(tmp_path / "reference"),
-    ]
+    arguments = [arg for name in declared for arg in ("--dataset", f"{name}={paths[name]}")]
+    arguments.extend(["--output", str(tmp_path / "reference")])
     return baseline, state, arguments, tmp_path / "reference"
 
 
 def test_baseline_writes_aggregate_reference_scores(baseline_run, capsys):
     baseline, state, arguments, output = baseline_run
-    # FLEURS first, as --dataset gives it, then the two LibriSpeech recordings that fit, in filename order.
-    state.transcripts = ["sentence", "sentence", "sentence", ""]
+    # Two recordings per declared dataset: exact match on FLEURS, one missed on LibriSpeech.
+    for name in state.declared:
+        state.transcripts.extend(["sentence", ""] if name == "librispeech-val" else ["sentence", "sentence"])
 
     assert baseline.main(arguments) == 0
 
     report = json.loads((output / "reference.json").read_text(encoding="utf-8"))
     proposal = yaml.safe_load((output / "reference-metrics.yaml").read_text(encoding="utf-8"))
     assert proposal == {"reference_metrics": report["reference_metrics"]}
-    fleurs, librispeech = report["reference_metrics"]
-    assert (fleurs["origin"], fleurs["script"]) == ("baseline", "scripts/baseline_accuracy.py")
-    assert "accuracy_gate" not in fleurs
-    assert fleurs["dataset"] == {"id": "fleurs", "split": "test"} and fleurs["metrics"]["wer"] == 0
-    assert "the 2 recordings of the fleurs-en-us-test dataset;" in fleurs["conditions"]
-    assert librispeech["dataset"] == {"id": "librispeech", "split": "test-other"}
-    assert librispeech["metrics"]["wer"] == pytest.approx(0.5)
-    assert (
-        "the 2 recordings of the librispeech-val dataset's 3 that fit the window, leaving out the 1 longer one;"
-        in librispeech["conditions"]
-    )
-    details = report["datasets"]["librispeech-val"]
-    assert (details["available_samples"], details["selected_samples"], details["evaluated_samples"]) == (3, 3, 2)
+    by_dataset = {entry["dataset"]["id"]: entry for entry in report["reference_metrics"]}
+    for entry in report["reference_metrics"]:
+        assert (entry["origin"], entry["script"]) == ("baseline", "scripts/baseline_accuracy.py")
+        assert "accuracy_gate" not in entry
+    first = state.declared[0]
+    first_id = "fleurs-ja-jp" if first == "fleurs-ja-jp-test" else "fleurs"
+    assert by_dataset[first_id]["dataset"] == {"id": first_id, "split": "test"}
+    assert f"the 2 recordings of the {first} dataset;" in by_dataset[first_id]["conditions"]
+    if first_id == "fleurs-ja-jp":
+        assert by_dataset[first_id]["metrics"] == {"cer": 0}
+    else:
+        assert by_dataset[first_id]["metrics"]["wer"] == 0
+    if "librispeech-val" in state.declared:
+        librispeech = by_dataset["librispeech"]
+        assert librispeech["dataset"] == {"id": "librispeech", "split": "test-other"}
+        assert librispeech["metrics"]["wer"] == pytest.approx(0.5)
+        assert (
+            "the 2 recordings of the librispeech-val dataset's 3 that fit the window, leaving out the 1 longer one;"
+            in librispeech["conditions"]
+        )
+        details = report["datasets"]["librispeech-val"]
+        assert (details["available_samples"], details["selected_samples"], details["evaluated_samples"]) == (3, 3, 2)
     assert report["checkpoint"]["identity"] == "set" and report["device"] == "cpu"
     # Aggregate scores only: no transcript reaches the reference files.
     assert "transcript" not in json.dumps(report)
@@ -557,12 +567,12 @@ def test_baseline_writes_aggregate_reference_scores(baseline_run, capsys):
 
 def test_baseline_validation_transcribes_one_selected_recording_per_dataset_and_writes_nothing(baseline_run):
     baseline, state, arguments, output = baseline_run
-    state.transcripts = ["sentence", "sentence"]
+    state.transcripts = ["sentence"] * len(state.declared)
 
     assert baseline.main([*arguments, "--validate-only"]) == 0
 
-    # a.wav, then 1-2-0000.wav: the 31 s 1-2-0001.wav is left out as accuracy.score leaves it out.
-    assert state.heard == [16000, 16000] and not output.exists()
+    # One 1 s recording per declared dataset (the 31 s 1-2-0001.wav is left out as accuracy.score leaves it out).
+    assert state.heard == [16000] * len(state.declared) and not output.exists()
 
 
 def test_baseline_refuses_to_overwrite_reference_scores(baseline_run, capsys):

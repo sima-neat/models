@@ -518,8 +518,8 @@ cannot be reused, even if the package contents match.
 When PyNeat measures both performance and accuracy for a build, CI passes the first
 entry in `accuracy.datasets` to the performance script. Changing its name or SHA-256
 reruns both benchmarks. Changing the sample count, required metrics or a later dataset
-reruns only accuracy. For example, replacing Whisper's FLEURS English recordings affects both
-benchmarks. Replacing its LibriSpeech or FLEURS Japanese recordings affects only accuracy.
+reruns only accuracy. For example, replacing Whisper's first FLEURS dataset affects both
+benchmarks. Replacing any later dataset affects only accuracy.
 
 Profiles excluded from accuracy and models that MoLE measures use no performance dataset.
 
