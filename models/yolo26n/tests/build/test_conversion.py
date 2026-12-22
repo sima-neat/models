@@ -9,6 +9,7 @@ import onnx
 import pytest
 from model_registry.dependencies import onnx_opset_version
 from model_registry.model import load_model as load_metadata
+from model_utils.onnx_graph import validate_export
 
 OPSET = onnx_opset_version()
 ROOT = Path(__file__).resolve().parents[4]
@@ -17,6 +18,11 @@ ROOT = Path(__file__).resolve().parents[4]
 @pytest.fixture
 def converter(load_script: Callable[[str], ModuleType]) -> ModuleType:
     return load_script("convert")
+
+
+@pytest.fixture
+def helpers(load_script: Callable[[str], ModuleType]) -> ModuleType:
+    return load_script("utils.convert_helpers")
 
 
 class Reference:
@@ -43,8 +49,9 @@ def _heads():
 
 
 @pytest.mark.parametrize("case", ["valid", "level_order", "shape", "nan"])
-def test_head_agreement(case, converter: ModuleType):
+def test_head_agreement(case, converter: ModuleType, helpers: ModuleType):
     expected, actual = _heads()
+    tolerance = {"rtol": converter.RTOL, "atol": converter.ATOL}
     error, match = ValueError, "Unexpected or non-finite"
     if case == "level_order":
         actual[3], actual[4] = actual[4], actual[3]
@@ -56,19 +63,18 @@ def test_head_agreement(case, converter: ModuleType):
         actual[5][0, 0, 0, 0] = np.nan
     else:
         actual = [value + 1e-5 for value in actual]
-        converter.compare_heads(expected, actual)
+        helpers.compare_heads(expected, actual, **tolerance)
         return
     with pytest.raises(error, match=match):
-        converter.compare_heads(expected, actual)
+        helpers.compare_heads(expected, actual, **tolerance)
 
 
 @pytest.mark.parametrize("case", ["valid", "opset", "order", "dtype", "shape"])
-def test_fixed_onnx_interface(tmp_path, case, converter: ModuleType):
+def test_fixed_onnx_interface(tmp_path, case, load_script: Callable[[str], ModuleType]):
+    surgery = load_script("surgery")
+    interface = {surgery.INPUT: surgery.INPUT_SHAPE, **surgery.SOURCE_OUTPUT_SHAPES}
     helper = onnx.helper
-    values = [
-        helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape)
-        for name, shape in converter.INTERFACE.items()
-    ]
+    values = [helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape) for name, shape in interface.items()]
     if case == "order":
         values.reverse()
     elif case == "dtype":
@@ -86,10 +92,23 @@ def test_fixed_onnx_interface(tmp_path, case, converter: ModuleType):
     path = tmp_path / "model.onnx"
     onnx.save(model, path)
     if case == "valid":
-        converter.validate_export(path)
+        validate_export(path, {surgery.INPUT: surgery.INPUT_SHAPE}, surgery.SOURCE_OUTPUT_SHAPES)
     else:
         with pytest.raises(ValueError):
-            converter.validate_export(path)
+            validate_export(path, {surgery.INPUT: surgery.INPUT_SHAPE}, surgery.SOURCE_OUTPUT_SHAPES)
+
+
+def test_converted_graph_is_cut_at_the_six_raw_heads(converted: Path, load_script: Callable[[str], ModuleType]):
+    surgery = load_script("surgery")
+    model = onnx.load(converted)
+    onnx.checker.check_model(model, full_check=True)
+
+    def shapes(values):
+        return {value.name: [d.dim_value for d in value.type.tensor_type.shape.dim] for value in values}
+
+    assert [(opset.domain, opset.version) for opset in model.opset_import] == [("", OPSET)]
+    assert shapes(model.graph.input) == {surgery.INPUT: surgery.INPUT_SHAPE}
+    assert list(shapes(model.graph.output).items()) == list(surgery.OUTPUT_SHAPES.items())
 
 
 def test_source_must_be_the_pinned_checkpoint(converter: ModuleType):

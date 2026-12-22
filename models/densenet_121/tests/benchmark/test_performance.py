@@ -12,17 +12,10 @@ def test_performance_meets_its_expected_values(
     assert measured_shortfalls(model_dir, "performance", build_profile, performance) == []
 
 
-def test_performance_records_the_execution_plan_the_browser_draws(performance: dict[str, Any]) -> None:
+def test_execution_plan_takes_the_cropped_image(performance: dict[str, Any]) -> None:
     (component,) = performance["components"].values()
-    plan = component["execution_plan"]
-    assert (plan["schema"], plan["schema_version"]) == ("sima.neat.execution_plan", 1)
-    assert plan["nodes"] and plan["edges"]
-
-
-def test_execution_plan_takes_the_benchmark_frame(performance: dict[str, Any]) -> None:
-    (component,) = performance["components"].values()
-    (frame,) = component["execution_plan"]["edges"][0]["tensors"]
-    assert frame["shape"] == [1, 720, 1280, 3]
+    (image,) = component["execution_plan"]["edges"][0]["tensors"]
+    assert image["shape"] == [1, 224, 224, 3]
 
 
 def test_mla_stats_collected(performance: dict[str, Any]) -> None:

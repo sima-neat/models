@@ -37,6 +37,7 @@ def prune(model: onnx.ModelProto, *, nodes: bool = True, inputs: bool = False) -
         removed["inputs"] = len(model.graph.input) - len(graph_inputs)
         del model.graph.input[:]
         model.graph.input.extend(graph_inputs)
+
     return removed
 
 
@@ -52,11 +53,18 @@ def compare(reference: np.ndarray, candidate: np.ndarray) -> dict[str, Any]:
         "finite": bool(np.isfinite(expected).all() and np.isfinite(actual).all()),
     }
     if not result["shape_equal"] or not result["finite"]:
-        return {**result, "cosine_similarity": None, "relative_l2": None, "mean_absolute_error": None,
-                "max_absolute_error": None}
+        return {
+            **result,
+            "cosine_similarity": None,
+            "relative_l2": None,
+            "mean_absolute_error": None,
+            "max_absolute_error": None,
+        }
+
     delta = actual - expected
     tiny = np.finfo(np.float64).tiny
     expected_norm, actual_norm = float(np.linalg.norm(expected)), float(np.linalg.norm(actual))
+
     return {
         **result,
         "cosine_similarity": float(np.vdot(expected.ravel(), actual.ravel()) / max(expected_norm * actual_norm, tiny)),

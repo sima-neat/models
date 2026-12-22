@@ -27,8 +27,19 @@ reads it (`compile_fingerprint` and `benchmark_fingerprint` in
 | registry runs | compile and package runs carry `metadata.build_on_demand: true`, and their artifacts use `retention_class: on-demand` instead of `branch` | `publish_compilations`, `publish_packages` in `registry.py` |
 | publication | `publish` and `publish-package` fail with `on-demand publication requires publish-candidate` | same functions |
 
+Only a LLiMa model sets the flag ([LLiMa builds](llima-builds.md)). Every other model
+builds automatically: a push plans it when `representative-models.yaml` lists it or the
+push changes it ([which models a push plans](branch-catalogs.md#which-models-a-push-plans)).
+No check enforces this, so [`rules.md`](../rules.md#compile) states it.
+
 A push validates an on-demand model and publishes its catalog metadata. It compiles and
-benchmarks nothing for that model, even when its inputs change.
+benchmarks nothing for that model, even when its inputs change. `representative-models.yaml`
+may therefore not list one.
+
+The registry accepts a promotion only for a model whose catalog entry is on demand, and it
+rejects a branch's catalog while that branch promotes a build of a model without the flag
+([when a promoted profile leaves
+`model.yaml`](promotion-operations.md#when-a-promoted-profile-leaves-modelyaml)).
 
 ## Dispatch a build
 
@@ -182,9 +193,12 @@ ID never enters a fingerprint.
 ### `approved_deployments` and `branch_deployments`
 
 Vulcan owns both fields (`SERVER_OWNED_SELECTIONS` in `registry.py`). Each maps a build
-profile to a selection with the candidate's `deployment_id`, `requirements`, and
-`artifacts`. Promotion writes `approved_deployments` on develop and main.
-`publish-branch-deployment` asks Vulcan to write `branch_deployments` on a feature branch.
+profile to a selection with the candidate's `deployment_id`, `manifest_digest`, and
+`artifacts`. An approved selection also holds its `requirements`. A branch selection does
+not: Vulcan keeps it only while it matches the profile's `build_requirements`, so
+`_catalog_outputs` reads those. Promotion writes `approved_deployments` on develop and
+main. `publish-branch-deployment` asks Vulcan to write `branch_deployments` on a feature
+branch.
 
 - The producer never writes either field. `publish_catalog` strips them from each deferred
   model entry it carries over (`_without_selections`), because the registry rejects a

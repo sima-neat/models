@@ -1,4 +1,4 @@
-"""DINOv3 ViT-H+/16 preprocessing and the seeded selection of imagenet-2012 cal images, used by compile.py."""
+"""DINOv3 ViT-H+/16 image preprocessing and ImageNet fidelity sample selection for compile.py."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ STD = np.asarray([0.229, 0.224, 0.225], dtype=np.float32)
 # imagenet-2012/cal holds cal2012/<image>.
 IMAGE_SUFFIXES = (".jpeg",)
 CALIBRATION_SPLIT = "cal2012"
+MODEL_DIR = Path(__file__).resolve().parents[1]
 
 
 def preprocess_image(content: bytes) -> np.ndarray:
@@ -30,17 +31,25 @@ def preprocess_image(content: bytes) -> np.ndarray:
 
 
 def select_names(dataset: Path, seed: int, offset: int, samples: int) -> list[str]:
-    """samples imagenet-2012 cal images from offset in a seeded order, as model.yaml's numerical_fidelity selects."""
     names = image_names(dataset, IMAGE_SUFFIXES)
     names = [name for name in names if PurePosixPath(name).parent.name == CALIBRATION_SPLIT]
     if offset + samples > len(names):
-        raise ValueError(f"the selection needs {offset + samples} images, but {dataset} has {len(names)} under "
-                         f"{CALIBRATION_SPLIT}/")
+        raise ValueError(
+            f"the selection needs {offset + samples} images, but {dataset} has {len(names)} under {CALIBRATION_SPLIT}/"
+        )
     random.Random(seed).shuffle(names)
     return names[offset : offset + samples]
 
 
 def load_images(dataset: Path, names: list[str]) -> np.ndarray:
-    """The named images, preprocessed and stacked in NHWC order."""
+    """Return the named images preprocessed and stacked in NHWC float32 order."""
     images = read_images(dataset, names)
     return np.stack([preprocess_image(images[name]) for name in names])
+
+
+def fidelity_samples(dataset: Path) -> np.ndarray:
+    from model_registry.model import load_model
+
+    selection = load_model(MODEL_DIR)["numerical_fidelity"]["selection"]
+    names = select_names(dataset, int(selection["seed"]), int(selection["offset"]), int(selection["samples"]))
+    return load_images(dataset, names)
