@@ -40,6 +40,11 @@ A downloadable ONNX model that SiMa.ai fine-tuned also ships a `NOTICE` file, an
 `CREDITS.md` file when its training data asks for attribution
 ([models SiMa.ai fine-tuned](metadata-schema.md#models-simaai-fine-tuned)).
 
+Look for the model's official research paper in the original authors' repository, model
+card, and publications, and declare it as
+[`upstream.paper_url`](metadata-schema.md#product-identity-and-provenance). When the
+authors published none, leave the field out and say in the pull request where you looked.
+
 ## 2. Create the directory
 
 The directory name supplies the lowercase snake-case model ID; `model.yaml`

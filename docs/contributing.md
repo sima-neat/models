@@ -145,9 +145,9 @@ can judge the change without running it:
   reruns](adding-a-model.md#9-know-what-a-change-reruns), then each other thing that can break.
 - **What changed:** for each change to a shared file, what was added, changed, or removed, what
   was there before, and why.
-- **One block per changed model:** the upstream source and revision, the license and its
-  redistribution terms, the components in run order with a text diagram of the pipeline, each
-  graph rewrite with its reason, the quantization and compiler options of each build profile,
+- **One block per changed model:** the upstream source and revision, the research paper or
+  where you looked for one, the license and its redistribution terms, the components in run
+  order with a text diagram of the pipeline, each graph rewrite with its reason, the quantization and compiler options of each build profile,
   the variants, the accuracy dataset, and a table with each variant's performance and accuracy. Give the reference used for
   each dataset, if any, and its source. Use the measured baseline when available.
   Only non-ONNX models can fall back to a published score for the evaluated split.
