@@ -28,9 +28,8 @@ resources:
       size_bytes: 11357
     install_path: licenses/LICENSE
 
-compilation:
-  format: onnx
-  # The authors' ONNX export of the image encoder and the prompt decoder; surgery.py makes both graphs static.
+conversion:
+  # The authors' ONNX export of the image encoder and the prompt decoder.
   source:
     repository: yunyangx/EfficientSAM
     revision: 1cf49585c39567bfc49e991ab8eb31f491ad4877
@@ -38,6 +37,12 @@ compilation:
     files:
       efficientsam_ti_encoder.onnx: {sha256: 84ed466ffcc5c1f8d08409bc34a23bb364ab2c15e402cb12d4335a42be0e0951, size_bytes: 24799761}
       efficientsam_ti_decoder.onnx: {sha256: a62f8fa5ea080447c0689418d69e58f1e83e0b7adf9c142e2bd9bcc8045c0b11, size_bytes: 16565728}
+  # The static graph of each component, rewritten by surgery.py.
+  outputs: [image_encoder.onnx, prompt_decoder.onnx]
+
+compilation:
+  format: onnx
+  source: conversion
   # The encoder runs once per image; the decoder once per prompt on its embedding.
   components: [image_encoder, prompt_decoder]
 

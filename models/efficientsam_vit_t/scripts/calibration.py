@@ -1,8 +1,4 @@
-"""EfficientSAM ViT-T inputs for compile.py: coco-2017 cal images and box prompts from their annotations.
-
-The encoder takes the image stretched to 1024x1024 with values in [0, 1]; it subtracts ImageNet's mean and divides by
-its std itself. Each image's prompt is the box of its largest annotated object, as an application would draw it.
-"""
+"""EfficientSAM ViT-T inputs for compile.py: coco-2017 cal images and box prompts from their annotations."""
 
 from __future__ import annotations
 
@@ -11,8 +7,10 @@ import json
 import random
 import tarfile
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 import numpy as np
+from model_utils.onnx_graph import open_session
 from PIL import Image
 
 SIZE = 1024
@@ -26,8 +24,51 @@ IMAGE_SPLIT = "cal2017"
 ANNOTATIONS = "annotations/instances_cal2017.json"
 
 
+def calibration_names(
+    component_parameters: dict[str, dict[str, Any]], dataset: Path | None, selection: dict[str, Any]
+) -> list[tuple[str, list[float]]]:
+    """The calibration images and their boxes: the first images of the fidelity selection's seeded order, so no
+    fidelity image calibrates. Both components calibrate on the same images."""
+    counts = {parameters.get("calibration_samples") for parameters in component_parameters.values()}
+    if len(counts) != 1 or None in counts:
+        raise ValueError("both components of a build profile calibrate on the same images")
+    (count,) = counts
+    if dataset is None:
+        raise ValueError("EfficientSAM ViT-T calibrates both components; pass --dataset")
+    if int(selection["offset"]) < int(count):
+        raise ValueError("the fidelity selection must begin after the calibration images")
+    return select_samples(dataset, int(selection["seed"]), 0, int(count))
+
+
+def fidelity_names(dataset: Path, selection: dict[str, Any]) -> list[tuple[str, list[float]]]:
+    """The images numerical_fidelity in model.yaml selects, and their boxes."""
+    return select_samples(dataset, int(selection["seed"]), int(selection["offset"]), int(selection["samples"]))
+
+
+def prepare_calibration_data(
+    dataset: Path, selected: list[tuple[str, list[float]]], encoder_graph: Path
+) -> dict[str, np.ndarray]:
+    """Each component's calibration inputs by input name, NHWC where they have four axes as the compiler takes them:
+    the images for the encoder, and for the decoder the float32 encoder's embeddings of them and their boxes' points."""
+    samples = load_samples(dataset, selected)
+    images = np.stack([image for image, _ in samples])
+    encoder = open_session(encoder_graph)
+    embeddings = np.concatenate([encoder.run(None, {"batched_images": image[None]})[0] for image in images])
+    return {
+        "batched_images": to_afe_layout(images),
+        "image_embeddings": to_afe_layout(embeddings),
+        "points": np.concatenate([prompt["points"] for _, prompt in samples]),
+    }
+
+
+def to_afe_layout(array: np.ndarray) -> np.ndarray:
+    """A four-axis NCHW array as the NHWC the compiler takes; other arrays as they are."""
+    return np.ascontiguousarray(array.transpose(0, 2, 3, 1) if array.ndim == 4 else array)
+
+
 def encoder_input(content: bytes) -> tuple[np.ndarray, tuple[int, int]]:
-    """The image stretched to 1024x1024 as float32 CHW in [0, 1], and its original (height, width)."""
+    """The image stretched to 1024x1024 as float32 CHW in [0, 1], and its original (height, width). The encoder
+    subtracts ImageNet's mean and divides by its std itself."""
     with Image.open(io.BytesIO(content)) as source:
         rgb = source.convert("RGB")
         size = (rgb.height, rgb.width)

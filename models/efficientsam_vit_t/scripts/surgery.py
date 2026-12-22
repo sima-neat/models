@@ -1,20 +1,12 @@
-"""Make EfficientSAM ViT-T's image encoder and prompt decoder static graphs the MLA can compile.
-
-The encoder is folded at a fixed 1x3x1024x1024 input, so its own resize to 1024x1024 is a no-op and is removed. The
-decoder becomes a static graph: the prompt encoding (sin and cos of the points, plus an embedding per point type)
-runs in the graph on one points tensor of normalized coordinates and one-hot point types; the prompt's shape logic
-folds away; its one-group normalizations become global average pools; and the final resize to the image size moves to
-the CPU. Both graphs are checked against the original files before prepare_model returns them.
-"""
+"""Make EfficientSAM ViT-T's image encoder and prompt decoder static graphs the MLA can compile, for convert.py."""
 
 from __future__ import annotations
 
-import logging
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import onnx
-import onnxruntime as ort
 from calibration import MAX_POINTS, POINT_COLUMNS, POINT_TYPES, prompt_inputs
 from onnx import numpy_helper, shape_inference
 
@@ -38,23 +30,26 @@ FOLDING_PROMPT = {
     "batched_point_labels": np.asarray([[[2.0, 3.0]]], np.float32),
     "orig_im_size": np.asarray([1024, 1024], np.int64),
 }
-# Prompts the decoder check runs on both graphs: (points, point types, (height, width)).
-CHECK_PROMPTS = [
-    ([(180.0, 140.0), (620.0, 760.0)], ["box_top_left", "box_bottom_right"], (1024, 1024)),
-    ([(40.0, 30.0), (600.0, 420.0)], ["box_top_left", "box_bottom_right"], (480, 640)),
-    ([(320.0, 240.0)], ["positive"], (480, 640)),
-    ([(100.0, 700.0), (500.0, 200.0)], ["positive", "negative"], (900, 600)),
-    (
-        [(10.0, 20.0), (30.0, 40.0), (50.0, 60.0), (70.0, 80.0), (90.0, 99.0), (5.0, 9.0)],
-        ["positive", "negative", "positive", "positive", "negative", "positive"],
-        (100, 120),
-    ),
-]
 # The inputs of the authors' files; the decoder's prompt inputs become the folding prompt's constants.
 SOURCE_INPUTS = {"image_encoder": ["batched_images"], "prompt_decoder": ["image_embeddings", *FOLDING_PROMPT]}
 
 
-def _session(model: onnx.ModelProto | Path) -> ort.InferenceSession:
+def prepare_model(source: Path, output_dir: Path) -> dict[str, Path]:
+    """Write the static encoder and decoder graphs; source is the encoder file, with the decoder file beside it."""
+    sources = {component_id: source.parent / name for component_id, name in SOURCE_FILES.items()}
+    for component_id, path in sources.items():
+        _validate_source(path, component_id)
+    paths = {component_id: output_dir / f"{component_id}.onnx" for component_id in COMPONENT_IDS}
+    output_dir.mkdir(parents=True)
+    onnx.save(encoder_graph(sources["image_encoder"]), paths["image_encoder"])
+    onnx.save(decoder_graph(sources["prompt_decoder"]), paths["prompt_decoder"])
+    return paths
+
+
+def _session(model: onnx.ModelProto | Path) -> Any:
+    # Deferred, so host tests read the interface constants without ONNX Runtime.
+    import onnxruntime as ort
+
     payload = model.SerializeToString() if isinstance(model, onnx.ModelProto) else str(model)
     return ort.InferenceSession(payload, providers=["CPUExecutionProvider"])
 
@@ -95,7 +90,7 @@ def _known_shapes(model: onnx.ModelProto) -> dict[str, list[int]]:
 def _fold(model: onnx.ModelProto, shapes: dict[str, list[int]] | None = None) -> onnx.ModelProto:
     """Fold the graph at fixed shapes. Shape nodes of tensors with a known shape become constants first, so the
     result does not depend on how much the installed onnxsim folds on its own."""
-    from onnxsim import simplify  # only the Model Compiler's environment has onnxsim
+    from onnxsim import simplify  # only the conversion's environment has onnxsim
 
     folded, valid = simplify(
         model, overwrite_input_shapes=shapes, dynamic_input_shape=False, perform_optimization=False
@@ -255,14 +250,9 @@ def _rename(model: onnx.ModelProto, mapping: dict[str, str]) -> onnx.ModelProto:
 
 
 def encoder_graph(source: Path) -> onnx.ModelProto:
-    """The encoder at a fixed 1x3x1024x1024 input, checked against the original file."""
+    """The encoder at a fixed 1x3x1024x1024 input, where its own resize to 1024x1024 is a no-op and is removed."""
     shapes = {name: list(shape) for name, shape in COMPONENT_GRAPHS["image_encoder"]["inputs"].items()}
     model = _fold(_remove_leftovers(_fold(onnx.load(source), shapes)))
-    image = np.random.default_rng(0).uniform(0, 1, shapes["batched_images"]).astype(np.float32)
-    expected = _session(source).run(None, {"batched_images": image})[0]
-    actual = _session(model).run(None, {"batched_images": image})[0]
-    if actual.shape != expected.shape or np.abs(actual - expected).max() > 1e-3:
-        raise RuntimeError(f"the folded encoder differs from the original: {np.abs(actual - expected).max()}")
     onnx.checker.check_model(model)
     return model
 
@@ -273,15 +263,17 @@ def positional_encoding(coords: np.ndarray, gaussian: np.ndarray) -> np.ndarray:
     return np.concatenate([np.sin(projected), np.cos(projected)], -1)
 
 
-def _original_decoder(source: Path, extra_outputs: tuple[str, ...] = ()) -> tuple[ort.InferenceSession, str]:
+def original_decoder(source: Path, extra_outputs: tuple[str, ...] = ()) -> tuple[Any, str]:
+    """An ONNX Runtime session of the original decoder that also returns its masks before the final resize, and the
+    name of those masks."""
     model = onnx.load(source)
     low_res = next(node for node in model.graph.node if node.name == "/Resize").input[0]
     model.graph.output.extend(onnx.helper.make_empty_tensor_value_info(name) for name in (low_res, *extra_outputs))
     return _session(model), low_res
 
 
-def _original_decode(
-    session: ort.InferenceSession,
+def original_decode(
+    session: Any,
     embeddings: np.ndarray,
     points: list[tuple[float, float]],
     types: list[str],
@@ -309,13 +301,13 @@ def prompt_constants(source: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         for item in onnx.load(source).graph.initializer
         if item.name.endswith("positional_encoding_gaussian_matrix")
     )
-    session, _ = _original_decoder(source, (TOKENS,))
+    session, _ = original_decoder(source, (TOKENS,))
     embeddings = np.zeros(COMPONENT_GRAPHS["prompt_decoder"]["inputs"]["image_embeddings"], np.float32)
     point, size = (300.0, 200.0), (1024, 1024)
     table: dict[int, np.ndarray] = {}
     output_tokens = None
     for index, kind in enumerate(POINT_TYPES[1:], start=1):
-        tokens = _original_decode(session, embeddings, [point], [kind], size)[TOKENS][0]
+        tokens = original_decode(session, embeddings, [point], [kind], size)[TOKENS][0]
         encoding = positional_encoding(prompt_inputs([point], [kind], size)["points"][0, :, :2], gaussian)
         table[index] = tokens[OUTPUT_TOKENS] - encoding[0]
         table[0] = tokens[OUTPUT_TOKENS + 1] - encoding[1]  # the first padding row
@@ -324,8 +316,8 @@ def prompt_constants(source: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 
 
 def decoder_graph(source: Path) -> onnx.ModelProto:
-    """The prompt decoder as a static graph on (image_embeddings, points), checked against the original file on
-    several prompts."""
+    """The prompt decoder as a static graph on (image_embeddings, points): the prompt's shape logic folds away, and the
+    final resize to the image size moves to the CPU."""
     gaussian, output_tokens, table = prompt_constants(source)
     model = onnx.load(source)
     graph = model.graph
@@ -395,43 +387,4 @@ def decoder_graph(source: Path) -> onnx.ModelProto:
     graph.node.extend(nodes)
     model = _fold(model)
     onnx.checker.check_model(model)
-    _check_decoder(source, model)
     return model
-
-
-def _check_decoder(source: Path, model: onnx.ModelProto) -> None:
-    """The static decoder gives the original's masks and scores on every check prompt."""
-    original, low_res = _original_decoder(source)
-    static = _session(model)
-    names = [output.name for output in static.get_outputs()]
-    embeddings = np.random.default_rng(1).normal(0, 1, COMPONENT_GRAPHS["prompt_decoder"]["inputs"]["image_embeddings"])
-    embeddings = embeddings.astype(np.float32)
-    for points, types, size in CHECK_PROMPTS:
-        expected = _original_decode(original, embeddings, points, types, size)
-        actual = dict(
-            zip(names, static.run(None, {"image_embeddings": embeddings, **prompt_inputs(points, types, size)}))
-        )
-        for name, reference in (("low_res_masks", expected[low_res]), ("iou_predictions", expected["iou_predictions"])):
-            # Relative to the output's range: the rewritten normalization sums in a different order than the original.
-            difference = float(np.abs(actual[name] - reference).max()) / max(1.0, float(np.abs(reference).max()))
-            if actual[name].shape != reference.shape or difference > 1e-3:
-                raise RuntimeError(
-                    f"the static decoder's {name} differs from the original for {types}: {difference:.2e}"
-                )
-            logging.info("decoder check %s %s: max difference %.2e of the output's range", types, name, difference)
-
-
-def graph_paths(directory: Path) -> dict[str, Path]:
-    return {component_id: directory / f"{component_id}.onnx" for component_id in COMPONENT_IDS}
-
-
-def prepare_model(source: Path, output_dir: Path) -> dict[str, Path]:
-    """Write the static encoder and decoder graphs; source is the encoder file, with the decoder file beside it."""
-    sources = {component_id: source.parent / name for component_id, name in SOURCE_FILES.items()}
-    for component_id, path in sources.items():
-        _validate_source(path, component_id)
-    paths = graph_paths(output_dir)
-    output_dir.mkdir(parents=True)
-    onnx.save(encoder_graph(sources["image_encoder"]), paths["image_encoder"])
-    onnx.save(decoder_graph(sources["prompt_decoder"]), paths["prompt_decoder"])
-    return paths
