@@ -41,7 +41,7 @@ with `sima-`, because Claude Code lets a personal skill of the same name hide a 
 | When you | Read |
 |---|---|
 | change a field, script, schema, command, or workflow that other files depend on | [agents/change-map.md](agents/change-map.md) |
-| verify local tests, `develop` to `main` production safety, and Model Browser UI before pushing or opening a PR | [agents/references/verification.md](agents/references/verification.md) |
+| start a change, or check whether it is ready for review | [agents/references/verification.md](agents/references/verification.md) |
 | write or review Python | [Coding style](agents/coding-style.md) and the applicable script or test guides in [Skills](#skills) |
 | decide which model script or helper owns a step, or which stage its edit reruns | [Model scripts](agents/references/architecture.md#model-scripts) |
 | draw or review a model's flowgraph | [agents/references/flowgraph.md](agents/references/flowgraph.md) |
@@ -119,8 +119,8 @@ When a lesson cannot be written without one of these, leave it out and tell the 
 Read [what a pull request submits](docs/contributing.md). Before you request
 review of any change, run `models-review-pr` on it in a fresh session or subagent.
 
-Before a push, follow [agents/references/verification.md](agents/references/verification.md)
-(Ruff, `python -m pytest`, `model-registry validate`, production safety, and UI preview). CI publishes the results.
+Before a push, meet every criterion of the [acceptance bar](agents/references/verification.md#the-acceptance-bar).
+Its criteria are fixed: a failed one is fixed, never waived. CI publishes the results.
 
 A pull request runs only `Target Branch Checks` and `PR Sanitization`, on GitHub-hosted
 runners. Every push to a branch of this repository runs `Vulcan Model Orchestrator`. It plans

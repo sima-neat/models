@@ -143,6 +143,8 @@ can judge the change without running it:
   that need.
 - **Risk:** first which stages the change reruns for which models, following [what a change
   reruns](adding-a-model.md#9-know-what-a-change-reruns), then each other thing that can break.
+- **High risk:** only when the change breaks a published release, the deployed model browser,
+  or an installed `sima-cli`. Say what breaks, for whom, and how they migrate.
 - **What changed:** for each change to a shared file, what was added, changed, or removed, what
   was there before, and why.
 - **One block per changed model:** the upstream source and revision, the license and its
@@ -154,6 +156,12 @@ can judge the change without running it:
 - **Not verified:** each stage or check that did not run, and why.
 - **Tested locally:** which stages you ran for each build and whether each passed:
   compilation, MPK verification, the compile tests, performance, and accuracy.
+- **Verification:** what you inspected and what you saw. A change to a name, a dataset, a
+  README, a reference score, or browser code changes a page, so open that page in the
+  [local preview](https://github.com/sima-neat/models/blob/develop/artifact-browser/README.md#run-the-browser-locally)
+  at phone, tablet, and desktop width in both themes. For example: "Inspected the accuracy
+  table at 390, 768, and 1440 pixels in both themes. Both FLEURS rows are named alike and
+  nothing is clipped." If no page changed, say why. "UI checked" is not enough.
 - **Rule, skill, and knowledge updates:** each guide or skill the change corrects or extends,
   or `none` with the reason.
 

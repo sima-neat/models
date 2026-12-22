@@ -32,6 +32,9 @@ or the files in its package, check how [`sima-cli`](https://github.com/sima-neat
 
 ## Steps
 
+Read the [acceptance bar](../../references/verification.md#the-acceptance-bar) and
+[check the impact](../../references/verification.md#1-check-the-impact) before step 1.
+
 1. Decide what the product contains, as
    [step 1](../../../docs/adding-a-model.md#1-decide-what-the-product-contains) lists: the
    source and its owner, the license, the components in run order, the build profiles, and the
@@ -137,16 +140,11 @@ or the files in its package, check how [`sima-cli`](https://github.com/sima-neat
 
    Use [models-update-docs](../models-update-docs/SKILL.md) if developers need to
    follow a new step or should expect a different result.
-8. Follow [`verification.md`](../../references/verification.md): run
-   [both Ruff checks](../../../docs/local-development.md#check-python-formatting),
-   `python -m pytest`, and `model-registry validate models/<model_id>`, check `develop` to
-   `main` production safety, and—whenever the change affects anything rendered by the Model
-   Browser (including dataset names, metrics, `reference_metrics`, `model.yaml`, or
-   README/hero)—run `artifact-browser/preview.py` locally and inspect screenshots for
-   consistency, cleanliness, and readability.
+8. Run the [host checks](../../references/verification.md#2-run-the-host-checks) that apply to
+   the changed files.
    `tests/test_target_branch_checks.py` rejects a committed file that `.gitignore` excludes or
    that is larger than [`rules.md` "Limits"](../../rules.md#limits) allows, unless
-   `ALLOWED_FILES` lists it. The step is done when all checks pass and any UI issues are fixed.
+   `ALLOWED_FILES` lists it. The step is done when all checks pass.
 9. For a benchmark-only change, reuse the verified package for each unchanged
    compile fingerprint. For a changed compile fingerprint, compile the build in
    the pinned Model Compiler and check each artifact with
@@ -191,11 +189,14 @@ or the files in its package, check how [`sima-cli`](https://github.com/sima-neat
     because customers' agents act on those skills. A step this workflow lacked goes into the
     repository skill that runs it. The step is done when each lesson is written into its file,
     or the description records `Rule, skill, and knowledge updates: none` with the reason.
-13. Write the description with [`models-write-pr-description`](../models-write-pr-description/SKILL.md). It
-    reports which stages ran and where, and includes the `Verification:` confirmation from
-    [`verification.md`](../../references/verification.md). CI publishes the results. The step
-    is done when every local run appears in the description labelled local, verification is
-    confirmed, and every stage not run is under `Not verified`.
+13. Judge the finished change against every criterion of the
+    [acceptance bar](../../references/verification.md#the-acceptance-bar), using the evidence
+    from steps 8 to 11. A new model always changes its model page and the catalog, so inspect
+    both. Then write the description with
+    [`models-write-pr-description`](../models-write-pr-description/SKILL.md). It reports which
+    stages ran and where. CI publishes the results. The step is done when every criterion
+    passes or has a reason it does not apply, every local run appears in the description
+    labelled local, and every stage not run is under `Not verified`.
 14. Run [`models-review-pr`](../models-review-pr/SKILL.md) in a fresh session or subagent, and give
     it the issue, the target branch, and the description. The step is done when each blocker is
     fixed, and each other finding is fixed or reported to the user.

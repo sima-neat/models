@@ -28,7 +28,7 @@ in step 7 on its evidence.
 1. Read the linked issue and the pull request description. List every claim: each changed
    model and declared build profile, each rewrite and quantization choice, any changed
    interface or methodology, the reruns, each measured value by build and venue, each local
-   run, and the `Verification:` confirmation from [`verification.md`](../../references/verification.md).
+   run, and each observation on the `Verification:` line.
    Check the description against
    [`models-write-pr-description`](../models-write-pr-description/SKILL.md) and report each
    block, graph, table row, venue distinction, verification line, or closing line it lacks.
@@ -403,15 +403,12 @@ the introduction says, and check the change against every requirement they state
   checks from full per-build qualification, and preserve earlier failures and skips as
   separate evidence. For an inference-only change, verify conversion and compile fingerprints
   stay unchanged.
-- **Verification.** Check that [`verification.md`](../../references/verification.md) ran and is
-  reported in the pull request description: local tests and validation passed, critical
-  Vulcan and Model Browser APIs and previous-production compatibility were checked (with any
-  breakage risk flagged as `High risk` under `## Risk`), `develop` to `main` merge safety
-  was checked (no unaddressed `main-merge` blockers, `[skip ci]` carry-over, or promotion
-  regressions), and any change affecting what the Model Browser renders (including dataset
-  names, metrics, `reference_metrics`, `model.yaml`, README/hero, or `artifact-browser/`)
-  was checked with `artifact-browser/preview.py` screenshots for consistency, cleanliness,
-  and readability.
+- **Verification.** Judge the change yourself against each criterion of the
+  [acceptance bar](../../references/verification.md#the-acceptance-bar). Reproduce at least the
+  checks its main claim rests on, and open the affected pages when a visitor could see a
+  difference. Report as a blocker each failed criterion, each `Verification:` claim without an
+  observation behind it, and each check the author could have run but left out. The bar is
+  fixed, so a failed criterion stays a blocker however small the change is.
 - **Local compile.** Each changed build compiled with its runner script in the pinned Model
   Compiler, `verify-artifact` passed, and the compile tests passed on the output. Pull request
   checks compile nothing

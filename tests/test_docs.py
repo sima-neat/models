@@ -101,7 +101,7 @@ def test_dataset_guide_covers_artifactory_access_and_registration() -> None:
     for expected in (
         "## Set up Artifactory access first",
         "dataset-registry resolve imagenet-2012",
-        'jq -e \'.provider == "artifactory"\'',
+        "jq -e '.provider == \"artifactory\"'",
         "## Introduce a dataset or variant that does not exist",
         "catalog/datasets.yaml",
         "artifactory_sources",
@@ -393,6 +393,40 @@ def test_skills_have_the_required_shape() -> None:
         if not isinstance(playbook_fields, dict) or playbook_fields.get("id") != folder.name:
             failures.append(f"skills/{folder.name}: playbook.yml must exist with id {folder.name}")
     assert not failures, "\n".join(failures)
+
+
+PULL_REQUEST_FIELDS = (
+    "Summary",
+    "Risk",
+    "High risk",
+    "Not verified",
+    "Tested locally",
+    "Verification",
+    "Rule, skill, and knowledge updates",
+)
+
+
+def _missing_pull_request_fields(text: str) -> list[str]:
+    """The required fields the text does not introduce as a heading, a bold label, or a line label."""
+    return [
+        field
+        for field in PULL_REQUEST_FIELDS
+        if not re.search(rf"^(?:## {field}$|{field}:|(?:<!-- )?- \*\*{field}:\*\*)", text, re.MULTILINE)
+    ]
+
+
+def test_pull_request_guides_require_the_same_fields() -> None:
+    skill = (ROOT / "agents/skills/models-write-pr-description/SKILL.md").read_text(encoding="utf-8")
+    contributing = (ROOT / "docs/contributing.md").read_text(encoding="utf-8")
+    guides = {
+        "the model template": skill.partition("## Model changes")[2].partition("\n````\n")[0],
+        "the shared tooling template": skill.partition("## Shared tooling or docs")[2].partition("\n```\n")[0],
+        "the GitHub template": (ROOT / ".github/PULL_REQUEST_TEMPLATE.md").read_text(encoding="utf-8"),
+        "docs/contributing.md": contributing.partition("## Pull request description")[2].partition("\n## ")[0],
+    }
+    missing = {guide: fields for guide, text in guides.items() if (fields := _missing_pull_request_fields(text))}
+
+    assert not missing, f"every guide to a pull request description needs the same fields: {missing}"
 
 
 def _agent_file_references(text: str) -> list[str]:
