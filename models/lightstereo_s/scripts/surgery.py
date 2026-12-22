@@ -274,13 +274,15 @@ def build_network(export: bool) -> Any:
             for d in range(BINS):
                 volume[:, d, :, d:] = (left[:, :, :, d:] * right[:, :, :, : left.shape[3] - d]).mean(dim=1)
             return volume
-        # The Model Compiler lowers a zero Pad of the right features to a pool it cannot pad by 47 columns, so each
-        # shift rolls the features instead and a 0/1 mask zeroes the columns that wrapped around.
+        # The Model Compiler lowers a zero Pad of the right features to a pool it cannot pad by 47 columns, so their own
+        # last columns pad them instead and a 0/1 mask zeroes the products that read those. Padding once leaves each
+        # shift a single slice.
         width = left.shape[3]
+        padded = torch.cat([right[:, :, :, width - (BINS - 1) :], right], 3)
         products = []
         for d in range(BINS):
-            shifted = torch.cat([right[:, :, :, width - d :], right[:, :, :, : width - d]], 3) if d else right
-            products.append((left * shifted).mean(dim=1, keepdim=True))
+            start = BINS - 1 - d
+            products.append((left * padded[:, :, :, start : start + width]).mean(dim=1, keepdim=True))
         overlap = (torch.arange(width) >= torch.arange(BINS).view(BINS, 1)).float().view(1, BINS, 1, width)
         return torch.cat(products, 1) * overlap
 
