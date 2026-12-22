@@ -574,7 +574,7 @@ them for the models it builds, and for every other model when CI next builds it.
 | `tools/model_utils/fidelity.py` | the ONNX builds of models that declare `numerical_fidelity`, then their benchmarks |
 | `tools/model_utils/onnx_graph.py` | the conversions and ONNX builds (then their benchmarks) whose scripts import it, never LLiMa or Whisper |
 | `tools/model_utils/convert.py` | the conversions of models whose `convert.py` imports it |
-| the benchmarking workflow, `scripts/unpack_benchmark_datasets.sh`, `schemas/model-report.schema.json`, `tools/model_report/__init__.py`, or `neat_core.py` or `report_publication.py` under `tools/model_registry/` | every benchmark |
+| `scripts/unpack_benchmark_datasets.sh`, `schemas/model-report.schema.json`, `tools/model_report/__init__.py`, `tools/model_registry/report_publication.py`, or `BENCHMARK_FINGERPRINT_VERSION` in `tools/model_registry/fingerprints.py` | every benchmark |
 | `scripts/run_model_performance.sh` | every performance stage |
 | `scripts/run_model_accuracy.sh`, `scripts/cache_accuracy_dataset.sh`, `scripts/install_dataset_registry.sh`, `tools/model_registry/runtime_files.py`, or `tools/model_inputs/subset.py` | every accuracy stage |
 | `tools/model_inputs/frame.py` | performance of every model that PyNeat measures, Whisper included |
@@ -595,7 +595,11 @@ them for the models it builds, and for every other model when CI next builds it.
 The shared conversion tooling, such as `scripts/run_model_conversion.sh`, is no
 fingerprint input either. When a change to it alters converted output, raise
 `FINGERPRINT_VERSION` in `tools/model_registry/conversion.py`, so that every
-conversion-backed model needs Convert again.
+conversion-backed model needs Convert again. Likewise, the benchmarking workflow and
+`tools/model_registry/neat_core.py` are not fingerprint inputs because the pinned Core is
+already hashed under `runtime`. When a change to either could alter measured results, raise
+`BENCHMARK_FINGERPRINT_VERSION` in `tools/model_registry/fingerprints.py` in the same
+change.
 
 [`tools/model_registry/fingerprints.py`](../tools/model_registry/fingerprints.py) and
 [`tools/model_registry/conversion.py`](../tools/model_registry/conversion.py) compute the

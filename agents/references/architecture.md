@@ -337,8 +337,8 @@ the truth for what each fingerprint hashes:
 | --- | --- |
 | ONNX compile | The profile's projection of `model.yaml` (sources, parameters, calibration pin, `numerical_fidelity`, `resources`), the compiler identity, the files in `COMPILE_TOOLING`, `tools/model_utils/fidelity.py` for a model that declares `numerical_fidelity`, `tools/model_utils/onnx_graph.py` (`ONNX_GRAPH_TOOLING`) when imported by the model's compile-stage scripts (never LLiMa or Whisper), and the model's compile-stage scripts: `compile.py`, `surgery.py`, `calibration.py`, `quantize.py`, optional `utils/compile_helpers.py` and `utils/surgery_helpers.py`, and any other compile-only file under `scripts/` ([model scripts](#model-scripts)). |
 | LLiMa compile | Checkpoint content, target, the component's `parameters`, and the compiler identity. No script or shared file. |
-| performance | Also `PERFORMANCE_TOOLING`, the profile's optional `benchmark_baseline` and its compile fingerprint, plus conditional `PACKAGE_INPUT_TOOLING` (`package.py`), `PERFORMANCE_HELPER_TOOLING` (`model_report/performance.py`), and `SPEECH_TIMING_TOOLING` (`speech_timing.py`) when imported. PyNeat adds `FRAME_TOOLING` and, for profiles selected for accuracy, the name and digest of the first accuracy dataset, including for Whisper. MoLE adds `LLIMA_PERFORMANCE_TOOLING` and uses no dataset. Speech recognition adds `SPEECH_PERFORMANCE_TOOLING`. |
-| accuracy | Also `ACCURACY_TOOLING`, the metrics each dataset requires for the model's tasks, the applicable readers in `DATASET_READER_TOOLING`, and conditional `PACKAGE_INPUT_TOOLING` (`package.py`), `ACCURACY_HELPER_TOOLING` (`model_report/accuracy.py`), and `SPEECH_TIMING_TOOLING` (`speech_timing.py`) when imported. A dataset that requires `wer`, `wer_as_written` or `cer` adds `SPEECH_ACCURACY_TOOLING`. MoLE adds `LLIMA_ACCURACY_TOOLING`. |
+| performance | Also `BENCHMARK_FINGERPRINT_VERSION`, `PERFORMANCE_TOOLING`, the profile's optional `benchmark_baseline` and its compile fingerprint, plus conditional `PACKAGE_INPUT_TOOLING` (`package.py`), `PERFORMANCE_HELPER_TOOLING` (`model_report/performance.py`), and `SPEECH_TIMING_TOOLING` (`speech_timing.py`) when imported. PyNeat adds `FRAME_TOOLING` and, for profiles selected for accuracy, the name and digest of the first accuracy dataset, including for Whisper. MoLE adds `LLIMA_PERFORMANCE_TOOLING` and uses no dataset. Speech recognition adds `SPEECH_PERFORMANCE_TOOLING`. |
+| accuracy | Also `BENCHMARK_FINGERPRINT_VERSION`, `ACCURACY_TOOLING`, the metrics each dataset requires for the model's tasks, the applicable readers in `DATASET_READER_TOOLING`, and conditional `PACKAGE_INPUT_TOOLING` (`package.py`), `ACCURACY_HELPER_TOOLING` (`model_report/accuracy.py`), and `SPEECH_TIMING_TOOLING` (`speech_timing.py`) when imported. A dataset that requires `wer`, `wer_as_written` or `cer` adds `SPEECH_ACCURACY_TOOLING`. MoLE adds `LLIMA_ACCURACY_TOOLING`. |
 | conversion | `conversion.source`, `conversion.outputs`, `onnx.opset`, `FINGERPRINT_VERSION`, `convert.py`, `requirements-convert.txt`, optional `utils/convert_helpers.py`, each model script `convert.py` imports (including nested local helpers such as `utils/surgery_helpers.py`, `surgery.py` or `calibration.py`), and `tools/model_utils/convert.py` and `tools/model_utils/onnx_graph.py` (`ONNX_GRAPH_TOOLING`) when imported. |
 
 [What a change reruns](../../docs/adding-a-model.md#9-know-what-a-change-reruns) lists each
@@ -359,9 +359,12 @@ Rules for changing what a stage depends on:
   A conversion that reruns and yields the same files therefore recompiles nothing.
 - A recompiled build has new compile run IDs, so its benchmark fingerprints change and its
   benchmarks run again.
-- No fingerprint includes a model's `tests/`, `tools/model_report/metrics.json`, the
-  license, `reference_metrics`, `build-on-demand`, `representative-models.yaml`, or the
-  runner class and market.
+- No fingerprint includes a model's `tests/`, `tools/model_report/metrics.json`,
+  `.github/workflows/vulcan-model-benchmarking.yml`, `tools/model_registry/neat_core.py`,
+  the license, `reference_metrics`, `build-on-demand`, `representative-models.yaml`, or the
+  runner class and market. When a change to `vulcan-model-benchmarking.yml` or
+  `neat_core.py` could alter measured results, raise `BENCHMARK_FINGERPRINT_VERSION` in
+  `fingerprints.py` in the same change.
 - Conversion includes the ONNX opset and the shared conversion helper for recipes that import it. A fingerprint with no published
   conversion fails `plan-stages`, and with it the whole run, until someone runs Vulcan
   Model Convert for that model. When other shared tooling changes converted output, raise

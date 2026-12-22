@@ -348,8 +348,9 @@ def test_benchmark_runs_on_the_devkit_its_caller_resolved() -> None:
     assert install == (
         '"$REGISTRY_PYTHON" -m model_registry ensure-neat-core --repository _source --environment production'
     )
-    assert "tools/model_registry/neat_core.py" in ACCURACY_TOOLING
-    assert "tools/model_registry/neat_core.py" in PERFORMANCE_TOOLING
+    for excluded in (".github/workflows/vulcan-model-benchmarking.yml", "tools/model_registry/neat_core.py"):
+        assert excluded not in ACCURACY_TOOLING
+        assert excluded not in PERFORMANCE_TOOLING
     assert "kerrigan" not in BENCHMARK_WORKFLOW.read_text(encoding="utf-8").lower()
 
 
