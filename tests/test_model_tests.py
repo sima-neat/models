@@ -365,7 +365,7 @@ def test_sample_check_leaves_window_exclusions_to_the_deployment() -> None:
     result = {"evaluated_samples": 1999, "available_samples": 2939, "details": {"longer_than_window": 1}}
     report = {"datasets": {"librispeech-val": result}}
 
-    assert accuracy_sample_shortfalls(ROOT / "models/whisper_small", report) == []
+    assert accuracy_sample_shortfalls(ROOT / "models/whisper_large_v3_turbo", report) == []
 
 
 ACCURACY_MODEL = {
