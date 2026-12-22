@@ -165,5 +165,8 @@ def test_main_merge_check_reads_the_merge_result_and_its_head_without_secrets() 
     assert "secrets" not in text and "environment:" not in text
     # Depth 2 fetches both parents of the merge result, and the second one is the pull request head.
     assert steps[0]["with"] == {"fetch-depth": "2"}
-    assert steps[-1]["env"] == {"HEAD_SHA": "${{ github.event.pull_request.head.sha }}"}
-    assert steps[-1]["run"] == 'scripts/check_main_merge.sh "$HEAD_SHA"'
+    assert steps[2]["run"] == "python -m pip install -e '.[tests]'"
+    assert steps[3]["env"] == {"HEAD_SHA": "${{ github.event.pull_request.head.sha }}"}
+    assert steps[3]["run"] == 'scripts/check_main_merge.sh "$HEAD_SHA"'
+    assert steps[4]["env"] == {"HEAD_SHA": "${{ github.event.pull_request.head.sha }}"}
+    assert steps[4]["run"] == 'python scripts/check_onnx_regressions.py --all-onnx --branch develop --sha "$HEAD_SHA"'

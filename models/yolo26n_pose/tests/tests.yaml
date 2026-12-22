@@ -7,18 +7,18 @@ accuracy:
   expected:
     w16a16:
       coco-2017-val:
-        coco_keypoint_map: 0.5672
-        coco_keypoint_ap50: 0.8241
-        coco_keypoint_ap75: 0.6153
-        coco_keypoint_ap_medium: 0.4953
+        coco_keypoint_map: 0.5653
+        coco_keypoint_ap50: 0.8236
+        coco_keypoint_ap75: 0.6136
+        coco_keypoint_ap_medium: 0.4914
         coco_keypoint_ap_large: 0.6856
-        coco_keypoint_ar: 0.6335
-        coco_keypoint_ar50: 0.8730
-        coco_keypoint_ar75: 0.6814
-        coco_keypoint_ar_medium: 0.5504
-        coco_keypoint_ar_large: 0.7495
-        coco_person_box_map: 0.5000
-        coco_person_box_ap50: 0.6994
+        coco_keypoint_ar: 0.6319
+        coco_keypoint_ar50: 0.8717
+        coco_keypoint_ar75: 0.6801
+        coco_keypoint_ar_medium: 0.5470
+        coco_keypoint_ar_large: 0.7503
+        coco_person_box_map: 0.4985
+        coco_person_box_ap50: 0.6997
     w8a8:
       coco-2017-val:
         coco_keypoint_map: 0.5197
@@ -35,22 +35,22 @@ accuracy:
         coco_person_box_ap50: 0.6867
     w8a16:
       coco-2017-val:
-        coco_keypoint_map: 0.5498
-        coco_keypoint_ap50: 0.8182
-        coco_keypoint_ap75: 0.6001
-        coco_keypoint_ap_medium: 0.4777
-        coco_keypoint_ap_large: 0.6656
-        coco_keypoint_ar: 0.6219
-        coco_keypoint_ar50: 0.8690
-        coco_keypoint_ar75: 0.6733
-        coco_keypoint_ar_medium: 0.5383
-        coco_keypoint_ar_large: 0.7383
-        coco_person_box_map: 0.4890
-        coco_person_box_ap50: 0.6948
+        coco_keypoint_map: 0.5402
+        coco_keypoint_ap50: 0.8149
+        coco_keypoint_ap75: 0.5880
+        coco_keypoint_ap_medium: 0.4708
+        coco_keypoint_ap_large: 0.6541
+        coco_keypoint_ar: 0.6122
+        coco_keypoint_ar50: 0.8663
+        coco_keypoint_ar75: 0.6640
+        coco_keypoint_ar_medium: 0.5313
+        coco_keypoint_ar_large: 0.7246
+        coco_person_box_map: 0.4926
+        coco_person_box_ap50: 0.6996
 performance:
   run_tests: true
   expected:
     w16a16:
-      throughput_fps: 373.2
+      throughput_fps: 370.6
     w8a16:
-      throughput_fps: 312.1
+      throughput_fps: 316.1

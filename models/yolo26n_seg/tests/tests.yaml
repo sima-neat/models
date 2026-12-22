@@ -25,7 +25,7 @@ accuracy:
     w8a8:
       coco-2017-val:
         coco_mask_map: 0.3125
-        coco_mask_ap50: 0.4948
+        coco_mask_ap50: 0.4949
         coco_mask_ap75: 0.3284
         coco_mask_ap_small: 0.1242
         coco_mask_ap_medium: 0.3421
@@ -33,9 +33,9 @@ accuracy:
         coco_mask_ar1: 0.2629
         coco_mask_ar10: 0.4190
         coco_mask_ar100: 0.4596
-        coco_mask_ar_small: 0.2376
+        coco_mask_ar_small: 0.2375
         coco_mask_ar_medium: 0.5131
-        coco_mask_ar_large: 0.6429
+        coco_mask_ar_large: 0.6428
         coco_box_map: 0.3609
         coco_box_ap50: 0.5193
     w8a16:
@@ -59,8 +59,8 @@ performance:
   # Native Neat letterbox and YoloV26Seg BoxDecode on 1280x720 RGB frames (run 50766801612).
   expected:
     w16a16:
-      throughput_fps: 234.0
+      throughput_fps: 231.5
     w8a8:
-      throughput_fps: 999.9
+      throughput_fps: 999.1
     w8a16:
-      throughput_fps: 230.2
+      throughput_fps: 232.6

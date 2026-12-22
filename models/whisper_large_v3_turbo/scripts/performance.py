@@ -1,18 +1,7 @@
-"""Measure how fast the Whisper Large v3 Turbo deployment transcribes FLEURS English test speech on a DevKit.
+"""Measure how fast Whisper Large v3 Turbo transcribes FLEURS test speech on a DevKit.
 
-Usage: PYTHONPATH=tools python performance.py --deployment <deployment folder> \
-    --dataset fleurs-en-us-test=<extracted dataset> --output <directory>
-
-Whisper transcribes one window per request, 30 s in the deployment's audio features, and pads shorter audio with
-silence. Each measured clip therefore joins consecutive recordings of the test split, in filename order, as far as
-they fit in the window. One FLEURS recording holds about 10 s, and measured alone it would time mostly the padding.
-model_report.speech_performance times the clips and writes the report, as for every speech model: RTFx, the seconds
-of audio transcribed per second, and the latency of one step.
-
-Transcriber runs each clip through Neat's GenAI server as one request, with model_inputs.genai_transcription, so a
-step is a whole clip: its latency runs from the upload to the whole transcript, every step counts toward it, and the
-report holds no stage latencies. It is the same code as in accuracy.py, and tests/test_speech_models.py fails when
-the two differ.
+See docs/getting-started.md for DevKit setup. Joins consecutive FLEURS recordings into 30 s windows and times 10 clips
+through Neat's GenAI server with model_report.speech_performance.
 """
 
 from __future__ import annotations
@@ -27,7 +16,7 @@ from model_inputs import fleurs, genai_transcription
 from model_report import speech_performance
 from model_report.speech_transcript import StageClock, Step
 
-DATASET = "fleurs-en-us-test"
+DATASETS = ("fleurs-en-us-test", "fleurs-ja-jp-test")
 # Enough clips that the latency percentiles rest on more than a few requests.
 CLIP_COUNT = 10
 # The model runs inside the server, so the script holds no pyneat.Model to export a plan or MLA stats from.
@@ -36,13 +25,13 @@ MLA_LAYER_STATS = {"status": "not requested", "layers": []}
 MLA_STAGE_STATS = {"status": "not requested", "stages": []}
 
 
-def pipeline_description(window_seconds: float) -> str:
+def pipeline_description(dataset_name: str, window_seconds: float) -> str:
     """The workload's sentence on the clips and what the server runs on each."""
     return (
-        f"The first {CLIP_COUNT} clips of consecutive {DATASET} recordings in filename order, each as many recordings "
-        f"as fit in Whisper's {window_seconds:g} s window, as one PCM16 WAV upload to the transcription endpoint of "
-        "Neat's GenAI server, which detects the language and runs the log-mel features, the encoder and the decoder. "
-        "One step is one whole clip, from its upload to its whole transcript."
+        f"The first {CLIP_COUNT} clips of consecutive {dataset_name} recordings in filename order, each as many "
+        f"recordings as fit in Whisper's {window_seconds:g} s window, as one PCM16 WAV upload to the transcription "
+        "endpoint of Neat's GenAI server, which detects the language and runs the log-mel features, the encoder and "
+        "the decoder. One step is one whole clip, from its upload to its whole transcript."
     )
 
 
@@ -93,12 +82,12 @@ class Transcriber:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--deployment", type=Path, required=True, help="the build's deployment folder")
-    parser.add_argument("--dataset", required=True, help=f"{DATASET}=<extracted dataset>")
+    parser.add_argument("--dataset", required=True, help=f"<name>=<extracted dataset>, among {', '.join(DATASETS)}")
     parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
     args = parser.parse_args()
     dataset_id, separator, dataset_dir = args.dataset.partition("=")
-    if dataset_id != DATASET or not separator:
-        parser.error(f"--dataset must be {DATASET}=<directory>")
+    if dataset_id not in DATASETS or not separator:
+        parser.error(f"--dataset must be <name>=<directory> with a name among {', '.join(DATASETS)}")
     dataset = Path(dataset_dir)
 
     with Transcriber(args.deployment.resolve(strict=True)) as transcriber:
@@ -112,7 +101,7 @@ def main() -> None:
         measured,
         {"model": speech_performance.ModelWithoutExecutionPlan(NO_EXECUTION_PLAN)},
         recordings=["+".join(recording.filename for recording in clip) for clip in clips],
-        pipeline=pipeline_description(transcriber.window_seconds),
+        pipeline=pipeline_description(dataset_id, transcriber.window_seconds),
         mla_layer_stats={"model": MLA_LAYER_STATS},
         mla_stage_stats={"model": MLA_STAGE_STATS},
     )

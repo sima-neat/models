@@ -263,8 +263,13 @@ scored with: "15" matches "fifteen", "it's" matches "it is", and "travellers"
 matches "travelers". Unlike Whisper's, it keeps the words inside brackets, which
 FLEURS speakers read aloud. LibriSpeech's references are upper case without
 punctuation and with numbers written as words, so they match a model's text
-after the same normalization. Any other language uses a plain rule: Unicode NFKC,
-lowercase, punctuation and symbols replaced by spaces, and whitespace collapsed.
+after the same normalization. Japanese first writes digits as kanji numerals and
+"%" as パーセント, so "15%" matches "十五パーセント" and a model that writes
+numerals in kanji is not counted wrong against a reference that writes digits.
+Its other choices between kanji, kana and Latin letters count as written. Any
+other language uses a plain rule: Unicode NFKC, lowercase, punctuation and
+symbols replaced by spaces, and whitespace collapsed. Japanese applies that
+rule after rewriting digits and "%".
 `wer_as_written` applies the plain rule in every language, so "15" and "fifteen"
 count as an error there. A published score is comparable only when its source
 used the same normalizer.
@@ -272,7 +277,12 @@ used the same normalizer.
 A rate is a corpus total, the edits of every recording over the reference words
 of every recording, and can exceed 1 when a model inserts many words.
 `char_error_rate` scores characters with whitespace removed, for languages
-written without spaces. Strip the model's own special tokens, such as a language
+written without spaces. For such a language `error_rates` returns `cer` alone,
+because its text marks no word boundaries, and the dataset's
+`datasets/<id>.yaml` requires `cer` alone, as `datasets/fleurs-ja-jp.yaml` does
+for FLEURS Japanese. A script that scores more than one language passes each
+dataset's language to `error_rates`, and a model that takes a language prompt
+runs each dataset with its own. Strip the model's own special tokens, such as a language
 tag, before scoring. A model whose accuracy datasets require `wer`,
 `wer_as_written` or `cer` hashes these shared modules (`SPEECH_ACCURACY_TOOLING`)
 into its accuracy fingerprint, so a change to one of them reruns only those
@@ -482,13 +492,14 @@ ResNet-50 already supplies an ONNX file. After installing the repository, use
 `model-registry fetch models/resnet_50 --json` and pass the reported `root` directory
 as `--model-dir`.
 
-For speech, pass both datasets. With Nemotron 320 ms's converted files in
-`converted/` and both datasets extracted, run
+For speech, pass each declared dataset. With Nemotron 320 ms's converted files in
+`converted/` and its datasets extracted, run
 
 ```bash
 python models/nemotron_3_5_asr_streaming_0_6b_320ms/scripts/baseline_accuracy.py \
   --model-dir converted --dataset "fleurs-en-us-test=$fleurs" \
-  --dataset "librispeech-val=$librispeech" --output results
+  --dataset "librispeech-val=$librispeech" --dataset "fleurs-ja-jp-test=$japanese" \
+  --output results
 ```
 
 A model packaged as a deployment folder, such as Whisper, has no graph to run on a
@@ -506,12 +517,11 @@ draw or decoding changed. Review those differences before recording a new score.
 Copy the reviewed `reference-metrics.yaml` entry into `model.yaml`
 ([reference metrics](metadata-schema.md#reference-metrics)), and give the command and
 its output in the pull request. The DevKit regression values in `tests/tests.yaml`
-come from the compiled build's own reports, never from the baseline. When the baseline uses a different decoding
-protocol from the deployment (such as Whisper's OpenAI standard decoding beside
-a greedy deployment), record that protocol in `conditions`, set
-`accuracy_gate: false`, and explain the difference in `note` (which requires
-code owner approval) so the score displays without gating the 8% reference
-check. Automatic builds and benchmarks do not run these scripts or include
+come from the compiled build's own reports, never from the baseline. When the baseline uses a different decoding protocol from the deployment (such as
+beam search beside a greedy deployment), record that protocol in `conditions` and
+explain the difference in `note`. Keep the 8% reference gate enabled where the
+deployment stays within 8%, and either omit datasets past 8% or set
+`accuracy_gate: false` with code owner approval so the score displays ungated. Automatic builds and benchmarks do not run these scripts or include
 them in their fingerprints.
 
 ### GenAI baseline

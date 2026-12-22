@@ -7,51 +7,52 @@ accuracy:
   expected:
     w16a16:
       coco-2017-val:
-        coco_keypoint_map: 0.6988
-        coco_keypoint_ap50: 0.9020
-        coco_keypoint_ap75: 0.7663
-        coco_keypoint_ap_medium: 0.6517
-        coco_keypoint_ap_large: 0.7822
-        coco_keypoint_ar: 0.7572
-        coco_keypoint_ar50: 0.9320
-        coco_keypoint_ar75: 0.8186
-        coco_keypoint_ar_medium: 0.7000
-        coco_keypoint_ar_large: 0.8386
-        coco_person_box_map: 0.5663
-        coco_person_box_ap50: 0.7241
+        coco_keypoint_map: 0.6952
+        coco_keypoint_ap50: 0.9016
+        coco_keypoint_ap75: 0.764
+        coco_keypoint_ap_medium: 0.6464
+        coco_keypoint_ap_large: 0.78
+        coco_keypoint_ar: 0.7536
+        coco_keypoint_ar50: 0.9323
+        coco_keypoint_ar75: 0.8152
+        coco_keypoint_ar_medium: 0.6952
+        coco_keypoint_ar_large: 0.8366
+        coco_person_box_map: 0.5642
+        coco_person_box_ap50: 0.7211
     w8a8:
       coco-2017-val:
-        coco_keypoint_map: 0.6581
-        coco_keypoint_ap50: 0.8920
-        coco_keypoint_ap75: 0.7372
-        coco_keypoint_ap_medium: 0.6171
-        coco_keypoint_ap_large: 0.7341
-        coco_keypoint_ar: 0.7270
-        coco_keypoint_ar50: 0.9265
-        coco_keypoint_ar75: 0.7975
-        coco_keypoint_ar_medium: 0.6732
-        coco_keypoint_ar_large: 0.8026
-        coco_person_box_map: 0.5590
-        coco_person_box_ap50: 0.7277
+        coco_keypoint_map: 0.6648
+        coco_keypoint_ap50: 0.8929
+        coco_keypoint_ap75: 0.7422
+        coco_keypoint_ap_medium: 0.6168
+        coco_keypoint_ap_large: 0.7518
+        coco_keypoint_ar: 0.7305
+        coco_keypoint_ar50: 0.9287
+        coco_keypoint_ar75: 0.8020
+        coco_keypoint_ar_medium: 0.6693
+        coco_keypoint_ar_large: 0.8167
+        coco_person_box_map: 0.5528
+        coco_person_box_ap50: 0.7170
     w8a16:
       coco-2017-val:
-        coco_keypoint_map: 0.6918
-        coco_keypoint_ap50: 0.8930
-        coco_keypoint_ap75: 0.7586
-        coco_keypoint_ap_medium: 0.6452
-        coco_keypoint_ap_large: 0.7744
-        coco_keypoint_ar: 0.7496
-        coco_keypoint_ar50: 0.9227
-        coco_keypoint_ar75: 0.8104
-        coco_keypoint_ar_medium: 0.6930
-        coco_keypoint_ar_large: 0.8302
-        coco_person_box_map: 0.5606
-        coco_person_box_ap50: 0.7169
+        coco_keypoint_map: 0.6754
+        coco_keypoint_ap50: 0.901
+        coco_keypoint_ap75: 0.7532
+        coco_keypoint_ap_medium: 0.6231
+        coco_keypoint_ap_large: 0.7595
+        coco_keypoint_ar: 0.7351
+        coco_keypoint_ar50: 0.9306
+        coco_keypoint_ar75: 0.8056
+        coco_keypoint_ar_medium: 0.675
+        coco_keypoint_ar_large: 0.8205
+        coco_person_box_map: 0.5632
+        coco_person_box_ap50: 0.7272
 performance:
-  run_tests: false
-  skip_reason: Remeasure full-frame throughput including keypoint decoding before setting the target.
+  run_tests: true
   expected:
-    w16a16:
-      throughput_fps: 62.9
     w8a8:
-      throughput_fps: 270.2
+      throughput_fps: 271.0
+    w8a16:
+      throughput_fps: 74.1
+    w16a16:
+      throughput_fps: 63.0

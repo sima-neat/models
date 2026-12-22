@@ -57,6 +57,9 @@ The description is done when:
   and gates, and earlier failures or skips are recorded separately and accurately.
 - Every skipped stage (`run_tests: false`), unrun build or stage, fidelity-only output, and
   missing proof appears under `Not verified`, broken down by build and venue.
+- List pending profiles, explain each disabled test and link the tracking issues. For changed
+  baselines or expectations, give the old and new values, explain the change,
+  link the source run and report the replay result.
 - `Reruns` names invalidated fingerprints and dispatched CI jobs, and the closing
   `Rule, skill, and knowledge updates:` line names each lesson or states `none` with the
   reason.
@@ -286,15 +289,15 @@ How does an input become a result in yolo26n?
 
 | Build | Compile | Performance | Accuracy | Reference | Compile time | Benchmark time | Runner |
 |---|---|---|---|---|---|---|---|
-| w8a8 | passed | skipped, 966.4 fps (+0.2%) | passed, coco_map 0.383 (+0.002) | 0.409 published | 19 min | 6 min + 24 min | default, spot |
-| w8a16 | reused | reused, 610.2 fps | reused, coco_map 0.386 | 0.409 published | reused | reused | default, spot |
-| w16a16 | reused | reused, 315.5 fps | reused, coco_map 0.403 | 0.409 published | reused | reused | default, spot |
+| w8a8 | passed | skipped, 966.4 fps (+0.2%) | passed, coco_map 0.383 (+0.002) | 0.409 FP32 baseline | 19 min | 6 min + 24 min | default, spot |
+| w8a16 | reused | reused, 610.2 fps | reused, coco_map 0.386 | 0.409 FP32 baseline | reused | reused | default, spot |
+| w16a16 | reused | reused, 315.5 fps | reused, coco_map 0.403 | 0.409 FP32 baseline | reused | reused | default, spot |
 
 Local: w8a8 on a Modalix DevKit (fresh run, MLA 1 GHz, CPU 1.4 GHz, commit 0123abc): 964.9 fps, coco_map 0.383
 Results from commit 0123abc.
 
 ## Not verified
-`w8a8` performance stage tests are skipped (`run_tests: false` in `tests/tests.yaml`), and `w8a8` did not run on a second DevKit.
+The performance tests were disabled while the first reports were pending. The published `w8a8` report passed replay after the tests were enabled. #<follow-up> tracks replay of the two reused reports. No second DevKit was tested.
 
 Tested locally: host (Ruff lint and formatting, `python -m pytest`, `model-registry validate models/yolo26n`), compile, `verify-artifact`, compile tests, and fresh DevKit accuracy passed for `w8a8`. Performance ran with its stage test skipped.
 

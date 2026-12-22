@@ -75,10 +75,16 @@
       "required": ["run_tests"],
       "properties": {
         "run_tests": {"$ref": "#/$defs/runTests"},
-        "skip_reason": {"$ref": "#/$defs/skipReason"}
+        "skip_reason": {"$ref": "#/$defs/skipReason"},
+        "pending": {
+          "description": "Profiles awaiting comparable targets. Each reason cites its tracking issue. These tests run and fail until measured expectations replace the entry.",
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {"type": "string", "pattern": "[A-Za-z].*#[1-9][0-9]*"}
+        }
       },
       "if": {"properties": {"run_tests": {"const": false}}},
-      "then": {"required": ["skip_reason"]},
+      "then": {"required": ["skip_reason"], "not": {"required": ["pending"]}},
       "else": {"required": ["expected"], "not": {"required": ["skip_reason"]}}
     },
     "metricValues": {

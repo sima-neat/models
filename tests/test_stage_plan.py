@@ -655,6 +655,7 @@ def test_everything_published_plans_nothing(stage_repository: Path) -> None:
     plan = _plan(stage_repository, registry)
 
     assert plan == {
+        "regression_profiles": [("resnet_50", p) for p in ("w16a16", "w8a16", "w8a8")],
         "compile": {"include": []},
         "benchmark": {"include": []},
         "catalog_found": True,
@@ -1003,6 +1004,8 @@ def test_feature_branch_leaves_a_compile_its_base_branch_runs_to_it(stage_reposi
 
     assert plan["compile"]["include"] == []
     assert plan["benchmark"]["include"] == []
+    assert ("resnet_50", "w8a8") not in plan["regression_profiles"]
+    assert ("resnet_50", "w16a16") in plan["regression_profiles"]
     models = load_models(stage_repository)
     head = build_matrix(models, [PLAN_MODEL], repository=stage_repository, compiler_version=COMPILER_VERSION)["include"]
     prior = merge_catalog_sources([branch, develop], head)
@@ -1033,6 +1036,7 @@ def test_feature_branch_leaves_benchmarks_its_base_branch_runs_to_it(stage_repos
 
     assert plan["compile"]["include"] == []
     assert plan["benchmark"]["include"] == []
+    assert plan["regression_profiles"] == []
 
 
 def test_feature_branch_measures_its_own_benchmark_change(stage_repository: Path) -> None:

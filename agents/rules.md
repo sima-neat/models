@@ -205,9 +205,10 @@ later or never. Apply them while you write.
   reading the precision it got. `calibration.py` returns plain arrays. Follow
   [host imports](skills/models-write-scripts/references/workflow.md#host-imports-stay-compiler-free)
   for compiler-free modules, lazy AFE imports in `quantize.py`, and lean-venv top-level import
-  boundaries. `tests/test_script_interfaces.py` enforces both `afe`/`sima_utils` rules and
+  boundaries. `tests/test_script_interfaces.py` enforces both `afe`/`sima_utils` rules,
   top-level `calibration`, `PIL`, `onnxsim`, and `onnxruntime` bans in `quantize.py` and
-  `utils/compile_helpers.py`. Review still checks transitive reachability and compiler objects
+  `utils/compile_helpers.py`, `inference` imports in `performance.py` and `accuracy.py`, and
+  `surgery` imports in `convert.py` whenever `surgery.py` exists. Review still checks transitive reachability and compiler objects
   passed across calls: a
   [fidelity helper](skills/models-write-scripts/references/compile-helpers.md) or
   `model_utils.fidelity.measure_fidelity` may pass a quantized model unchanged to
@@ -387,7 +388,8 @@ later or never. Apply them while you write.
   times its recordings with `measure_transcription` and writes its report with `report` from
   `tools/model_report/speech_performance.py`, runs its accuracy recordings with
   `transcribe_recordings` from `speech_accuracy.py`, and scores them with `error_rates` from
-  `speech_error_rates.py`. `tests/test_speech_models.py` fails a speech model whose script
+  `speech_error_rates.py` (passing each dataset's language, returning `cer` alone for unspaced
+  languages in `UNSPACED_LANGUAGES`). `tests/test_speech_models.py` fails a speech model whose script
   does not call them. A model that measures FLEURS selects and reads its recordings with
   `tools/model_inputs/fleurs.py`, and one that measures LibriSpeech with
   `tools/model_inputs/librispeech.py`, and draws its `--limit` sample with `subset.sample`.
@@ -397,8 +399,8 @@ later or never. Apply them while you write.
   `librispeech.py` is an input of the accuracy stage of a model whose accuracy datasets include
   `librispeech` only (`DATASET_READER_TOOLING` in `fingerprints.py`), so a change to it reruns
   no other model. A model that scores several datasets takes one `--dataset <name>=<directory>`
-  per dataset and applies `--limit` to each, clamped to the dataset's size, so FLEURS stays
-  whole beside a capped LibriSpeech sample. An ONNX speech model's `scripts/inference.py`
+  per dataset and applies `--limit` to each, clamped to the dataset's size, so a smaller
+  dataset that omits `samples` stays whole beside a capped larger dataset. An ONNX speech model's `scripts/inference.py`
   starts `transcribe(audio)` with fresh state, yields the text so far after each step, and
   reports each stage boundary through `on_stage_end`. Both benchmarks wrap `transcribe` with
   `speech_timing.timed_transcribe()`, which times each recording with a `StageClock` from
@@ -437,25 +439,26 @@ the runtime.
   a package inside the test with `pytest.importorskip("onnx")`. A module-level
   import stops collection on the DevKit, and the stage publishes no result
   ([the tests step](../docs/adding-a-model.md#10-write-the-models-tests)).
-- **Expected values follow published results.** When a reviewed change moves a
-  published value, set `expected` in `tests/tests.yaml` to the new published
-  result. Leave `ACCURACY_ALLOWED_DROP` and `PERFORMANCE_ALLOWED_DROP` alone:
-  every model shares them. When the new accuracy is more than
-  `ACCURACY_ALLOWED_REFERENCE_DROP` below the reference score, comment the profile out
-  instead ([the reference rule](../docs/adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)),
-  because `model-registry validate` fails that `expected` value.
+- **Keep regression tests enabled.** `run_tests` covers the whole stage. If one
+  profile lacks a comparable result, list it in `pending` with a reason and issue.
+  This fails its check while other profiles still run against their targets.
+  For a temporary skip, give the reason and tracking issue in `skip_reason`.
+  Restore the check as soon as comparable reports are available.
+- **Expected values follow published DevKit results.** When the workload or
+  scoring changes, review each affected profile's new report. Explain each drop
+  before updating `expected`, then [replay the saved reports](../docs/adding-a-model.md#run-the-tests-locally).
+  Preserve the [shared limits](#limits). The reference limit applies to the primary
+  metric per dataset. The DevKit regression limits apply to every expected metric.
 - **Disabling `accuracy_gate` requires code owner approval.** Setting `accuracy_gate: false`
   on a `reference_metrics` entry turns off the 8% reference accuracy gate for that entry
   (default `true`). Use it only when the reference and deployment differ in protocol, such as
   beam search with fallback versus greedy decoding, never to waive quantization loss. The
   entry must carry a `note` stating the protocol difference, and a code owner in
   `.github/CODEOWNERS` must approve the pull request.
-- **Comment out a profile that fails the reference test on `develop` before the merge into
-  `main`.** The DevKit accuracy test fails a measured accuracy more than
-  `ACCURACY_ALLOWED_REFERENCE_DROP` below the reference score, but the stage still publishes
-  its report. `check-main-merge` (`find_main_merge_blockers` in `stage_plan.py`) checks
-  that each profile has a completed result, not its test outcome, so it lets the merge carry
-  the profile to customers.
+- **Resolve a failed [reference check](../docs/adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)
+  before release.** Fix the profile or comment it out. If it is the only one, fix
+  or exclude the model before merging into `main`. A published report can still
+  have failed or skipped tests.
 - **Keep the root `conftest.py` model-independent.** It owns pytest setup, script loading
   and stage-output fixtures. Keep each model's decisions and real output checks in
   its stage files so CI can test that build. Share a host check across sizes only
@@ -520,6 +523,7 @@ The code holds each limit, and this table names where. A change to a limit updat
 | How far an accuracy measurement may be worse than its `expected` value in `tests/tests.yaml`, relative to that value, and still pass | `ACCURACY_ALLOWED_DROP` in `tools/model_registry/model_tests.py` | 0.05 |
 | How far a performance measurement may be worse than its `expected` value, relative to that value, and still pass | `PERFORMANCE_ALLOWED_DROP` in `model_tests.py` | 0.10 |
 | How far a profile's expected or measured accuracy may be worse than the source model's reference score, relative to that score, before `model-registry validate`, `model-registry validate-models`, or the DevKit accuracy test fails | `ACCURACY_ALLOWED_REFERENCE_DROP` in `model_tests.py` | 0.08 |
+| How far an ONNX profile's measured primary accuracy metric may beat its FP32 baseline before `scripts/check_onnx_regressions.py` fails (smaller gains still appear as summary notes) | `ACCURACY_ALLOWED_BASELINE_GAIN` in `model_tests.py` | 0.02 |
 | Samples a model's numerical fidelity compares during each compile | `maximum` of `numerical_fidelity.selection.samples` in `schemas/model.schema.json` | 5 |
 | The conversion fingerprint's version, raised as [Stages and fingerprints](#stages-and-fingerprints) says | `FINGERPRINT_VERSION` in `tools/model_registry/conversion.py` | 1 |
 | Words in a model README after the hero | `MAX_README_WORDS` in `tools/model_registry/documentation.py` | 400 |
