@@ -463,3 +463,5 @@ def test_baseline_scores_the_onnx_as_accuracy_scores_the_mpk(
 
 def test_accuracy_meets_its_expected_values(accuracy: dict[str, Any], model_dir: Path, build_profile: str) -> None:
     assert measured_shortfalls(model_dir, "accuracy", build_profile, accuracy) == []
+    # The val2017 images that hold a person with labelled keypoints.
+    assert accuracy["datasets"]["coco-2017-val"]["evaluated_samples"] == 2346
