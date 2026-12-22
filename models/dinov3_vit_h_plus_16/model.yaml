@@ -85,7 +85,19 @@ accuracy:
 
 performance: {}
 
+# The published scores below come from a linear classifier that is not part of these weights, on larger inputs.
+# The FP32 baseline runs the converted graph with the same k-NN evaluation as the DevKit.
 reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: imagenet-2012
+    split: val
+  conditions: FP32 ONNX Runtime, 5000 samples, 224x224 antialiased bilinear stretch;
+    leave-one-out k-NN on the class embedding with cosine similarity, 20 neighbours
+    and temperature 0.07; 100 whole classes drawn with the shared seed
+  metrics:
+    knn_top1_accuracy: 0.947
 - source: https://huggingface.co/timm/vit_huge_plus_patch16_dinov3.lvd1689m/blob/dd0addc09788111fa893d24799a44744ba022eee/README.md
   dataset: {id: imagenet-real, split: val}
   conditions: 512x512 center crop, linear classifier on the frozen CLS token, trained on ImageNet-1k train
