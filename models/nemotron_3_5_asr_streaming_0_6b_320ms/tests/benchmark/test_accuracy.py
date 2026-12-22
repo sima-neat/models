@@ -195,7 +195,7 @@ def _runtime_config(model_dir: Path, load_script: Callable[[str], ModuleType]) -
     return surgery.runtime_config(sizes, config, processor_config)
 
 
-def test_baseline_runs_each_recording_from_zero_states_with_the_en_us_prompt(
+def test_baseline_runs_each_recording_from_zero_states_with_its_dataset_prompt_and_scoring(
     tmp_path: Path,
     model_dir: Path,
     load_script: Callable[[str], ModuleType],
@@ -206,6 +206,7 @@ def test_baseline_runs_each_recording_from_zero_states_with_the_en_us_prompt(
     config = _runtime_config(model_dir, load_script)
     baseline = load_script("baseline_accuracy")
     write_marked_fleurs(tmp_path / "dataset", {"1.wav": "One.", "2.wav": "Two."})
+    write_marked_fleurs(tmp_path / "japanese", {"1.wav": "一。"})
     clocks = Mock(wraps=speech_transcript.StageClock)
     monkeypatch.setattr(speech_timing, "StageClock", clocks)
     calls = []
@@ -257,13 +258,20 @@ def test_baseline_runs_each_recording_from_zero_states_with_the_en_us_prompt(
     filters = np.ones((config["mel_bins"], config["frontend"]["n_fft"] // 2 + 1), np.float32)
     window = np.hanning(config["frontend"]["win_length"]).astype(np.float32)
     tokenizer = SimpleNamespace(decode=lambda tokens, **_: "")
-    prompts = {"auto": 101, "en-US": 3}
+    prompts = {"auto": 101, "en-US": 3, "ja-JP": 51}
     assets = staticmethod(lambda directory: (config, prompts, filters, window, tokenizer))
     monkeypatch.setattr(baseline.FP32Transcriber, "_load_assets", assets)
     converted = tmp_path / "converted"
     converted.mkdir()
     output = tmp_path / "results"
-    arguments = ["--model-dir", str(converted), "--dataset", f"fleurs-en-us-test={tmp_path / 'dataset'}"]
+    arguments = [
+        "--model-dir",
+        str(converted),
+        "--dataset",
+        f"fleurs-en-us-test={tmp_path / 'dataset'}",
+        "--dataset",
+        f"fleurs-ja-jp-test={tmp_path / 'japanese'}",
+    ]
 
     assert baseline.main([*arguments, "--output", str(output)]) == 0
 
@@ -272,19 +280,27 @@ def test_baseline_runs_each_recording_from_zero_states_with_the_en_us_prompt(
     assert report["model"] == model_dir.name
     assert report["graphs"] == ["joiner.onnx", "model.onnx", "predictor.onnx"]
     dataset = report["datasets"]["fleurs-en-us-test"]
-    assert list(report["datasets"]) == ["fleurs-en-us-test"]
+    assert list(report["datasets"]) == ["fleurs-en-us-test", "fleurs-ja-jp-test"]
     assert dataset["evaluated_samples"] == dataset["available_samples"] == 2
     assert dataset["sample_ids_sha256"] == hashlib.sha256(json.dumps(["1.wav", "2.wav"]).encode()).hexdigest()
-    (reference,) = report["reference_metrics"]
+    reference, japanese = report["reference_metrics"]
     assert reference["origin"] == "baseline" and reference["script"] == "scripts/baseline_accuracy.py"
     assert reference["dataset"] == {"id": "fleurs", "split": "test"}
     assert "language prompt (en-US" in reference["conditions"]
     assert set(reference["metrics"]) == {"wer", "wer_as_written", "cer"}
+    assert reference["conditions"].endswith("wer and cer after Whisper's English text normalization")
+    # Japanese is scored by cer alone after its own normalization, and its conditions say so.
+    assert japanese["dataset"] == {"id": "fleurs-ja-jp", "split": "test"}
+    assert set(japanese["metrics"]) == {"cer"}
+    assert "Japanese normalization" in japanese["conditions"] and "English" not in japanese["conditions"]
     # Aggregates only: no transcripts or references reach the report.
     assert "transcript" not in json.dumps(report)
-    assert clocks.call_count == 2
-    assert {int(call["language_one_hot"].argmax()) for call in calls} == {3}
+    assert clocks.call_count == 3
     # Each one-second recording takes the same windows, and each starts from zero states.
     starts = [index for index, call in enumerate(calls) if not call["sub1"].any()]
-    assert starts == [0, len(calls) // 2] and len(calls) % 2 == 0
+    per_recording = len(calls) // 3
+    assert starts == [0, per_recording, 2 * per_recording] and len(calls) % 3 == 0
+    # The English recordings run with the en-US prompt and the Japanese one with ja-JP.
+    prompts_used = [int(call["language_one_hot"].argmax()) for call in calls]
+    assert prompts_used == [3] * 2 * per_recording + [51] * per_recording
     assert all(call[name].dtype == np.float32 for call in calls for name in call)

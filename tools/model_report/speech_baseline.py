@@ -11,7 +11,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any
@@ -24,6 +24,15 @@ from . import onnx_baseline
 OUTPUTS = ("reference.json", "reference-metrics.yaml")
 # The packages whose versions decide the frontend, the decoding and the encoder's numbers.
 PACKAGES = ("numpy", "scipy", "tokenizers", "onnxruntime", "onnxruntime-gpu")
+# What each language's metrics are scored after, as speech_error_rates.error_rates scores them, for the conditions of
+# a reference_metrics entry.
+SCORING = {
+    "en": "wer and cer after Whisper's English text normalization",
+    "ja": (
+        "cer after the shared Japanese normalization (digits and the percent sign written as spoken, NFKC, punctuation"
+        " and whitespace removed), the character error rate alone since Japanese is written without spaces"
+    ),
+}
 
 
 def parse_args(script: str, description: str, argv: list[str] | None) -> argparse.Namespace:
@@ -81,11 +90,13 @@ def save(
     samples: dict[str, tuple[Sequence[Any], int]],
     results: dict[str, dict[str, Any]],
     conditions: str,
+    languages: Mapping[str, str] | None = None,
 ) -> None:
     """Write reference.json and reference-metrics.yaml from each dataset's scored recordings, as accuracy.load_dataset
     returns them, and its result, which holds the metrics, split, evaluated_samples and available_samples.
 
     conditions: the model's protocol, between the runtime and the recordings, such as its windows and prompt.
+    languages: each dataset's transcript language, as the script passes it to error_rates; English by default.
     """
     provider = next(iter(graphs.values())).get_providers()[0]
 
@@ -116,8 +127,7 @@ def save(
                 "dataset": {"id": args.pins[name]["id"], "split": result["split"]},
                 "conditions": (
                     f"FP32 ONNX encoder, predictor and joiner on ONNX Runtime {provider}; {conditions}; "
-                    f"{recordings} recordings of the {name} dataset; wer and cer after Whisper's English text "
-                    "normalization"
+                    f"{recordings} recordings of the {name} dataset; {SCORING[(languages or {}).get(name, 'en')]}"
                 ),
                 "metrics": {metric: round(value, 4) for metric, value in result["metrics"].items()},
             }

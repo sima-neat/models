@@ -76,7 +76,7 @@ def main(argv: list[str] | None = None) -> int:
 
         if not args.validate_only:
             conditions = "320 ms cached chunks, each dataset's language prompt (en-US, or ja-JP for FLEURS Japanese)"
-            speech_baseline.save(args, transcriber.graphs, samples, results, conditions)
+            speech_baseline.save(args, transcriber.graphs, samples, results, conditions, accuracy.TRANSCRIPT_LANGUAGES)
 
     return 0
 
