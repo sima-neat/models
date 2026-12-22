@@ -18,4 +18,4 @@ performance:
   run_tests: true
   expected:
     w8a16:
-      rtfx: 7.5
+      rtfx: 7.4
