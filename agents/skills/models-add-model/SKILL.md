@@ -124,15 +124,13 @@ or the files in its package, check how [`sima-cli`](https://github.com/sima-neat
    and [declare the checks](../../../docs/adding-a-model.md#10-write-the-models-tests).
    Verify that host tests run even when a benchmark stage skips its report checks.
    For changes to shared tooling use the [repository test guide](../models-write-tests/references/repository-tests.md).
-   A measurement stage with no published report to take values from sets
-   `run_tests: false` and a `skip_reason`. When `model-registry validate` fails a profile whose
-   expected accuracy is more than 8% below its reference score, comment the profile out as
-   [comment out a variant far below its reference
-   score](../../../docs/adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)
-   describes. While `accuracy` sets `run_tests: false`, neither `model-registry validate` nor
-   the DevKit test applies that rule, so compare each profile's measured accuracy with its
-   reference score by hand and comment the profile out when it is more than 8% below. The
-   step is done when
+   Keep tests enabled. List only profiles awaiting measurements in `pending` with
+   a reason and issue. Each fails until its target is recorded. When comparable
+   DevKit reports publish, replace the pending entries with `expected` values and
+   [replay each report](../../../docs/adding-a-model.md#run-the-tests-locally).
+   Even for a skipped test, check each dataset's primary metric against its
+   [reference score](../../../docs/adding-a-model.md#comment-out-a-variant-far-below-its-reference-score).
+   Follow the [test rules](../../rules.md#tests) if it fails. The step is done when
    `python -m pytest models/<model_id>/tests` passes and each behavior the change adds or
    changes has a test.
 7. Write or update the README and hero as [model README](../../../docs/model-readme.md) and

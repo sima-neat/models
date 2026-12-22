@@ -373,6 +373,12 @@ the introduction says, and check the change against every requirement they state
   failure the current checks miss. For [accuracy scheduling](../models-write-tests/references/model-tests.md#accuracy-scheduling),
   check whether the score covers the right predictions. Avoid prescribing runner
   options, method calls or one recovery test per variant.
+- **Regression coverage.** For each affected profile, compare the published report
+  with the workload, dataset and scoring used to set its expectations. Report as P1
+  a disabled test with comparable results, a skip without a reason or tracking issue,
+  or one profile's missing result disabling checks for others. Also report as P1
+  missing or stale expectations for active builds, methodology changes without
+  corresponding test updates, unjustified baseline reductions or relaxed tolerances.
 - **README, public guides, and graph.** The README follows
   [model README](../../../docs/model-readme.md). Its Inputs, Between the components, and
   Outputs match the surgery constants, application decoding, and any separate reference
@@ -386,13 +392,12 @@ the introduction says, and check the change against every requirement they state
 - **Variants.** A profile is commented out, as `rules.md` says, only after it is proven
   unusable
   ([review and merge expectations](../../../docs/contributing.md#review-and-merge-expectations)),
-  because its accuracy metric is more than 8% worse than the measured baseline (an error can rise),
+  because its primary accuracy metric is more than 8% worse than the measured baseline (an error can rise),
   or because another declared
   profile makes it redundant. Its comment gives the metric, both values, and the gap, or for a
   redundant profile both profiles' measured accuracy and throughput and why the difference
-  does not justify a separate variant. While `accuracy` in `tests/tests.yaml` sets
-  `run_tests: false`, no check applies the 8% rule, so compare each profile's measured
-  accuracy with its reference score yourself.
+  does not justify a separate variant. Check the primary metric against its reference
+  for each dataset even when the profile's accuracy test was skipped.
 
 ## Evidence
 
