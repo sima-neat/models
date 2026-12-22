@@ -389,10 +389,11 @@ def test_each_fused_group_is_marked_once_bf16_in_the_regions_and_int8_after_them
     producers = {value: node.name for node in marked.graph.node for value in node.output}
     marks = [node for node in marked.graph.node if node.op_type == "AnnotatePrecision"]
     precisions = {producers[node.input[0]]: onnx.helper.get_node_attr_value(node, "precision") for node in marks}
-    # Only the last operation of each fused group is marked, so a convolution or addition followed by its batch
-    # normalization or activation is not, and neither are the operations between the regions.
+    # Only the last operation of each fused group is marked, so a convolution or addition followed by its activation is
+    # not, and neither are the operations between the regions. The transposed convolution and its batch normalization
+    # do not fuse, so both are.
     bf16 = [STEM_OPERATIONS[view + index] for view in (0, 10) for index in (1, 3, 4, 6, 8, 9)]
-    bf16 += [TAIL_OPERATIONS[index] for index in (1, 3, 5, 6, 7, 9)]
+    bf16 += [TAIL_OPERATIONS[index] for index in (0, 1, 3, 5, 6, 7, 9)]
     int8 = [BLOCK1_OPERATIONS[index] for index in (1, 2, 4, 5)]
     assert precisions == dict.fromkeys(bf16 + READOUT_OPERATIONS, b"bfloat16") | dict.fromkeys(int8, b"int8")
     assert len(marks) == len(precisions)
@@ -531,11 +532,11 @@ class _Precision(Enum):
 def _quantized(int8: list[str], unnamed: list[str]) -> SimpleNamespace:
     """The quantized fixture graph, each operation naming the ONNX operations it came from. The operations in int8 run
     INT8 and the rest BF16. Those in unnamed lost their source names."""
-    # The compiler fuses an operation with the batch normalization or activation after it at the same precision.
+    # The compiler fuses an operation with the activation after it at the same precision.
     fused: dict[str, list[str]] = {}
     first = ""
     for name in [*STEM_OPERATIONS, *BLOCK1_OPERATIONS, "features", *TAIL_OPERATIONS, *READOUT_OPERATIONS]:
-        fusible = name.endswith(("/Clip", "/Clip_1", "/BatchNormalization", "/Relu_1"))
+        fusible = name.endswith(("/Clip", "/Clip_1", "/Relu_1"))
         if fusible and (name in int8) == (first in int8):
             fused[first].append(name)
         else:
@@ -579,9 +580,9 @@ INT8_OPERATIONS = [*BLOCK1_OPERATIONS, "features"]
             id="stem_lost_and_another_convolution_bf16",
         ),
         pytest.param(["features"], [], [f"'{name}'" for name in BLOCK1_OPERATIONS], id="bf16_past_the_stem"),
-        # The operation carries no mark of its own: the batch normalization it should have fused with holds it.
+        # The addition carries no mark of its own: the activation it should have fused with holds it.
         pytest.param(
-            [*INT8_OPERATIONS, TAIL_OPERATIONS[0]], [], [f"['{TAIL_OPERATIONS[0]}']: int8"], id="group_not_fused"
+            [*INT8_OPERATIONS, TAIL_OPERATIONS[8]], [], [f"['{TAIL_OPERATIONS[8]}']: int8"], id="group_not_fused"
         ),
         pytest.param(INT8_OPERATIONS, STEM_OPERATIONS, ["['backbone_stem'] kept BF16"], id="stem_names_missing"),
         pytest.param(INT8_OPERATIONS, READOUT_OPERATIONS, ["['readout'] kept BF16"], id="readout_names_missing"),

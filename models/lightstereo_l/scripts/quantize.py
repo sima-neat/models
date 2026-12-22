@@ -32,8 +32,9 @@ VIEWS = 2
 TAIL_LAYERS = ("/cost_agg/conv6/", "/cost_agg/redir1/")
 # The read-out's softmaxes: one over the disparity bins and one over the blending weights.
 READOUT_SOFTMAXES = 2
-# The operations the Model Compiler fuses into the convolution or addition before them.
-FUSED_READERS = ("BatchNormalization", "Clip", "Relu")
+# The operations the Model Compiler fuses into the convolution or addition before them. A BatchNormalization after a
+# ConvTranspose is not one: the Model Compiler quantizes the two separately, so each needs its own mark.
+FUSED_READERS = ("Clip", "Relu")
 
 
 def quantization_config(parameters: dict[str, Any]) -> QuantizationParams:
