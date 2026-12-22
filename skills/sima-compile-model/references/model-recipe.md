@@ -748,6 +748,26 @@ output channel, and activations never take one per channel.
   ([quantize_compile.md](quantize_compile.md)). Large error in the layers after a
   LayerNorm points to a few loud activation channels setting their tensor's one scale,
   and w8a16 removes that limit.
+- Calibration can cut a transformer's rare large activations off. When a w8a8 transformer
+  build loses accuracy with histogram MSE, compare it with min-max calibration, which keeps
+  the whole range. On a DevKit, Depth Anything V2 Small's `w8a8_mixed` lost 5.1% AbsRel
+  against FP32 with min-max and 8.4% with histogram MSE, at the same speed. Choose by
+  measurement, because a wider range also makes every INT8 step larger.
+- INT8 rounds each weight on its own. When a depthwise filter has large weights that sum
+  to about zero, rounding moves that sum, and the filter's output shifts with the
+  brightness of its input. Look for such filters in the first layers of a w8a8 model, and
+  run those layers BF16.
+- A read-out that averages positions by their softmax probabilities, as stereo and depth
+  models do, turns a small probability error into a large position error. In a w8a8 build,
+  run it BF16 from the softmax to the output, weights included, and rewrite it as
+  [`centred-softmax-readout`](optimization_patterns.md#centred-softmax-readout). On a DevKit,
+  this and BF16 first layers cut LightStereo-S's `w8a8_mixed` loss against FP32 from 15.7% to
+  7.4%.
+- An `ai.sima` `AnnotatePrecision` node sets the precision of the operation before it, and
+  one between a convolution or addition and its activation stops the two from fusing. Put
+  one mark after the activation, and it covers both. A `ConvTranspose` and the
+  `BatchNormalization` after it are quantized separately, so mark each. In LightStereo-S's
+  `w8a8_mixed`, marking only the activations removed four separate BF16 `ClipOp`s.
 
 ## Reproduce a published model
 

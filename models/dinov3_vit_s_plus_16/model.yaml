@@ -17,6 +17,7 @@ license:
 upstream:
   repository: https://huggingface.co/timm/vit_small_plus_patch16_dinov3.lvd1689m
   revision: c35074f0e1a65242948168c9358ce26705c4deb2
+  paper_url: https://arxiv.org/abs/2508.10104
   derived_from: https://huggingface.co/facebook/dinov3-vits16plus-pretrain-lvd1689m/tree/c93d816fc9e567563bc068f01475bec89cc634a6
 
 # The pinned timm config.json defaults to a 256x256 bicubic resize with crop_pct 1.0. This package takes 224x224,

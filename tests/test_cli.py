@@ -12,8 +12,11 @@ import pytest
 import yaml
 from model_registry import cli
 from model_registry.cli import main
+from model_registry.compile_matrix import build_matrix
 from model_registry.fetch import BuildFile, StagedBuildFiles
 from model_registry.model import load_and_validate_model, load_models
+from model_registry.orchestrator_outputs import authorization_outputs
+from model_registry.runner_approval import authorize_runner_matrix
 
 from tests.test_stage_plan import repository_without_w16a16_accuracy
 
@@ -69,6 +72,7 @@ def test_benchmark_job_scopes_baseline_and_timeout(model, profile, stages, backe
         "benchmark-job",
         "stage-registry-build",
         "download-build",
+        "plan-stages",
         "plan-promoted-benchmarks",
         "check-main-merge",
     ],
@@ -79,6 +83,16 @@ def test_author_cli_rejects_ci_only_commands(command: str, capsys: pytest.Captur
 
     assert error.value.code == 2
     assert "invalid choice" in capsys.readouterr().err
+
+
+def test_author_cli_omits_ci_output_options_on_authorize_runner_matrix() -> None:
+    subcommands = next(
+        action for action in cli._parser(author_safe=True)._actions if isinstance(action, argparse._SubParsersAction)
+    )
+    options = {
+        option for action in subcommands.choices["authorize-runner-matrix"]._actions for option in action.option_strings
+    }
+    assert {"--github-output", "--github-summary"}.isdisjoint(options)
 
 
 def test_repository_cli_retains_ci_only_commands() -> None:
@@ -296,14 +310,64 @@ def test_validate_models_checks_every_manifest(capsys) -> None:
     assert '"valid": true' in output
 
 
-def test_validate_models_rejects_more_automatic_invocations_than_one_matrix_runs(
+def test_the_automatic_invocation_cap_is_above_256_and_fits_the_largest_authorized_entry() -> None:
+    # CI runs the builds in batches, so one job's outputs set the cap, not GitHub's 256 jobs per strategy.
+    models = load_models(ROOT)
+    planned = build_matrix(models, sorted(models))["include"]
+    approvals = {
+        "model_runner_approvals_schema_version": 3,
+        "model_runner_approvals_revision": "0" * 64,
+        "model_runner_approvals": [
+            {
+                "repository": "sima-neat/models",
+                "model_id": model_id,
+                "maximum_runner_class": "most-expensive",
+                "approved_by": "test",
+                "reason": "test",
+                "evidence": "test",
+                "allow_on_demand": True,
+            }
+            for model_id in models
+        ],
+    }
+    authorized = authorize_runner_matrix(
+        {"include": [{**entry, "compile_fingerprint": "0" * 64} for entry in planned]},
+        approvals,
+        repository="sima-neat/models",
+    )["include"]
+    largest = max(authorized, key=lambda entry: len(json.dumps(entry, separators=(",", ":"), ensure_ascii=False)))
+
+    assert cli.MAX_AUTOMATIC_INVOCATIONS > 256
+    assert authorization_outputs({"include": [largest] * cli.MAX_AUTOMATIC_INVOCATIONS})
+
+
+def test_validate_models_rejects_more_automatic_invocations_than_one_jobs_outputs_carry(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
     repository = repository_without_w16a16_accuracy(tmp_path)
-    monkeypatch.setattr("model_registry.cli.MATRIX_JOB_LIMIT", 2)
+    monkeypatch.setattr("model_registry.cli.MAX_AUTOMATIC_INVOCATIONS", 2)
 
     assert main(["validate-models", "--repository", str(repository)]) == 2
     assert "3 compile invocations build automatically" in capsys.readouterr().err
+
+
+def test_plan_stages_rejects_conversion_sources_above_the_environment_variable_limit(monkeypatch, capsys) -> None:
+    overhead = len('MODEL_REGISTRY_CONVERSIONS={"model_a":{"s3_key":""}}') + 1
+    args = ["plan-stages", "--repository", str(ROOT), "--compiler-version", "test", "--branch", "develop", "--offline"]
+
+    def run_with_size(size: int) -> int:
+        plan = {
+            "compile": {"include": []},
+            "benchmark": {"include": []},
+            "catalog_found": False,
+            "conversion_sources": {"model_a": {"s3_key": "k" * (size - overhead)}},
+        }
+        monkeypatch.setattr("model_registry.cli.plan_stages", lambda *_, **__: plan)
+        return main(args)
+
+    assert run_with_size(cli.ENVIRONMENT_VARIABLE_LIMIT) == 0
+    assert run_with_size(cli.ENVIRONMENT_VARIABLE_LIMIT + 1) == 2
+    assert "1 conversion-backed models put 131,073 bytes in MODEL_REGISTRY_CONVERSIONS" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("command", ("validate", "validate-models"))
@@ -532,6 +596,16 @@ def test_example_apps_writes_the_page_of_each_model_that_declares_one(tmp_path: 
     apps = json.loads(output.read_text(encoding="utf-8"))
     assert apps["yolo26m"] == "https://developer.sima.ai/examples/app/object-detection%2Fyolo26-object-detector"
     assert "vgg_11" not in apps
+
+
+def test_paper_links_writes_the_paper_of_each_model_that_declares_one(tmp_path: Path) -> None:
+    output = tmp_path / "paper-links.json"
+    assert main(["paper-links", "--repository", str(ROOT), "--output", str(output)]) == 0
+
+    papers = json.loads(output.read_text(encoding="utf-8"))
+    assert papers["detr_resnet_50"] == "https://arxiv.org/abs/2005.12872"
+    # Ultralytics published no paper for YOLO11.
+    assert "yolo11n" not in papers
 
 
 def test_dataset_names_writes_a_name_for_every_dataset_file(tmp_path: Path) -> None:

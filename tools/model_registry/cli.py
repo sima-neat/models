@@ -18,7 +18,7 @@ from .benchmark_declarations import (
 )
 from .compile_matrix import build_matrix
 from .dependencies import resolve_benchmark_runtime, resolve_model_compiler
-from .documentation import example_apps, load_model_documentation
+from .documentation import example_apps, load_model_documentation, paper_links
 from .errors import ModelRegistryError
 from .fetch import Fetcher, download_build, resolve_dataset, unpack_shared_dataset
 from .mla_stage_simulation import write_mla_stage_simulation
@@ -60,6 +60,17 @@ AUTHOR_COMMANDS = frozenset(
         "verify-artifact",
     }
 )
+
+# GitHub fails a job whose outputs exceed 1,048,576 bytes as UTF-16. Keep headroom below that cap.
+JOB_OUTPUTS_BUDGET = 1_000_000
+# The largest authorized entry, LLiMa's of 735 characters, with its comma and its share of the batch headers, as UTF-16.
+LARGEST_AUTHORIZED_ENTRY_BYTES = 1_475
+# validate-models fails above this many automatic invocations, so a run that builds them all fits one job's outputs.
+MAX_AUTOMATIC_INVOCATIONS = JOB_OUTPUTS_BUDGET // LARGEST_AUTHORIZED_ENTRY_BYTES
+# Linux refuses to start a process when one environment variable, NAME=value with its final NUL, holds more than
+# this many bytes (MAX_ARG_STRLEN). Every job that compiles or writes the catalog gets conversion_sources in one.
+ENVIRONMENT_VARIABLE_LIMIT = 131_072
+CONVERSIONS_VARIABLE = "MODEL_REGISTRY_CONVERSIONS"
 
 
 def tool_version() -> str:
@@ -164,6 +175,12 @@ def _parser(*, author_safe: bool = False) -> argparse.ArgumentParser:
     apps.add_argument("--repository", type=Path, default=Path.cwd())
     apps.add_argument("--output", type=Path, required=True)
 
+    papers = subcommands.add_parser(
+        "paper-links", help="write each model's official research paper, for the model browser"
+    )
+    papers.add_argument("--repository", type=Path, default=Path.cwd())
+    papers.add_argument("--output", type=Path, required=True)
+
     stages = subcommands.add_parser(
         "plan-stages", help="select changed compile invocations and the benchmarks reused builds still need"
     )
@@ -180,6 +197,21 @@ def _parser(*, author_safe: bool = False) -> argparse.ArgumentParser:
     stages.add_argument("--components", help="comma-separated component IDs within the selected models")
     stages.add_argument("--force-rebuild-all", action="store_true")
     stages.add_argument("--include-on-demand", action="store_true", help="build explicitly selected on-demand models")
+    stages.add_argument(
+        "--compile-matrix",
+        type=Path,
+        help="write the compile matrix JSON to this file instead of printing the plan (CI only)",
+    )
+    stages.add_argument(
+        "--github-output",
+        type=Path,
+        help="append orchestrator plan job outputs to this file instead of printing the plan (CI only)",
+    )
+    stages.add_argument(
+        "--github-summary",
+        type=Path,
+        help="append the orchestrator plan job summary to this file instead of printing the plan (CI only)",
+    )
 
     promoted = subcommands.add_parser(
         "plan-promoted-benchmarks", help="list missing promoted benchmarks, excluding text generation (CI only)"
@@ -202,6 +234,17 @@ def _parser(*, author_safe: bool = False) -> argparse.ArgumentParser:
     authorize.add_argument("--matrix", type=Path, required=True)
     authorize.add_argument("--vulcan-spec", type=Path, required=True)
     authorize.add_argument("--repository-name", required=True)
+    if not author_safe:
+        authorize.add_argument(
+            "--github-output",
+            type=Path,
+            help="append orchestrator authorize-runner-classes job outputs to this file (CI only)",
+        )
+        authorize.add_argument(
+            "--github-summary",
+            type=Path,
+            help="append the orchestrator authorize-runner-classes job summary to this file (CI only)",
+        )
 
     base = subcommands.add_parser("resolve-base", help="list the base branches whose catalogs builds may come from")
     base.add_argument("--repository", type=Path, default=Path.cwd())
@@ -537,10 +580,6 @@ def _validate(args: argparse.Namespace) -> int:
     return 0
 
 
-# GitHub Actions expands one matrix into at most this many jobs, and the compile matrix holds one job per invocation.
-MATRIX_JOB_LIMIT = 256
-
-
 def _validate_models(args: argparse.Namespace) -> int:
     from .package import validate_package_resources
 
@@ -562,10 +601,11 @@ def _validate_models(args: argparse.Namespace) -> int:
         if not model.get("build-on-demand", False)
         for profile in model["build_profiles"]
     )
-    if automatic_invocations > MATRIX_JOB_LIMIT:
+    if automatic_invocations > MAX_AUTOMATIC_INVOCATIONS:
         raise ModelRegistryError(
-            f"{automatic_invocations} compile invocations build automatically, and one workflow matrix runs at "
-            f"most {MATRIX_JOB_LIMIT} jobs: a run that builds every model would exceed it"
+            f"{automatic_invocations} compile invocations build automatically, and one job's outputs carry at most "
+            f"{MAX_AUTOMATIC_INVOCATIONS} authorized entries: a run that builds every model would exceed them "
+            "(agents/rules.md#limits)"
         )
     result = {"model_count": len(models), "model_ids": sorted(models), "valid": True}
     print(json.dumps(result, sort_keys=True) if args.json_output else f"Valid models: {len(models)}")
@@ -763,6 +803,12 @@ def _example_apps(args: argparse.Namespace) -> int:
     return 0
 
 
+def _paper_links(args: argparse.Namespace) -> int:
+    papers = paper_links(load_models(args.repository))
+    args.output.write_text(json.dumps(papers, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
+    return 0
+
+
 def _plan_stages(args: argparse.Namespace) -> int:
     from .registry import SigV4RegistryClient, _public_registry_json
 
@@ -782,6 +828,23 @@ def _plan_stages(args: argparse.Namespace) -> int:
         include_on_demand=args.include_on_demand,
         conversion_client=SigV4RegistryClient(args.api_url, args.aws_region) if args.api_url else None,
     )
+    conversions = json.dumps(result["conversion_sources"], sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    variable_bytes = len(f"{CONVERSIONS_VARIABLE}={conversions}".encode()) + 1
+    if variable_bytes > ENVIRONMENT_VARIABLE_LIMIT:
+        raise ModelRegistryError(
+            f"{len(result['conversion_sources'])} conversion-backed models put {variable_bytes:,} bytes in "
+            f"{CONVERSIONS_VARIABLE}, which every job that compiles or writes the catalog receives, and Linux "
+            f"refuses to start a step when one environment variable holds more than {ENVIRONMENT_VARIABLE_LIMIT:,} "
+            "bytes. Pass conversion_sources to those jobs as a file"
+        )
+    if args.compile_matrix is not None or args.github_output is not None or args.github_summary is not None:
+        from .orchestrator_outputs import plan_outputs
+
+        planned = plan_outputs(result)
+        if args.compile_matrix is not None:
+            args.compile_matrix.write_text(f"{planned.compile_matrix}\n", encoding="utf-8")
+        _append_job_outputs(planned.outputs, args.github_output, planned.summary, args.github_summary)
+        return 0
     print(json.dumps(result, sort_keys=True, separators=(",", ":")))
     return 0
 
@@ -806,6 +869,20 @@ def _check_main_merge(args: argparse.Namespace) -> int:
     return 0
 
 
+def _append_job_outputs(
+    outputs: dict[str, str],
+    outputs_path: Path | None,
+    summary: list[str],
+    summary_path: Path | None,
+) -> None:
+    if outputs_path is not None:
+        with outputs_path.open("a", encoding="utf-8") as stream:
+            stream.writelines(f"{name}={value}\n" for name, value in outputs.items())
+    if summary_path is not None:
+        with summary_path.open("a", encoding="utf-8") as stream:
+            stream.writelines(f"{line}\n" for line in summary)
+
+
 def _authorize_runner_matrix(args: argparse.Namespace) -> int:
     try:
         matrix = json.loads(args.matrix.read_text(encoding="utf-8"))
@@ -815,6 +892,14 @@ def _authorize_runner_matrix(args: argparse.Namespace) -> int:
     if not isinstance(matrix, dict) or not isinstance(vulcan_spec, dict):
         raise ModelRegistryError("runner authorization inputs must be JSON objects")
     result = authorize_runner_matrix(matrix, vulcan_spec, repository=args.repository_name)
+    github_output = getattr(args, "github_output", None)
+    github_summary = getattr(args, "github_summary", None)
+    if github_output is not None or github_summary is not None:
+        from .orchestrator_outputs import authorization_outputs
+
+        outputs, summary = authorization_outputs(result)
+        _append_job_outputs(outputs, github_output, summary, github_summary)
+        return 0
     print(json.dumps(result, sort_keys=True, separators=(",", ":")))
     return 0
 
@@ -1287,6 +1372,8 @@ def _main(argv: Sequence[str] | None, *, author_safe: bool) -> int:
             return _dataset_names(args)
         if args.command == "example-apps":
             return _example_apps(args)
+        if args.command == "paper-links":
+            return _paper_links(args)
         if args.command == "plan-stages":
             return _plan_stages(args)
         if args.command == "plan-promoted-benchmarks":
