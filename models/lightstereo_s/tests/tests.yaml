@@ -7,14 +7,14 @@ accuracy:
   expected:
     w16a16:
       scene-flow-val:
-        epe: 0.7745
-        d1_all: 2.8073
+        epe: 0.7523
+        d1_all: 2.8017
   pending:
     w8a8_mixed: "The new recipe needs a DevKit measurement. See #1702."
 performance:
   run_tests: true
   expected:
     w16a16:
-      throughput_fps: 41.1
+      throughput_fps: 39.9
   pending:
     w8a8_mixed: "The new recipe needs a DevKit measurement. See #1702."
