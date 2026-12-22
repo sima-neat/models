@@ -1,44 +1,14 @@
-"""Build LightGlue's matcher for the MLA from the converted weights, export it and check it.
+"""Rebuild LightGlue's matcher as 4D [1, C, 1, 512] MLA operations with folded rotary projections and export to ONNX.
 
-The rebuilt matcher runs LightGlue's nine transformer layers and its final match assignment on two images' 512
-keypoints as 4D, batch-one operations on [1, C, 1, 512] tensors, one per image, and returns the soft assignment: the
-probability that keypoint i of image 0 matches keypoint j of image 1, the exponential of the log assignment LightGlue
-extracts its matches from. Every layer runs, since early stopping and keypoint pruning are off, so the graph is
-static. Each rewrite is exact and spares the compiler data movement:
-
-- each Linear runs as a 1x1 convolution, and attention runs per head as [1, 64, heads, 512] Einsums with the softmax
-  over keys on axis 1, as SuperGlue's matcher does;
-- self attention's rotary encoding is folded into its query and key weights, and the power-of-two attention and
-  similarity scales into the weights before them;
-- the all-zero masks transformers adds are left out, since every keypoint is real.
-
-The export check compares the ONNX's assignment with transformers' own matcher on seeded synthetic pairs.
-compile.py calls export_matcher. To get the FP32 ONNX on a host, run:
-
-    python models/lightglue_superpoint/scripts/surgery.py --weights weights.pth --output model.onnx
+convert.py calls prepare_model and verifies parity. compile.py and quantize.py import interface constants.
 """
 
-import argparse
 import math
-import re
-from collections import defaultdict
-from pathlib import Path
 
 import numpy as np
-import onnx
-from calibration import (
-    DESCRIPTOR_DIM,
-    ENCODING_DIM,
-    IMAGE_HEIGHT,
-    IMAGE_WIDTH,
-    KEYPOINT_PROJECTION,
-    KEYPOINTS,
-    MATCH_THRESHOLD,
-    encoding,
-    matches,
-    normalized,
-)
-from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
+from calibration import DESCRIPTOR_DIM, ENCODING_DIM, KEYPOINT_PROJECTION, KEYPOINTS, MATCH_THRESHOLD
+from model_registry.dependencies import onnx_opset_version
+from model_utils.onnx_graph import fold_constants
 
 # LightGlueConfig of ETH-CVG/lightglue_superpoint, which convert.py checks config.json against, with early stopping
 # and keypoint pruning off. config validation rejects the integer -1, so they are floats.
@@ -63,56 +33,47 @@ INPUTS = {
     "encoding1": [1, ENCODING_DIM, 1, KEYPOINTS],
     "descriptors1": [1, DESCRIPTOR_DIM, 1, KEYPOINTS],
 }
-# assignment[0, j, 0, i] scores image-0 keypoint i against image-1 keypoint j; channels-last, the application reads
+# assignment[0, j, 0, i] scores image-0 keypoint i against image-1 keypoint j. Channels-last, the application reads
 # it as [i, j].
 OUTPUT = {"assignment": [1, KEYPOINTS, 1, KEYPOINTS]}
-INTERFACE = {**INPUTS, **OUTPUT}
-SEEDS = range(123, 128)
-# The operations a W8A8 build can run in BF16: each region's operations by the names the export gives them, and how
-# many the matcher's nine layers of self and cross attention on two images have.
-BF16_REGIONS = {
-    # Each attention's query-key product, softmax over the keys and weighted sum of the values.
-    "attention": (r"/layers\.\d+/(self|cross)_attention(_1)?/(Einsum|Softmax|Einsum_1)", 108),
-    # The hidden state: every residual sum after a self or cross attention's MLP.
-    "residual": (r"/layers\.\d+/Add(_\d+)?", 36),
-}
-# Operations that move values without computing: a region ends at the first other operation that reads it.
-LAYOUT_OPS = {"Reshape", "Transpose", "Split", "Concat", "Slice"}
 
 
-def validate_export(path):
-    model = onnx.load(path, load_external_data=False)
-    onnx.checker.check_model(model)
-    require_onnx_opset_version(model)
-    values = [*model.graph.input, *model.graph.output]
-    if [value.name for value in values] != list(INTERFACE):
-        raise ValueError(f"Expected inputs and outputs {list(INTERFACE)}")
-    for value in values:
-        tensor = value.type.tensor_type
-        shape = [d.dim_value for d in tensor.shape.dim]
-        if tensor.elem_type != onnx.TensorProto.FLOAT or shape != INTERFACE[value.name]:
-            raise ValueError(f"Unexpected dtype or shape for {value.name}")
-    if any(tensor.data_location == onnx.TensorProto.EXTERNAL for tensor in model.graph.initializer):
-        raise ValueError("This conversion workflow requires one self-contained ONNX file")
-    dynamic = sorted({node.op_type for node in model.graph.node if node.op_type in {"Shape", "Size", "If", "Loop"}})
-    if dynamic:
-        raise ValueError(f"The folded export still computes shapes or control flow: {dynamic}")
-
-
-def load_lightglue(weights):
-    """transformers' LightGlue with the converted matcher weights. The converted weights leave out SuperPoint, so only
-    its keypoint detector stays unloaded."""
+def prepare_model(checkpoint, output_dir):
+    """Export the rebuilt matcher of the checkpoint to model.onnx in output_dir and return its path."""
     import torch
+
+    torch.set_num_threads(4)
+    graph = output_dir / "model.onnx"
+    matcher = build_matcher(load_lightglue(checkpoint))
+    torch.onnx.export(
+        matcher,
+        tuple(torch.zeros(shape) for shape in INPUTS.values()),
+        str(graph),
+        input_names=list(INPUTS),
+        output_names=list(OUTPUT),
+        opset_version=onnx_opset_version(),
+        do_constant_folding=True,
+        dynamo=False,
+    )
+    fold_constants(graph)
+
+    return graph
+
+
+def load_lightglue(checkpoint):
+    """transformers' LightGlue with the checkpoint's weights, SuperPoint's included, though only the matcher is
+    exported."""
+    from safetensors.torch import load_file
     from transformers import LightGlueConfig, LightGlueForKeypointMatching
 
     config = LightGlueConfig(**CONFIG)
     config._attn_implementation = "eager"
     model = LightGlueForKeypointMatching(config)
-    missing, unexpected = model.load_state_dict(torch.load(weights, weights_only=True), strict=False)
-    if unexpected or any(not name.startswith("keypoint_detector.") for name in missing):
-        raise ValueError(f"weights.pth does not hold LightGlue's matcher: missing {missing}, unexpected {unexpected}")
+    missing, unexpected = model.load_state_dict(load_file(str(checkpoint)), strict=False)
+    if missing or unexpected:
+        raise ValueError(f"{checkpoint.name} does not hold LightGlue: missing {missing}, unexpected {unexpected}")
     projection = model.positional_encoder.projector.weight.detach().numpy()
-    # The CPU encoding uses calibration's copy of the positional encoder's projection; it must be the checkpoint's.
+    # The CPU encoding uses calibration's copy of the positional encoder's projection. It must match the checkpoint's.
     if not np.array_equal(projection, KEYPOINT_PROJECTION):
         raise ValueError("calibration.KEYPOINT_PROJECTION differs from the checkpoint's positional encoder projection")
     return model.eval()
@@ -127,8 +88,11 @@ def rotation(rotate_half, head_dim):
     matrix = rotate_half(torch.eye(head_dim, dtype=torch.float64)).T
     channels = torch.arange(1, head_dim + 1, dtype=torch.float64)
     ones = torch.ones(head_dim, dtype=torch.float64)
-    if (not torch.equal(matrix.abs().sum(0), ones) or not torch.equal(matrix.abs().sum(1), ones)
-            or not torch.equal(matrix @ channels, rotate_half(channels))):
+    if (
+        not torch.equal(matrix.abs().sum(0), ones)
+        or not torch.equal(matrix.abs().sum(1), ones)
+        or not torch.equal(matrix @ channels, rotate_half(channels))
+    ):
         raise ValueError("transformers' rotate_half is not a fixed signed permutation of each head's channels")
     return matrix.float()
 
@@ -157,7 +121,7 @@ def build_matcher(lightglue):
         return layer
 
     def split(tensor):
-        # [1, heads*64, 1, N] -> [1, 64, heads, N]; channel h*64+d is head h, as transformers splits heads.
+        # [1, heads*64, 1, N] -> [1, 64, heads, N]. Channel h*64+d is head h, as transformers splits heads.
         return tensor.reshape(1, heads, head_dim, KEYPOINTS).transpose(1, 2)
 
     class Attention(nn.Module):
@@ -166,7 +130,7 @@ def build_matcher(lightglue):
         def __init__(self, attention):
             super().__init__()
             if not math.log2(attention.scaling).is_integer():
-                raise ValueError(f"The attention scale {attention.scaling} is no power of two; folding it is inexact")
+                raise ValueError(f"The attention scale {attention.scaling} is no power of two, folding it is inexact")
             self.query = conv(attention.q_proj, attention.scaling)
             self.key = conv(attention.k_proj)
             self.value = conv(attention.v_proj)
@@ -198,9 +162,8 @@ def build_matcher(lightglue):
             return query, key
 
     class Perceptron(nn.Module):
-        """LightGlueMLP: fc1, the layer norm over each keypoint's channels, GELU and fc2. GELU is written as
-        0.5 x (1 + erf(x / sqrt(2))) with a multiply by 1 / sqrt(2), the form the compiler matches as one GELU; torch's
-        own export divides by sqrt(2) instead."""
+        """LightGlueMLP: fc1, layer norm over each keypoint's channels, GELU and fc2. GELU is written with a multiply
+        by 1 / sqrt(2) so the compiler matches one GELU rather than torch's default division by sqrt(2)."""
 
         def __init__(self, mlp):
             super().__init__()
@@ -228,8 +191,10 @@ def build_matcher(lightglue):
             hidden0 = hidden0 + self.self_mlp(torch.cat([hidden0, self.self_attention(hidden0, hidden0, *rotary0)], 1))
             hidden1 = hidden1 + self.self_mlp(torch.cat([hidden1, self.self_attention(hidden1, hidden1, *rotary1)], 1))
             attended0, attended1 = self.cross_attention(hidden0, hidden1), self.cross_attention(hidden1, hidden0)
-            return (hidden0 + self.cross_mlp(torch.cat([hidden0, attended0], 1)),
-                    hidden1 + self.cross_mlp(torch.cat([hidden1, attended1], 1)))
+            return (
+                hidden0 + self.cross_mlp(torch.cat([hidden0, attended0], 1)),
+                hidden1 + self.cross_mlp(torch.cat([hidden1, attended1], 1)),
+            )
 
     class Matcher(nn.Module):
         def __init__(self):
@@ -253,173 +218,12 @@ def build_matcher(lightglue):
             matchability0 = torch.sigmoid(self.matchability(hidden0))
             matchability1 = torch.sigmoid(self.matchability(hidden1)).reshape(1, KEYPOINTS, 1, 1)
             # LightGlue's log assignment is log_softmax over j + log_softmax over i + log sigmoid of each keypoint's
-            # matchability; its exponential is this product, which stays in [0, 1].
+            # matchability. Its exponential is this product, which stays in [0, 1].
             return torch.softmax(similarity, 1) * torch.softmax(similarity, 3) * matchability0 * matchability1
 
     return Matcher().eval()
 
 
-def sample_pair(seed):
-    """Two images' keypoints for one seed: image 1 sees most of image 0's keypoints, shifted and with noisy descriptors,
-    in another order, so the pair has many true matches as well as unmatched keypoints."""
-    rng = np.random.default_rng(seed)
-    size = np.asarray([IMAGE_WIDTH, IMAGE_HEIGHT], np.float64)
-    pixels0 = rng.uniform(0, 1, (KEYPOINTS, 2)) * size
-    descriptors0 = rng.normal(0, 1, (KEYPOINTS, DESCRIPTOR_DIM))
-    order = rng.permutation(KEYPOINTS)
-    shared = order[: KEYPOINTS * 3 // 4]
-    pixels1 = rng.uniform(0, 1, (KEYPOINTS, 2)) * size
-    descriptors1 = rng.normal(0, 1, (KEYPOINTS, DESCRIPTOR_DIM))
-    pixels1[: len(shared)] = np.clip(pixels0[shared] + rng.normal(0, 2, (len(shared), 2)) + [12.0, -7.0], 0, size - 1)
-    descriptors1[: len(shared)] = descriptors0[shared] + rng.normal(0, 0.3, (len(shared), DESCRIPTOR_DIM))
-    pair = []
-    for pixels, descriptors in ((pixels0, descriptors0), (pixels1, descriptors1)):
-        descriptors /= np.linalg.norm(descriptors, axis=1, keepdims=True)  # SuperPoint's descriptors are unit length
-        pair.append((pixels.astype(np.float32), descriptors.astype(np.float32)))
-    return pair
-
-
-def onnx_inputs(pair):
-    """A pair's ONNX inputs: each image's [512, C] encoding and descriptors as [1, C, 1, 512]."""
-    arrays = []
-    for pixels, descriptors in pair:
-        arrays += [encoding(normalized(pixels)), descriptors]
-    return {name: np.ascontiguousarray(array.T[None, :, None]) for name, array in zip(INPUTS, arrays)}
-
-
 def assignment_matrix(output):
     """The ONNX's [1, j, 1, i] assignment as the matrix with image-0 keypoints as rows."""
     return np.asarray(output).reshape(KEYPOINTS, KEYPOINTS).T
-
-
-def compare_assignment(expected, actual):
-    """The exported assignment must equal transformers' to float32 rounding and give the same matches; a pair whose
-    assignment sits at the threshold may fall either side, so 1% of the matches may differ."""
-    if actual.shape != expected.shape or not np.isfinite(actual).all():
-        raise ValueError(f"Unexpected or non-finite assignment: {actual.shape} vs {expected.shape}")
-    np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-3, err_msg="assignment")
-    reference = {tuple(row) for row in matches(expected).tolist()}
-    exported = {tuple(row) for row in matches(actual).tolist()}
-    if len(reference) < KEYPOINTS // 4:
-        raise ValueError(f"transformers found only {len(reference)} matches in a pair built to have hundreds")
-    if len(reference ^ exported) > len(reference) // 100:
-        raise ValueError(f"The export matches {len(exported)} pairs and transformers {len(reference)}; "
-                         f"{len(reference ^ exported)} differ")
-
-
-def fold_constants(path):
-    from onnxsim import simplify
-
-    model, valid = simplify(onnx.load(path), perform_optimization=False)
-    if not valid:
-        raise RuntimeError("onnxsim could not validate the folded LightGlue export")
-    onnx.save(model, path)
-
-
-def _first_operations(readers, value):
-    """The operations that read value, looking through layout operations."""
-    operations = []
-    for reader in readers[value]:
-        if reader.op_type in LAYOUT_OPS:
-            for output in reader.output:
-                operations.extend(_first_operations(readers, output))
-        else:
-            operations.append(reader)
-    return operations
-
-
-def precision_marks(model, regions):
-    """Return the precision to annotate after each operation, by name: bfloat16 for the regions' operations and int8
-    for the operations that first read their results.
-
-    The compiler gives an annotation's precision to the operation producing its input, and each later operation takes
-    the precision its inputs share, so an int8 mark on each first reader ends a region.
-    """
-    readers = defaultdict(list)
-    for node in model.graph.node:
-        for value in node.input:
-            readers[value].append(node)
-    promoted = {}
-    for region in regions:
-        pattern, count = BF16_REGIONS[region]
-        operations = [node for node in model.graph.node if re.fullmatch(pattern, node.name)]
-        if len(operations) != count:
-            raise ValueError(f"expected {count} {region} operations in the export, found {len(operations)}")
-        promoted.update({node.name: node for node in operations})
-    marks = dict.fromkeys(promoted, "bfloat16")
-    for node in promoted.values():
-        for reader in _first_operations(readers, node.output[0]):
-            marks.setdefault(reader.name, "int8")
-    return marks
-
-
-def annotate_bf16_regions(source, output, regions):
-    """Write the export with the regions' operations marked BF16 for the compiler; return the marks per precision.
-
-    ONNX Runtime cannot run the annotated graph, so numerical fidelity keeps comparing against the source.
-    """
-    model = onnx.load(source)
-    marks = precision_marks(model, regions)
-    nodes = []
-    for node in model.graph.node:
-        nodes.append(node)
-        if node.name in marks:
-            value = node.output[0]
-            node.output[0] = f"{value}/unannotated"
-            nodes.append(onnx.helper.make_node(
-                "AnnotatePrecision", [node.output[0]], [value], name=f"{node.name}/AnnotatePrecision",
-                domain="ai.sima", precision=marks[node.name],
-            ))
-    del model.graph.node[:]
-    model.graph.node.extend(nodes)
-    model.opset_import.append(onnx.helper.make_opsetid("ai.sima", 1))
-    onnx.checker.check_model(model)
-    onnx.save(model, output)
-    return {precision: list(marks.values()).count(precision) for precision in ("bfloat16", "int8")}
-
-
-def export_matcher(weights, output):
-    """Export the rebuilt matcher to output and require its assignment to follow transformers' matcher."""
-    import onnxruntime as ort
-    import torch
-
-    torch.set_num_threads(4)
-    lightglue = load_lightglue(weights)
-    matcher = build_matcher(lightglue)
-    example = tuple(torch.from_numpy(value) for value in onnx_inputs(sample_pair(SEEDS.start)).values())
-    torch.onnx.export(
-        matcher, example, str(output), input_names=list(INPUTS), output_names=list(OUTPUT),
-        opset_version=onnx_opset_version(), do_constant_folding=True, dynamo=False,
-    )
-    fold_constants(output)
-    validate_export(output)
-
-    # transformers' own matcher keeps its log assignment in the last match assignment layer's output.
-    captured = {}
-    lightglue.match_assignment_layers[-1].register_forward_hook(
-        lambda module, inputs, scores: captured.update(scores=scores))
-    session = ort.InferenceSession(str(output), providers=["CPUExecutionProvider"])
-    for seed in SEEDS:
-        pair = sample_pair(seed)
-        (pixels0, descriptors0), (pixels1, descriptors1) = pair
-        with torch.inference_mode():
-            lightglue._match_image_pair(torch.from_numpy(np.stack([pixels0, pixels1]))[None],
-                                        torch.from_numpy(np.stack([descriptors0, descriptors1]))[None],
-                                        IMAGE_HEIGHT, IMAGE_WIDTH, mask=torch.ones((1, 2, KEYPOINTS)))
-        expected = captured["scores"][0, :-1, :-1].exp().numpy()
-        compare_assignment(expected, assignment_matrix(session.run(None, onnx_inputs(pair))[0]))
-    print(f"Seeded-pair transformers/ONNX assignment and match check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}: "
-          f"{output}", flush=True)
-    return output
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--weights", type=Path, required=True, help="the converted weights.pth")
-    parser.add_argument("--output", type=Path, required=True, help="the ONNX to write")
-    args = parser.parse_args()
-    export_matcher(args.weights.resolve(), args.output.resolve())
-
-
-if __name__ == "__main__":
-    main()

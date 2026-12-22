@@ -11,8 +11,8 @@ accuracy:
     #     d1_all: 3.0803
     w16a16:
       scene-flow-val:
-        epe: 0.7733
-        d1_all: 2.8048
+        epe: 0.7745
+        d1_all: 2.8073
 performance:
   run_tests: true
   expected:

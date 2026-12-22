@@ -60,12 +60,18 @@ browserHtml = browserHtml
   .replace('src="config.js"', `src="${configFile}"`)
   .replace('src="app.js"', `src="app.${revision}.js"`)
   .replace('</head>', `${modules.map((asset) => `  <link rel="modulepreload" href="${asset}.${revision}.js">`).join('\n')}\n</head>`);
+if (config.deploymentEnvironment === 'production') {
+  // Search engines and link previews read hidden HTML, so the staging notice would describe the official page.
+  const releaseNotice = /\s*<aside id="release-notice"[\s\S]*?<\/aside>/;
+  if (!releaseNotice.test(browserHtml)) {
+    throw new Error('index.html no longer holds <aside id="release-notice">; update the production step in assemble-portal.mjs');
+  }
+  browserHtml = browserHtml.replace(releaseNotice, '');
+}
 writeFileSync(join(output, 'index.html'), browserHtml);
 
-// Repository data the page reads beside the registry API. api.js fetches each file by its unfingerprinted
-// name: the order each multi-component model runs in, the scores each source model's authors published, the name
-// of each dataset, and the example application of each model, all built from the repository by the registry
-// tooling, and the browser's licenses.json, shipped as authored.
+// api.js requests these files by their original names. The registry exports component order,
+// measured baselines, dataset names and example applications. The browser supplies licenses.json.
 const apiModule = join(output, `api.${revision}.js`);
 let apiSource = readFileSync(apiModule, 'utf8');
 function shipModelData(name, write) {

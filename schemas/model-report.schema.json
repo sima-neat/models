@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://neat.sima.ai/schemas/model-report.schema.json",
   "title": "SiMa Neat model report",
-  "description": "A model's composed or independent-component performance, or its accuracy on each dataset it evaluates, written by tools/model_report from Neat Core's results. tools/model_report/metrics.json names each metric's unit and direction.",
+  "description": "A model's composed performance, with each component measured alone when it has several, or its independent-component performance, or its accuracy on each dataset it evaluates, written by tools/model_report from Neat Core's results. tools/model_report/metrics.json names each metric's unit and direction.",
   "type": "object",
   "required": ["schema", "schema_version", "stage", "runtime"],
   "properties": {
@@ -38,11 +38,20 @@
           "propertyNames": {"pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"},
           "additionalProperties": {
             "type": "object",
+            "description": "A component of the whole model. metrics, workload and telemetry, given together, measure the component alone, beside the whole-model metrics.",
             "required": ["execution_plan", "mla_layer_stats", "mla_stage_stats"],
             "properties": {
               "execution_plan": {"type": "object"},
               "mla_layer_stats": {"$ref": "#/$defs/mla_layer_stats"},
-              "mla_stage_stats": {"$ref": "#/$defs/mla_stage_stats"}
+              "mla_stage_stats": {"$ref": "#/$defs/mla_stage_stats"},
+              "metrics": {"$ref": "#/$defs/metrics"},
+              "workload": {"type": "string", "minLength": 1},
+              "telemetry": {"type": "object"}
+            },
+            "dependentRequired": {
+              "metrics": ["workload", "telemetry"],
+              "workload": ["metrics", "telemetry"],
+              "telemetry": ["metrics", "workload"]
             },
             "additionalProperties": false
           }
