@@ -19,6 +19,7 @@ upstream:
   repository: https://github.com/google-ai-edge/mediapipe
   # MediaPipe v0.8.9, whose tree holds the TFLite that conversion.source copies.
   revision: e6c19885c6d3c6f410c730952aeed2852790d306
+  paper_url: https://arxiv.org/abs/2206.11678
   model_card: https://developers.google.com/ml-kit/images/vision/pose-detection/pose_model_card.pdf
   derived_from: https://github.com/google-ai-edge/mediapipe/blob/e6c19885c6d3c6f410c730952aeed2852790d306/mediapipe/modules/pose_landmark/pose_landmark_heavy.tflite
 
@@ -54,7 +55,8 @@ build_profiles:
       model:
         parameters: {precision: w16a16}
 
-  # No w8a8: its DevKit COCO val2017 keypoint mAP is 0.000 (crop 1.25), 100% below the FP32 baseline, past the 8% limit.
+  # No w8a8: its DevKit COCO val2017 keypoint mAP is 0.000 against 0.2037 for the FP32 baseline, 100% below it and past
+  # the 8% limit. Both scored all 6,352 labelled people with crop 1.25 and three of the outputs.
   # Requantization mode tflite does not lift its landmark cosine to the 0.97 floor. quantize.py keeps its w8a8 branch.
   # w8a8:
   #   calibration_dataset: coco-2017-cal

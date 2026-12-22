@@ -163,6 +163,8 @@ def test_pose_clips_the_heatmap_window_at_the_border_and_leaves_landmarks_outsid
     records[1, :2] = [256.0, 100.0]
     records[2, :2] = [100.0, -4.0]
     records[3, :2] = [-4.0, 100.0]
+    # -2 / 4 truncates toward zero, as MediaPipe's cast does: column 0, whose window is refined.
+    records[4, :2] = [-2.0, 100.0]
     outputs = _outputs(records)
     outputs[3][:] = 80
 
@@ -171,6 +173,7 @@ def test_pose_clips_the_heatmap_window_at_the_border_and_leaves_landmarks_outsid
     # The corner's window holds cells 0 to 3, whose mean is 1.5.
     np.testing.assert_allclose(pose.landmarks[0, :2], [6, 6])
     np.testing.assert_allclose(pose.landmarks[1:4, :2], [[256, 100], [100, -4], [-4, 100]])
+    np.testing.assert_allclose(pose.landmarks[4, :2], [6, 25 * 4])
 
 
 def test_pose_returns_the_segmentation_as_probabilities(load_script: Callable[[str], ModuleType]) -> None:
