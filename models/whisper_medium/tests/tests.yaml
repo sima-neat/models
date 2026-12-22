@@ -17,4 +17,5 @@ performance:
   run_tests: true
   expected:
     w8a16:
-      rtfx: 17.5
+      # Measured on fleurs-ja-jp-test (was 17.5 on fleurs-en-us-test).
+      rtfx: 13.1
