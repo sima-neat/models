@@ -328,7 +328,7 @@ tasks, and may hold other known accuracy metrics. The files list these today:
 | ADE20K | semantic segmentation | `miou` |
 | DAVIS 2017 | video object segmentation | `jf_mean`, `j_mean`, `f_mean` |
 | DOTA v1.0 | oriented object detection | `dota_obb_map50` |
-| FLEURS | automatic speech recognition | `wer` |
+| FLEURS English | automatic speech recognition | `wer` |
 | FLEURS Japanese | automatic speech recognition | `cer` |
 | GSM8K | text generation | `gsm8k_exact_match` |
 | HPatches | feature point detection | `keypoint_repeatability`, `homography_accuracy` |
