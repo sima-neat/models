@@ -25,9 +25,9 @@ from afe.ir.tensor_type import ScalarType
 from afe.load.importers.general_importer import onnx_source
 from calibration import CLASSES, calibration_samples, fidelity_names, preprocess_image
 from model_inputs.images import read_images
-from model_registry.compile_script import compiler_log_level, component_parameters, parse_arguments, read_mpk_manifest
-from model_registry.fidelity import compare_with_onnx, write_fidelity_report
 from model_registry.model import load_model as load_metadata
+from model_utils.compile import compiler_log_level, component_parameters, parse_arguments, read_mpk_manifest
+from model_utils.fidelity import compare_with_onnx, write_fidelity_report
 from sima_utils.data.data_generator import DataGenerator
 
 LOG = logging.getLogger("regnet_y_800mf.compile")
@@ -140,9 +140,8 @@ def main() -> int:
     # The compiler's imports already give the root logger a handler, which a plain basicConfig would keep.
     logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s", force=True)
 
-    compile_model(
-        arguments.model, arguments.output_dir, arguments.build_profile, arguments.dataset, arguments.fidelity_dataset
-    )
+    (source,) = arguments.models
+    compile_model(source, arguments.output_dir, arguments.build_profile, arguments.dataset, arguments.fidelity_dataset)
     return 0
 
 
