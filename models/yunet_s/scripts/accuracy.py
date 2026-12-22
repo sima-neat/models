@@ -1,9 +1,10 @@
 """Score YuNet-s's faces on the WIDER FACE validation split's easy, medium and hard subsets on a DevKit.
 
 See docs/getting-started.md for DevKit setup. Neat letterboxes each image to 640x640 with zero padding and BGR pixel
-values. The class decodes the 12 raw head maps as OpenCV's FaceDetectorYN does, keeps faces by NMS at OpenCV Zoo's YuNet
-settings and maps them back through the letterbox. Boxes are rounded to 0.1 pixel and scores to three decimals, as
-OpenCV Zoo does, and scored with the official WIDER FACE evaluation.
+values; an image over 4096 pixels on a side first shrinks on the host by the smallest whole factor that fits. The class
+decodes the 12 raw head maps as OpenCV's FaceDetectorYN does, keeps faces by NMS at OpenCV Zoo's YuNet settings and
+maps them back through the letterbox. Boxes are rounded to 0.1 pixel and scores to three decimals, as OpenCV Zoo does,
+and scored with the official WIDER FACE evaluation.
 
 The evaluation is ported from OpenCV Zoo's tools/eval/datasets/widerface.py (opencv/opencv_zoo at
 48b10fa505aeb51fbd127fc60a5c660040e823b7, Apache-2.0), a Python port of the official MATLAB evaluation. It keeps that

@@ -43,7 +43,7 @@ class YunetS:
     SCORE_THRESHOLD = 0.3
     NMS_THRESHOLD = 0.45
     TOP_K = 5000
-    # Neat resizes images up to this wide and tall.
+    # Neat resizes images up to this wide and tall. frame_tensor() shrinks a larger one first.
     MAX_SOURCE_SIDE = 4096
 
     def __init__(
@@ -109,8 +109,12 @@ class YunetS:
         if frame_rgb.dtype != np.uint8 or frame_rgb.ndim != 3 or frame_rgb.shape[2] != 3 or 0 in frame_rgb.shape:
             raise ValueError(f"expected an HxWx3 uint8 RGB frame, got {frame_rgb.dtype} {list(frame_rgb.shape)}")
 
+        width, height = self.source_size(frame_rgb.shape[1], frame_rgb.shape[0])
+        if (height, width) != frame_rgb.shape[:2]:
+            # Averaging whole blocks of pixels keeps the view and stays close to resizing the original once.
+            frame_rgb = cv2.resize(frame_rgb, (width, height), interpolation=cv2.INTER_AREA)
+
         # Neat sizes its preprocessing buffers to the frame capacity set in the constructor.
-        height, width = frame_rgb.shape[:2]
         if width > self.max_frame_width or height > self.max_frame_height:
             raise ValueError(
                 f"frame {width}x{height} exceeds the configured {self.max_frame_width}x{self.max_frame_height}"
@@ -126,13 +130,25 @@ class YunetS:
         """Decode the MPK's head maps and map the faces back through Neat's letterbox to the width x height frame."""
         faces = self.decode([output.to_numpy(copy=True) for output in outputs])
 
-        # Neat scales the longer side to INPUT_SIZE, rounds the shorter side up and centers the image, with an odd
-        # padding pixel on the right or bottom.
-        longest = max(width, height)
-        resized_width, resized_height = (-(-side * self.INPUT_SIZE // longest) for side in (width, height))
+        # Neat letterboxes the frame as frame_tensor() hands it over. It scales the longer side to INPUT_SIZE, rounds
+        # the shorter side up and centers the image, with an odd padding pixel on the right or bottom.
+        source_width, source_height = self.source_size(width, height)
+        longest = max(source_width, source_height)
+        resized_width, resized_height = (
+            -(-side * self.INPUT_SIZE // longest) for side in (source_width, source_height)
+        )
         left, top = (self.INPUT_SIZE - resized_width) // 2, (self.INPUT_SIZE - resized_height) // 2
+        faces = self.unletterbox(faces, self.INPUT_SIZE / longest, left, top)
 
-        return self.unletterbox(faces, self.INPUT_SIZE / longest, left, top)
+        # Undo frame_tensor()'s shrink of a frame over MAX_SOURCE_SIDE on each axis.
+        scale = np.array([width / source_width, height / source_height])
+        return Faces(faces.boxes * np.tile(scale, 2), faces.scores, faces.landmarks * scale)
+
+    @classmethod
+    def source_size(cls, width: int, height: int) -> tuple[int, int]:
+        """The size frame_tensor() hands Neat: a frame over MAX_SOURCE_SIDE shrinks by the smallest whole factor."""
+        factor = -(-max(width, height) // cls.MAX_SOURCE_SIDE)
+        return max(width // factor, 1), max(height // factor, 1)
 
     @classmethod
     def decode(cls, heads: Sequence[np.ndarray]) -> Faces:
@@ -209,8 +225,8 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(f"could not read image: {args.input}")
 
     frame = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-    # Size Neat's input buffer to this image.
-    height, width = frame.shape[:2]
+    # Size Neat's input buffer to this image as frame_tensor() hands it over.
+    width, height = YunetS.source_size(frame.shape[1], frame.shape[0])
 
     try:
         detector = YunetS(args.model_package_dir, max_frame_width=width, max_frame_height=height)

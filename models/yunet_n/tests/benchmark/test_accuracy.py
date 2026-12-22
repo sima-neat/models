@@ -193,6 +193,27 @@ def test_faces_return_to_frame_pixels_through_neats_letterbox(
     np.testing.assert_allclose(faces.landmarks, [[[(320 - left) / gain, (160 - top) / gain]] * 5])
 
 
+def test_a_frame_over_neats_source_limit_shrinks_first_and_faces_return_to_frame_pixels(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    inference = load_script("inference")
+    heads = _heads(inference.YunetN, {(8, 20 * 80 + 40): (0.9, [0.0, 0.0, np.log(4.0), np.log(4.0)])})
+    received = []
+    monkeypatch.setattr(inference, "pyneat", _pyneat(lambda frame: received.append(frame.shape) or heads))
+    model = inference.YunetN(_package(tmp_path), max_frame_width=4096, max_frame_height=4096)
+
+    # A 1024x5541 WIDER FACE image halves to 512x2770, which Neat fits at 640/2770 with 260 columns of padding on the
+    # left; the faces then scale back by 1024/512 across and 5541/2770 down.
+    faces = model.infer(np.zeros((5541, 1024, 3), np.uint8))
+
+    assert received == [(2770, 512, 3)]
+    gain, (scale_x, scale_y) = 640 / 2770, (1024 / 512, 5541 / 2770)
+    np.testing.assert_allclose(
+        faces.boxes, [[(304 - 260) / gain * scale_x, 144 / gain * scale_y, 32 / gain * scale_x, 32 / gain * scale_y]]
+    )
+    np.testing.assert_allclose(faces.landmarks, [[[(320 - 260) / gain * scale_x, 160 / gain * scale_y]] * 5])
+
+
 def test_queued_predictions_match_synchronous_infer(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
 ) -> None:
