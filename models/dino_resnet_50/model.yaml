@@ -17,6 +17,7 @@ license:
 upstream:
   repository: https://github.com/facebookresearch/dino
   revision: 7c446df5b9f45747937fb0d72314eb9f7b66930a
+  paper_url: https://arxiv.org/abs/2104.14294
 
 # facebookresearch/dino publishes its checkpoints only on dl.fbaipublicfiles.com. The checkpoint is torchvision's
 # resnet50 state dict without the classifier. This package takes 224x224, stretched, with ImageNet's normalization.
@@ -70,13 +71,18 @@ performance: {}
 # facebookresearch/dino's k-NN top-1 classifies each val image against the ImageNet-1k train set after a 256 resize
 # and a 224x224 center crop, while this package scores leave-one-out k-NN over 5,000 val images of 100 classes, each
 # stretched to 224x224, so it is kept below and not shown. No build measures the linear top-1.
-# scripts/fp32_baseline_accuracy.py measures the FP32 baseline on this package's own inputs instead.
+# scripts/baseline_accuracy.py measures the FP32 baseline on this package's own inputs instead.
 reference_metrics:
-- origin: fp32_baseline
-  script: scripts/fp32_baseline_accuracy.py
-  dataset: {id: imagenet-2012, split: val}
-  conditions: FP32 ONNX on ONNX Runtime CPU; 224x224 antialiased bilinear stretch; leave-one-out k-NN on the class embedding with cosine similarity, 20 neighbours and temperature 0.07; 5,000 images, all 50 of 100 classes drawn with seed 0
-  metrics: {knn_top1_accuracy: 0.8002}
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: imagenet-2012
+    split: val
+  conditions: FP32 ONNX Runtime, 5000 samples, 224x224 antialiased bilinear stretch;
+    leave-one-out k-NN on the class embedding with cosine similarity, 20 neighbours
+    and temperature 0.07; 100 whole classes drawn with the shared seed
+  metrics:
+    knn_top1_accuracy: 0.8002
 - source: https://github.com/facebookresearch/dino/blob/7c446df5b9f45747937fb0d72314eb9f7b66930a/README.md
   dataset: {id: imagenet-2012, split: val}
   conditions: 256 bicubic shorter-side resize and 224x224 center crop; linear classifier on the frozen pooled embedding, trained on ImageNet-1k train

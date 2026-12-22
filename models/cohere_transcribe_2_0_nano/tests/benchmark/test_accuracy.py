@@ -1,21 +1,26 @@
-"""accuracy.py's scoring, the code that runs the model, and the published accuracy report."""
+"""Check Cohere transcription, the FP32 baseline, and the published accuracy report."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
+import sys
+import wave
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
 from model_inputs import fleurs, librispeech
 from model_registry.model_tests import measured_shortfalls
-from model_report.speech_transcript import STAGES, Step
+from model_report import speech_timing
 
 # The feature extractor settings of the pinned processor_config.json that the clip split reads.
-SPLIT = {"sampling_rate": 16000, "max_audio_clip_s": 35, "overlap_chunk_second": 5}
+SPLIT = {"sampling_rate": 16_000, "max_audio_clip_s": 35, "overlap_chunk_second": 5}
 # The pinned processor_config.json's prompt_template.
 PROMPT_TEMPLATE = [
     "▁",
@@ -31,8 +36,8 @@ def runtime_config(load_script) -> dict[str, Any]:
     """runtime_config.json of the w8a16 build profile, from surgery.py."""
     surgery = load_script("surgery")
     clip = surgery.Clip(mel_frames=3500, state_size=8192)
-    steps = surgery.Decoder(layers=4, heads=8, key_value_heads=4, head_size=128, max_tokens=512, vocabulary=16384)
-    return surgery.runtime_config(clip, steps, {"decoder_start_token_id": 13764, "eos_token_id": 3})
+    steps = surgery.Decoder(layers=4, heads=8, key_value_heads=4, head_size=128, max_tokens=512, vocabulary=16_384)
+    return surgery.runtime_config(clip, steps, {"decoder_start_token_id": 13_764, "eos_token_id": 3})
 
 
 def test_accuracy_meets_its_expected_values(accuracy: dict[str, Any], model_dir: Path, build_profile: str) -> None:
@@ -41,10 +46,12 @@ def test_accuracy_meets_its_expected_values(accuracy: dict[str, Any], model_dir:
 
 def test_accuracy_scores_every_fleurs_recording(accuracy: dict[str, Any]) -> None:
     fleurs = accuracy["datasets"]["fleurs-en-us-test"]
+    assert fleurs["split"] == "test"
     assert fleurs["evaluated_samples"] == fleurs["available_samples"] == 647
 
 
 def test_accuracy_scores_the_declared_sample_of_librispeech(accuracy: dict[str, Any], declared_sample_scored) -> None:
+    assert accuracy["datasets"]["librispeech-val"]["split"] == "test-other"
     declared_sample_scored(accuracy, "librispeech-val", available=2939)
 
 
@@ -57,43 +64,37 @@ def test_accuracy_scores_each_dataset_with_the_shared_scorer(
     write_librispeech(
         tmp_path / "librispeech",
         {
-            f"1-2-{index:04d}.wav": (text, np.zeros(16000, "<i2"))
+            f"1-2-{index:04d}.wav": (text, np.full(16_000, round((index + 3) / 100 * 32768), "<i2"))
             for index, text in enumerate(["IT'S DONE", "GOOD NIGHT", "SEE YOU", "CLOSE THE DOOR"])
         },
     )
-    # The seeded draw of three skips the third LibriSpeech recording and leaves both FLEURS recordings.
-    transcripts = ["it is done", "good night", "see you", "close the door"]
-    if limit is not None:
-        del transcripts[2]
-    heard = iter(["good morning", "hello there world", *transcripts])
-    languages = []
+    # Each recording's amplitude identifies it even when the seeded sample skips a file.
+    transcripts = ["good morning", "hello there world", "it is done", "good night", "see you", "close the door"]
+    heard = []
 
-    class Transcriber:
-        def __init__(self, mpk, package, language):
-            languages.append(language)
+    class Transcriber(accuracy.CohereTranscribe_2_0_Nano):
+        def __init__(self, model_package_dir):
+            assert (model_package_dir / "model/runtime_config.json").samefile(runtime)
+            (archive,) = model_package_dir.glob("*_mpk.tar.gz")
+            assert archive.samefile(mpk)
+            self.runner = None
 
-        def __enter__(self):
-            return self
+        def transcribe(self, audio, *, language, on_stage_end):
+            assert len(audio) == 16_000 and language == "en"
+            position = round(float(audio[0]) * 100)
+            heard.append(position)
+            yield "partial"
+            yield transcripts[position - 1]
 
-        def __exit__(self, *_):
-            pass
-
-        def transcribe(self, audio):
-            assert len(audio) == 16000
-            yield Step(next(heard), dict.fromkeys(STAGES, 0.0), 0.0)
-
-    reported = {}
-
-    def from_accuracy(datasets):
-        # The report writer reads PyNeat's version, which a host lacks, so the test takes what the script hands it.
-        reported.update(datasets)
-        return SimpleNamespace(save=lambda _: None, document={"datasets": datasets})
-
-    monkeypatch.setattr(accuracy, "Transcriber", Transcriber)
-    monkeypatch.setattr(accuracy.model_report, "from_accuracy", from_accuracy)
+    monkeypatch.setattr(accuracy, "CohereTranscribe_2_0_Nano", Transcriber)
+    pyneat = SimpleNamespace(__version__="0.6.2", build_info=lambda: {"version": "0.6.2"})
+    monkeypatch.setitem(sys.modules, "pyneat", pyneat)
     mpk = tmp_path / "encoder_mpk.tar.gz"
     mpk.write_bytes(b"encoder")
-    (tmp_path / "runtime_config.json").write_text("{}")
+    profile = tmp_path / "profile" if limit is not None else tmp_path
+    runtime = profile / "model/runtime_config.json"
+    runtime.parent.mkdir(parents=True)
+    runtime.write_text("{}")
     arguments = [
         "--mpk",
         f"model={mpk}",
@@ -105,10 +106,13 @@ def test_accuracy_scores_each_dataset_with_the_shared_scorer(
         str(tmp_path),
     ]
     if limit is not None:
-        arguments.extend(["--limit", str(limit)])
+        arguments.extend(["--limit", str(limit), "--resources", str(profile)])
 
     status = accuracy.main(arguments)
 
+    assert status == 0
+    assert heard == ([1, 2, 3, 4, 5, 6] if limit is None else [1, 2, 3, 4, 6])
+    reported = json.loads((tmp_path / "model-report.json").read_text())["datasets"]
     result = reported["fleurs-en-us-test"]
     # One inserted word over four reference words, after both texts lose case and punctuation.
     assert result["metrics"]["wer"] == pytest.approx(0.25)
@@ -118,12 +122,11 @@ def test_accuracy_scores_each_dataset_with_the_shared_scorer(
     libri = reported["librispeech-val"]
     assert (libri["split"], libri["evaluated_samples"], libri["available_samples"]) == (
         "test-other",
-        len(transcripts),
+        4 if limit is None else 3,
         4,
     )
     # The contraction in IT'S DONE matches "it is done" after normalization.
     assert libri["metrics"]["wer"] == 0 and libri["metrics"]["wer_as_written"] > 0
-    assert status == 0 and languages == ["en"]
     printed = json.loads(capsys.readouterr().out.splitlines()[-1])
     assert printed == {
         name: {key: round(value, 4) for key, value in entry["metrics"].items()} for name, entry in reported.items()
@@ -168,48 +171,66 @@ def test_fp32_baseline_scores_the_converted_graphs(
     reference,
     available,
 ):
-    baseline = load_script("fp32_baseline_accuracy")
-    model = tmp_path / "converted/model.onnx"
-    model.parent.mkdir()
-    model.touch()
-    output = tmp_path / "baseline.json"
+    pytest.importorskip("onnxruntime")
+    baseline = load_script("baseline_accuracy")
+    converted = tmp_path / "converted"
+    converted.mkdir()
+    for graph in ("model.onnx", "decoder.onnx"):
+        (converted / graph).touch()
+    output = tmp_path / "results"
     if dataset == "fleurs-en-us-test":
         write_silent_fleurs(tmp_path, {"sample.wav": 1})
     else:
-        # A seeded sample of one from two picks the second recording.
-        audio = np.zeros(16000, "<i2")
+        audio = np.zeros(16_000, "<i2")
         write_librispeech(tmp_path, {"1-2-0000.wav": ("FIRST", audio), "1-2-0001.wav": ("SENTENCE", audio)})
 
-    def initialize(self, graphs, threads, language):
-        assert graphs == {"model": model, "decoder": model.with_name("decoder.onnx")}
-        assert language == "en"
-        self.runner = None
+    # Keep the declared draw small. A seeded sample of one from two picks the second recording.
+    parse_args = baseline.speech_baseline.parse_args
 
-    def transcribe(self, audio):
-        assert len(audio) == 16000
-        yield Step("sentence inserted", dict.fromkeys(STAGES, 0.0), 0.0)
+    def one_sample(*args):
+        parsed = parse_args(*args)
+        assert parsed.limits[dataset] == (None if dataset == "fleurs-en-us-test" else 1000)
+        parsed.limits[dataset] = 1
+        return parsed
 
-    monkeypatch.setattr(baseline.FP32Transcriber, "__init__", initialize)
+    def transcribe(self, audio, *, language, on_stage_end):
+        assert len(audio) == 16_000 and language == "en"
+        yield "sentence inserted"
+
+    session = SimpleNamespace(get_providers=lambda: ["CPUExecutionProvider"])
+    monkeypatch.setattr(baseline.speech_baseline, "parse_args", one_sample)
+    monkeypatch.setattr(baseline.onnx_baseline, "open_session", lambda _: session)
+    monkeypatch.setattr(baseline.FP32Transcriber, "_load_assets", staticmethod(lambda _: ({}, {}, {}, None)))
     monkeypatch.setattr(baseline.FP32Transcriber, "transcribe", transcribe)
-    arguments = ["--model", str(model), "--dataset", f"{dataset}={tmp_path}", "--output", str(output), "--limit", "1"]
+    arguments = ["--model-dir", str(converted), "--dataset", f"{dataset}={tmp_path}", "--output", str(output)]
 
+    assert baseline.main([*arguments, "--validate-only"]) == 0
+    assert not output.exists()
     assert baseline.main(arguments) == 0
 
-    result = json.loads(output.read_text())
-    assert (result["dataset"], result["split"], result["precision"]) == (dataset, split, "fp32")
-    assert (result["evaluated_samples"], result["available_samples"]) == (1, available)
-    assert result["transcripts"] == [{"file": filename, "reference": reference, "transcript": "sentence inserted"}]
-    # One inserted word after the shared English normalization strips punctuation and case.
-    assert result["metrics"]["wer"] == 1.0
-    assert set(result["metrics"]) == {"wer", "wer_as_written", "cer"}
+    result = json.loads((output / "reference.json").read_text())
+    assert set(result["graphs"]) == {"model.onnx", "decoder.onnx"}
+    samples = result["datasets"][dataset]
+    assert (samples["evaluated_samples"], samples["available_samples"]) == (1, available)
+    assert samples["sample_ids_sha256"] == hashlib.sha256(json.dumps([filename]).encode()).hexdigest()
+    (entry,) = result["reference_metrics"]
+    assert entry["dataset"]["split"] == split
+    assert "FP32 ONNX encoder and decoder" in entry["conditions"]
+    # One inserted word after English normalization strips punctuation and case.
+    assert entry["metrics"]["wer"] == 1.0
+    assert set(entry["metrics"]) == {"wer", "wer_as_written", "cer"}
+    for report in ("reference.json", "reference-metrics.yaml"):
+        content = (output / report).read_text()
+        assert reference not in content and "sentence inserted" not in content
 
 
 def test_fp32_encoder_feeds_every_input_channels_first(load_script):
-    baseline = load_script("fp32_baseline_accuracy")
+    pytest.importorskip("onnxruntime")
+    baseline = load_script("baseline_accuracy")
     inputs = {
         "features": np.arange(6, dtype=np.float32).reshape(1, 3, 2, 1),
         "padding_masks": np.array([1, 1, 0], np.float32).reshape(1, 3, 1, 1),
-        "attention_bias": np.array([0, -10000], np.float32).reshape(1, 1, 2, 1),
+        "attention_bias": np.array([0, -10_000], np.float32).reshape(1, 1, 2, 1),
     }
     ports = [SimpleNamespace(name=name, shape=value.transpose(0, 3, 1, 2).shape) for name, value in inputs.items()]
     states = np.arange(8, dtype=np.float32).reshape(1, 2, 4)
@@ -228,31 +249,72 @@ def test_fp32_encoder_feeds_every_input_channels_first(load_script):
 
 
 @pytest.mark.parametrize(
-    ("values", "accepted"),
+    "values",
     [
-        (["model=encoder.tar.gz"], True),
-        (["encoder.tar.gz"], False),
-        (["encoder=encoder.tar.gz"], False),
-        (["model=encoder.tar.gz", "decoder=decoder.tar.gz"], False),
+        ["encoder.tar.gz"],
+        ["encoder=encoder.tar.gz"],
+        ["model=encoder.tar.gz", "decoder=decoder.tar.gz"],
+        ["model="],
     ],
 )
-def test_parse_mpks_accepts_exactly_the_declared_component(load_script, values, accepted):
+def test_accuracy_requires_the_declared_component(load_script, values):
     accuracy = load_script("accuracy")
+    arguments = [argument for value in values for argument in ("--mpk", value)]
 
-    if accepted:
-        assert accuracy.parse_mpks(values) == Path("encoder.tar.gz")
-    else:
-        with pytest.raises(SystemExit, match="--mpk must name exactly model=<path>"):
-            accuracy.parse_mpks(values)
+    with pytest.raises(SystemExit, match="--mpk must name exactly model=<path>"):
+        accuracy.main([*arguments, "--dataset", "fleurs-en-us-test=path", "--output", "unused"])
+
+
+def test_cli_reads_pcm16_and_prints_only_the_final_transcript(load_script, tmp_path, monkeypatch, capsys):
+    inference = load_script("inference")
+    package = tmp_path / "package"
+    (package / "model").mkdir(parents=True)
+    mpk = package / "cohere_transcribe_2_0_nano_w8a16_mpk.tar.gz"
+    mpk.touch()
+    audio = tmp_path / "input.wav"
+    with wave.open(str(audio), "wb") as stream:
+        stream.setparams((1, 2, 16_000, 0, "NONE", "not compressed"))
+        stream.writeframes(np.array([-32768, 0, 16_384], dtype="<i2").tobytes())
+
+    def transcribe(self, samples, *, language):
+        assert language == "ja"
+        np.testing.assert_array_equal(samples, np.array([-1, 0, 0.5], np.float32))
+        yield "今日"
+        yield "今日は"
+
+    model = inference.CohereTranscribe_2_0_Nano
+    monkeypatch.setattr(model, "_load_assets", Mock(return_value=({}, {}, {}, None)))
+    monkeypatch.setattr(model, "transcribe", transcribe)
+    monkeypatch.setattr(inference, "ort", Mock())
+    monkeypatch.setattr(inference, "pyneat", Mock())
+
+    assert inference.main(["--model-package-dir", str(package), "--audio", str(audio), "--language", "ja"]) == 0
+
+    model._load_assets.assert_called_once_with(package / "model")
+    inference.pyneat.Model.assert_called_once_with(str(mpk))
+    assert inference.ort.InferenceSession.call_args.args[0] == str(package / "model/decoder_cpu_int8.onnx")
+    assert capsys.readouterr().out == "今日は\n"
+
+
+@pytest.mark.parametrize("clip", [np.empty(0), np.ones(560_001), np.zeros((2, 400)), np.array([np.nan])])
+def test_infer_requires_one_finite_mono_clip(load_script, clip):
+    model = load_script("inference").CohereTranscribe_2_0_Nano
+    transcriber = model.__new__(model)
+    transcriber.config = runtime_config(load_script)
+    transcriber.processor = {"prompt_template": ["<|en|>"], "prompt_slots": {"language": {"values": ["en"]}}}
+    transcriber.tokenizer = SimpleNamespace(token_to_id={"<|en|>": 1}.get)
+
+    with pytest.raises(ValueError, match="finite mono PCM"):
+        transcriber.infer(clip)
 
 
 @pytest.mark.parametrize("valid", [3500, 995, 2])
 def test_runtime_marks_padding_as_surgery_does(load_script, valid):
-    accuracy, surgery = load_script("accuracy"), load_script("surgery")
+    inference, surgery = load_script("inference"), load_script("surgery")
     config = runtime_config(load_script)
     features = np.random.default_rng(valid).normal(size=(valid, 128)).astype(np.float32)
 
-    inputs = accuracy.encoder_inputs(config, features)
+    inputs = inference.encoder_inputs(config, features)
 
     masks, bias = surgery.padding_inputs(surgery.Clip(mel_frames=3500, state_size=8192), valid)
     assert {name: list(value.shape) for name, value in inputs.items()} == {
@@ -269,28 +331,28 @@ def test_runtime_marks_padding_as_surgery_does(load_script, valid):
     ("seconds", "quiet", "bounds"),
     [
         # Up to one clip stays whole.
-        (35, [], [(0, 560000)]),
+        (35, [], [(0, 560_000)]),
         # Each clip ends where the quietest stretch of its last 5 s starts, and the next clip starts there.
-        (80, [33.0, 64.0], [(0, 528000), (528000, 1024000), (1024000, 1280000)]),
+        (80, [33.0, 64.0], [(0, 528_000), (528_000, 1_024_000), (1_024_000, 1_280_000)]),
         # The 49 candidate windows start at 30.0 through 34.8 seconds. A dip at 34.9 is outside the search.
-        (36, [34.8], [(0, 556800), (556800, 576000)]),
-        (36, [34.9], [(0, 480000), (480000, 576000)]),
+        (36, [34.8], [(0, 556_800), (556_800, 576_000)]),
+        (36, [34.9], [(0, 480_000), (480_000, 576_000)]),
         # A recording without a quiet stretch splits at the first one of the search.
-        (36, None, [(0, 480000), (480000, 576000)]),
+        (36, None, [(0, 480_000), (480_000, 576_000)]),
     ],
 )
 def test_long_recordings_split_at_the_quietest_stretch_before_each_clip_ends(load_script, seconds, quiet, bounds):
-    accuracy = load_script("accuracy")
-    audio = np.ones(seconds * 16000, np.float32)
+    inference = load_script("inference")
+    audio = np.ones(seconds * 16_000, np.float32)
     for second in quiet or []:
-        audio[int(second * 16000) : int(second * 16000) + 1600] = 0.01
+        audio[int(second * 16_000) : int(second * 16_000) + 1600] = 0.01
 
-    assert accuracy.clip_bounds(audio, SPLIT) == bounds
+    assert inference.clip_bounds(audio, SPLIT) == bounds
 
 
 @pytest.mark.parametrize(("language", "separator"), [("en", " "), ("ja", "")])
 def test_transcribe_decodes_each_clip_and_joins_its_texts(load_script, monkeypatch, language, separator):
-    accuracy = load_script("accuracy")
+    inference = load_script("inference")
     config = runtime_config(load_script)
     clips, decoded = [], []
 
@@ -298,19 +360,39 @@ def test_transcribe_decodes_each_clip_and_joins_its_texts(load_script, monkeypat
         clips.append(len(raw))
         return np.zeros((len(raw) // 160, 128), np.float32)
 
-    monkeypatch.setattr(accuracy, "log_mel", log_mel)
-    transcriber = accuracy.Transcriber.__new__(accuracy.Transcriber)
-    transcriber.config, transcriber.frontend, transcriber.language = config, SPLIT, language
+    monkeypatch.setattr(inference, "log_mel", log_mel)
+    model = inference.CohereTranscribe_2_0_Nano
+    transcriber = model.__new__(model)
+    transcriber.config, transcriber.frontend = config, SPLIT
+    transcriber.processor = {
+        "prompt_template": ["<|{language}|>"],
+        "prompt_slots": {"language": {"values": ["en", "ja"]}},
+    }
     transcriber.encode = lambda inputs: np.zeros(config["outputs"][0]["shape"], np.float32)
-    transcriber.decoder = SimpleNamespace(decode=lambda states, rows: decoded.append(rows) or [len(decoded)])
-    transcriber.tokenizer = SimpleNamespace(decode=lambda tokens, **_: f" clip{tokens[0]} ")
 
-    texts = [step.text for step in transcriber.transcribe(np.ones(80 * 16000, np.float32))]
+    def decode(states, rows, prompt):
+        assert prompt == ([1] if language == "en" else [2])
+        decoded.append(rows)
+        return [len(decoded)]
 
-    assert clips == [480000, 480000, 320000]
+    transcriber.decoder = SimpleNamespace(decode=decode)
+    transcriber.tokenizer = SimpleNamespace(
+        token_to_id={"<|en|>": 1, "<|ja|>": 2}.get,
+        decode=lambda tokens, **_: f" clip{tokens[0]} ",
+    )
+    audio = np.ones(80 * 16_000, np.float32)
+
+    transcribe = partial(transcriber.transcribe, language=language)
+    steps = list(speech_timing.timed_transcribe(transcribe)(audio))
+    texts = [step.text for step in steps]
+
+    assert all(list(step.stage_seconds) == ["features", "encoder", "decoder"] for step in steps)
+    assert clips == [480_000, 480_000, 320_000]
     # 3,000 log-mel frames fill 375 encoded rows and 2,000 fill 250.
     assert decoded == [375, 375, 250]
     assert texts == ["clip1", f"clip1{separator}clip2", f"clip1{separator}clip2{separator}clip3"]
+    assert list(transcriber.transcribe(audio[:100], language=language)) == ["clip4"]
+    assert clips[-1] == 320 and decoded[-1] == 1
 
 
 class StepSession:
@@ -332,7 +414,7 @@ class StepSession:
 def step_config(layers, heads, head_size, max_tokens, rows):
     """A runtime configuration for a decoder with one key and value head per query head."""
     return {
-        "masked_attention_bias": -10000.0,
+        "masked_attention_bias": -10_000.0,
         "eos_token_id": 3,
         "key_cache_shape": [layers, heads, head_size, max_tokens],
         "value_cache_shape": [layers, heads, max_tokens, head_size],
@@ -342,12 +424,12 @@ def step_config(layers, heads, head_size, max_tokens, rows):
 
 
 def test_decoder_feeds_the_prompt_then_each_greedy_token_until_the_end_token(load_script):
-    accuracy = load_script("accuracy")
+    inference = load_script("inference")
     config = step_config(layers=1, heads=2, head_size=4, max_tokens=8, rows=4)
     session = StepSession(config, [9, 9, 12, 7, 3])
-    decoder = accuracy.Decoder(session, config, [1, 2])
+    decoder = inference._Decoder(session, config)
 
-    tokens = decoder.decode(np.zeros((1, 4, 16), np.float32), 3)
+    tokens = decoder.decode(np.zeros((1, 4, 16), np.float32), 3, [1, 2])
 
     # The first prompt token's logits are not read: the second prompt token follows it.
     assert tokens == [9, 12, 7]
@@ -357,17 +439,28 @@ def test_decoder_feeds_the_prompt_then_each_greedy_token_until_the_end_token(loa
 
 
 def test_decoder_stops_at_the_longest_sequence_with_the_prompt(load_script):
-    accuracy = load_script("accuracy")
+    inference = load_script("inference")
     config = step_config(layers=1, heads=2, head_size=4, max_tokens=5, rows=4)
     session = StepSession(config, [8] * 10)
 
-    tokens = accuracy.Decoder(session, config, [1, 2]).decode(np.zeros((1, 4, 16), np.float32), 4)
+    tokens = inference._Decoder(session, config).decode(np.zeros((1, 4, 16), np.float32), 4, [1, 2])
 
     assert tokens == [8, 8, 8] and len(session.fed) == 4
 
 
+def test_decoder_rejects_nonfinite_logits_before_choosing_a_token(load_script):
+    inference = load_script("inference")
+    config = step_config(layers=1, heads=2, head_size=4, max_tokens=4, rows=5)
+    logits = np.array([[0, np.nan, 0, 1]], np.float32)
+    session = Mock()
+    session.run.return_value = (logits, np.zeros((1, 2, 4, 1), np.float32), np.zeros((1, 2, 1, 4), np.float32))
+
+    with pytest.raises(RuntimeError, match="nonfinite logits"):
+        inference._Decoder(session, config).decode(np.zeros((1, 5, 16), np.float32), 2, [1])
+
+
 def test_cross_attention_bias_masks_the_rows_past_the_audio(load_script):
-    accuracy = load_script("accuracy")
+    inference = load_script("inference")
     config = step_config(layers=1, heads=2, head_size=4, max_tokens=4, rows=5)
     seen = []
 
@@ -378,17 +471,17 @@ def test_cross_attention_bias_masks_the_rows_past_the_audio(load_script):
             logits[0, 3] = 1
             return logits, np.zeros((1, 2, 4, 1), np.float32), np.zeros((1, 2, 1, 4), np.float32)
 
-    accuracy.Decoder(Session(), config, [1]).decode(np.zeros((1, 5, 16), np.float32), 2)
+    inference._Decoder(Session(), config).decode(np.zeros((1, 5, 16), np.float32), 2, [1])
 
-    assert seen == [[0, 0, -10000, -10000, -10000]]
+    assert seen == [[0, 0, -10_000, -10_000, -10_000]]
 
 
 def test_cross_attention_inputs_split_each_layers_keys_then_values_per_head(load_script):
-    accuracy = load_script("accuracy")
+    inference = load_script("inference")
     config = step_config(layers=2, heads=2, head_size=3, max_tokens=4, rows=5)
     states = np.arange(5 * 2 * 2 * 2 * 3, dtype=np.float32).reshape(1, 5, 24)
 
-    keys, values = accuracy.cross_attention_inputs(config, states)
+    keys, values = inference.cross_attention_inputs(config, states)
 
     # Row r of layer l holds its keys in values 12l to 12l + 5 and its values in 12l + 6 to 12l + 11, head by head.
     assert keys.shape == (2, 2, 3, 5) and values.shape == (2, 2, 5, 3)
@@ -397,23 +490,22 @@ def test_cross_attention_inputs_split_each_layers_keys_then_values_per_head(load
     assert keys.flags.c_contiguous and values.flags.c_contiguous
 
 
-def test_prompt_tokens_fill_the_template_and_reject_an_unknown_language(load_script, tmp_path):
-    accuracy = load_script("accuracy")
+def test_prompt_tokens_fill_the_template_and_reject_an_unknown_language(load_script):
+    inference = load_script("inference")
     processor = {"prompt_template": PROMPT_TEMPLATE, "prompt_slots": {"language": {"values": ["en", "ja"]}}}
-    (tmp_path / "processor_config.json").write_text(json.dumps(processor), encoding="utf-8")
     vocabulary = ["▁", "<|startofcontext|>", "<|startoftranscript|>", "<|pnc|>", "<|verbatim|>", "<|ja|>"]
     tokenizer = SimpleNamespace(token_to_id={token: index * 2 for index, token in enumerate(vocabulary)}.get)
 
-    assert accuracy.prompt_tokens(tmp_path, tokenizer, "ja") == [0, 2, 4, 6, 8, 10]
+    assert inference.prompt_tokens(processor, tokenizer, "ja") == [0, 2, 4, 6, 8, 10]
     with pytest.raises(ValueError, match="lacks a token"):
-        accuracy.prompt_tokens(tmp_path, tokenizer, "en")
-    with pytest.raises(ValueError, match="transcribes none of de"):
-        accuracy.prompt_tokens(tmp_path, tokenizer, "de")
+        inference.prompt_tokens(processor, tokenizer, "en")
+    with pytest.raises(ValueError, match="unsupported language 'de'"):
+        inference.prompt_tokens(processor, tokenizer, "de")
 
 
 def test_log_mel_matches_a_direct_transform_of_one_tone(load_script):
     pytest.importorskip("scipy")
-    accuracy = load_script("accuracy")
+    inference = load_script("inference")
     rng = np.random.default_rng(0)
     frontend = {
         "n_fft": 512,
@@ -425,7 +517,7 @@ def test_log_mel_matches_a_direct_transform_of_one_tone(load_script):
     }
     audio = rng.uniform(-0.5, 0.5, 3200).astype(np.float32)
 
-    features = accuracy.log_mel(audio, frontend)
+    features = inference.log_mel(audio, frontend)
 
     emphasized = np.pad(np.concatenate((audio[:1], audio[1:] - 0.97 * audio[:-1])), 256)
     window = np.pad(frontend["window"], 56)
@@ -438,10 +530,10 @@ def test_log_mel_matches_a_direct_transform_of_one_tone(load_script):
 
 def test_log_mel_rejects_a_clip_too_short_to_normalize(load_script):
     pytest.importorskip("scipy")
-    accuracy = load_script("accuracy")
+    inference = load_script("inference")
 
     with pytest.raises(ValueError, match="at least 320 samples"):
-        accuracy.log_mel(np.zeros(319, np.float32), {"n_fft": 512, "hop_length": 160})
+        inference.log_mel(np.zeros(319, np.float32), {"n_fft": 512, "hop_length": 160})
 
 
 @pytest.mark.parametrize(
@@ -454,36 +546,35 @@ def test_log_mel_rejects_a_clip_too_short_to_normalize(load_script):
     ],
 )
 def test_encoded_rows_require_the_declared_size_and_finite_values(load_script, values, error):
-    accuracy = load_script("accuracy")
+    inference = load_script("inference")
     config = runtime_config(load_script)
 
     if error is None:
-        assert accuracy.encoded_rows(config, values).shape == (1, 438, 8192)
+        assert inference.encoded_rows(config, values).shape == (1, 438, 8192)
     else:
         with pytest.raises(RuntimeError, match=error):
-            accuracy.encoded_rows(config, values)
+            inference.encoded_rows(config, values)
 
 
-def test_runtime_files_are_found_beside_the_encoder_or_under_resources(load_script, tmp_path):
+def test_accuracy_requires_the_runtime_config_even_when_resources_hold_licenses(load_script, tmp_path):
     accuracy = load_script("accuracy")
-    compiled = tmp_path / "compiled/model"
-    compiled.mkdir(parents=True)
-    (compiled / "runtime_config.json").write_text("{}")
-    mpk = compiled / "encoder_mpk.tar.gz"
-    # The performance runner passes pinned resources, such as the license, which hold no runtime files.
+    mpk = tmp_path / "encoder_mpk.tar.gz"
+    mpk.touch()
     (tmp_path / "resources/licenses").mkdir(parents=True)
 
-    found = [
-        accuracy.runtime_directory(mpk, tmp_path / "resources"),
-        # The accuracy runner passes the profile folder, whose model/ folder holds them.
-        accuracy.runtime_directory(mpk, tmp_path / "compiled"),
-        accuracy.runtime_directory(mpk),
-    ]
-
-    assert found == [compiled] * 3
-    (compiled / "runtime_config.json").unlink()
     with pytest.raises(FileNotFoundError, match="runtime_config.json"):
-        accuracy.runtime_directory(mpk, tmp_path / "resources")
+        accuracy.main(
+            [
+                "--mpk",
+                f"model={mpk}",
+                "--resources",
+                str(tmp_path / "resources"),
+                "--dataset",
+                "fleurs-en-us-test=path",
+                "--output",
+                "unused",
+            ]
+        )
 
 
 def test_the_runtime_config_holds_a_35_second_clip_at_the_shared_sample_rate(load_script):

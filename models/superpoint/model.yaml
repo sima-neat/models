@@ -20,6 +20,7 @@ license:
 upstream:
   repository: https://huggingface.co/magic-leap-community/superpoint
   revision: 734450e9ffe229074f5998494ddc615475cdb20a
+  paper_url: https://arxiv.org/abs/1712.07629
   derived_from: https://github.com/magicleap/SuperPointPretrainedNetwork
 
 conversion:
@@ -66,10 +67,16 @@ performance: {}
 # localization error and matching score but stays 0.09 above its homography accuracy at 3 px (0.774 vs 0.684),
 # so the table most likely scores a different, training-time model. Neither the pinned Hugging Face model card nor
 # SuperPointPretrainedNetwork's README (1fda796addba9b6f8e79d586a3699700a86b1cea) publishes scores for these
-# weights. scripts/fp32_baseline_accuracy.py measures the FP32 baseline on this package's own inputs instead.
+# weights. scripts/baseline_accuracy.py measures the FP32 baseline on this package's own inputs instead.
 reference_metrics:
-- origin: fp32_baseline
-  script: scripts/fp32_baseline_accuracy.py
-  dataset: {id: hpatches, split: val}
-  conditions: FP32 ONNX on ONNX Runtime CPU, Magic Leap's demo decode in NumPy, at most 1000 keypoints from a 640x480 image
-  metrics: {keypoint_repeatability: 0.6119, homography_accuracy: 0.8189}
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: hpatches
+    split: val
+  conditions: FP32 ONNX Runtime, 106 samples, 640x480 grayscale; Magic Leap's demo
+    decode in NumPy, threshold 0.015, NMS radius 4, at most 1000 keypoints, 721.5
+    per image on average; 5 pairs per sequence
+  metrics:
+    keypoint_repeatability: 0.6119161494993413
+    homography_accuracy: 0.8150943396226416

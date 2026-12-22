@@ -14,6 +14,7 @@ license:
   redistribution: allowed
   attribution: Cohere Transcribe 2.0 Nano weights are distributed under the Apache License 2.0.
 upstream:
+  paper_url: https://arxiv.org/abs/2612.19230
   repository: https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano
   revision: 5c711e69110b7a9759876fe2e1ad4d831ab7bdc8
 conversion:
@@ -78,26 +79,37 @@ accuracy:
 performance: {}
 
 # The model card's FLEURS score lets the model detect the language and normalizes text its own way, so it does not
-# match this package's measurement. scripts/fp32_baseline_accuracy.py measures the FP32 baseline with the package's
+# match this package's measurement. scripts/baseline_accuracy.py measures the FP32 baseline with the package's
 # own pipeline.
+# The English scorer keeps bracketed words. WER as written uses NFKC, lowercase, spaces in place of
+# punctuation and symbols, and collapsed whitespace.
 reference_metrics:
-- origin: fp32_baseline
-  script: scripts/fp32_baseline_accuracy.py
-  dataset: {id: fleurs, split: test}
-  conditions: >-
-    ONNX Runtime CPU runs both FP32 graphs on all 647 FLEURS en-US test recordings with English given,
-    no dither and quiet-point splits at up to 35 seconds. WER and CER use Whisper's English normalization
-    with bracketed words retained. WER as written uses NFKC, lowercase, punctuation and symbols replaced
-    by spaces, and collapsed whitespace.
-  metrics: {wer: 0.0405, wer_as_written: 0.0462, cer: 0.0177}
-- origin: fp32_baseline
-  script: scripts/fp32_baseline_accuracy.py
-  dataset: {id: librispeech, split: test-other}
-  conditions: >-
-    ONNX Runtime CPU runs both FP32 graphs on the shared seeded sample of 1,000 of 2,939 LibriSpeech
-    test-other recordings with English given and no dither. The shared English scorer uses the same
-    normalization as for FLEURS.
-  metrics: {wer: 0.0338, wer_as_written: 0.0379, cer: 0.0136}
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: fleurs
+    split: test
+  conditions: FP32 ONNX encoder and decoder on ONNX Runtime CPUExecutionProvider;
+    quiet-point splits into clips up to 35 seconds, English verbatim prompt, no dither;
+    all 647 recordings of the fleurs-en-us-test dataset; wer and cer after Whisper's
+    English text normalization
+  metrics:
+    wer: 0.0405
+    wer_as_written: 0.0462
+    cer: 0.0177
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: librispeech
+    split: test-other
+  conditions: FP32 ONNX encoder and decoder on ONNX Runtime CPUExecutionProvider;
+    quiet-point splits into clips up to 35 seconds, English verbatim prompt, no dither;
+    a seeded sample of 1000 of the 2939 recordings of the librispeech-val dataset;
+    wer and cer after Whisper's English text normalization
+  metrics:
+    wer: 0.0338
+    wer_as_written: 0.0379
+    cer: 0.0136
 
 # The published table, kept for reference and not shown:
 # reference_metrics:

@@ -16,6 +16,11 @@ license:
   redistribution: allowed
   attribution: Derived from openai/gpt-oss-20b via unsloth/gpt-oss-20b-BF16 under Apache-2.0; AutoRound checkpoint provided by SiMa.ai.
 
+upstream:
+  repository: https://huggingface.co/simaai/gpt-oss-20b-Autoround-Safetensors
+  revision: 0967315d67d104d5fe89022a48a672157eda20c1
+  paper_url: https://arxiv.org/abs/2508.10925
+
 compilation:
   format: huggingface
   source:

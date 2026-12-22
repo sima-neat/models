@@ -2,6 +2,7 @@
 fidelity prompts, and only once every check passed."""
 
 import hashlib
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -15,22 +16,37 @@ from model_registry.model import load_model
 MODEL_DIR = Path(__file__).resolve().parents[2]
 
 
-def test_main_converts_the_selected_source(monkeypatch, tmp_path, load_script):
+def test_main_checks_and_converts_the_selected_source(monkeypatch, tmp_path, load_script):
     recipe = load_script("convert")
-    source = tmp_path / "alternate.bin"
-    metadata = {"entrypoint": source.name, "files": [{"path": source.name}]}
-    monkeypatch.setattr(recipe, "load_metadata", lambda model_dir: {"conversion": {"alternate": {"source": metadata}}})
+    shared = sys.modules["model_utils.convert"]
+    source = load_model(MODEL_DIR)["conversion"]["default"]["source"]
+    checkpoint = tmp_path / source["entrypoint"]
+    monkeypatch.setattr(
+        shared, "load_and_validate_model", lambda model_dir: {"conversion": {"alternate": {"source": source}}}
+    )
     fetcher = MagicMock()
-    fetcher.fetch_source.return_value = [source]
-    monkeypatch.setattr(recipe, "Fetcher", lambda: fetcher)
+    fetcher.fetch_source.return_value = [checkpoint]
+    monkeypatch.setattr(shared, "Fetcher", lambda: fetcher)
     convert = MagicMock()
     monkeypatch.setattr(recipe, "convert", convert)
     monkeypatch.setattr("sys.argv", ["convert.py", "--conversion", "alternate", "--output-dir", str(tmp_path / "out")])
 
     recipe.main()
 
-    fetcher.fetch_source.assert_called_once_with(metadata)
-    convert.assert_called_once_with(source, tmp_path / "out")
+    fetcher.fetch_source.assert_called_once_with(source)
+    convert.assert_called_once_with(checkpoint, tmp_path / "out")
+
+
+def test_source_must_be_the_pinned_checkpoint_set(load_script):
+    recipe = load_script("convert")
+    source = load_model(MODEL_DIR)["conversion"]["default"]["source"]
+    recipe.validate_source(source)
+
+    without_tokenizer = {**source, "files": [item for item in source["files"] if item["path"] != "tokenizer.json"]}
+    other_entrypoint = {**source, "entrypoint": "config.json"}
+    for changed in (without_tokenizer, other_entrypoint):
+        with pytest.raises(ValueError, match="the source must be"):
+            recipe.validate_source(changed)
 
 
 def test_declared_outputs_are_the_file_names_surgery_defines(load_script):
@@ -46,7 +62,7 @@ def test_declared_outputs_are_the_file_names_surgery_defines(load_script):
     assert conversion_outputs(MODEL_DIR) == defined
 
 
-def _stub_steps(recipe, monkeypatch, failed_step):
+def _stub_steps(recipe, surgery, monkeypatch, failed_step):
     """Replace the steps that need the checkpoint with ones that write each file under its own name."""
 
     def write(path):
@@ -58,13 +74,13 @@ def _stub_steps(recipe, monkeypatch, failed_step):
             write(path)
         return graphs
 
-    def compare_with_checkpoint(*_):
+    def compare_with_checkpoint(*_, **__):
         if failed_step == "comparison":
             raise AssertionError("the step failed")
 
     def write_application_files(checkpoint_dir, clip, converted_dir):
-        write(converted_dir / recipe.TOKENIZER_FILE)
-        write(converted_dir / recipe.TOKEN_EMBEDDINGS_FILE)
+        write(converted_dir / surgery.TOKENIZER_FILE)
+        write(converted_dir / surgery.TOKEN_EMBEDDINGS_FILE)
         # A work file that is not a declared output.
         write(converted_dir / "work.npy")
 
@@ -75,13 +91,13 @@ def _stub_steps(recipe, monkeypatch, failed_step):
     monkeypatch.setattr(recipe, "compare_with_checkpoint", compare_with_checkpoint)
     monkeypatch.setattr(recipe, "write_application_files", write_application_files)
     monkeypatch.setattr(
-        recipe, "write_fidelity_prompts", lambda ids, embeds, converted_dir: write(converted_dir / recipe.PROMPTS_FILE)
+        recipe, "write_fidelity_prompts", lambda ids, embeds, converted_dir: write(converted_dir / surgery.PROMPTS_FILE)
     )
 
 
 def test_convert_publishes_exactly_the_declared_outputs(monkeypatch, tmp_path, load_script):
-    recipe = load_script("convert")
-    _stub_steps(recipe, monkeypatch, failed_step=None)
+    recipe, surgery = load_script("convert"), load_script("surgery")
+    _stub_steps(recipe, surgery, monkeypatch, failed_step=None)
     (tmp_path / "checkpoint").mkdir()
 
     recipe.convert(tmp_path / "checkpoint" / "pytorch_model.bin", tmp_path / "converted")
@@ -91,8 +107,8 @@ def test_convert_publishes_exactly_the_declared_outputs(monkeypatch, tmp_path, l
 
 
 def test_convert_publishes_nothing_when_the_comparison_fails(monkeypatch, tmp_path, load_script):
-    recipe = load_script("convert")
-    _stub_steps(recipe, monkeypatch, failed_step="comparison")
+    recipe, surgery = load_script("convert"), load_script("surgery")
+    _stub_steps(recipe, surgery, monkeypatch, failed_step="comparison")
     (tmp_path / "checkpoint").mkdir()
 
     with pytest.raises(AssertionError, match="the step failed"):

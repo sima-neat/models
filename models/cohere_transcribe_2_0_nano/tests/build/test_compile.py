@@ -1,7 +1,8 @@
-"""surgery.py's clip sizes and rewrites, and compile.py's quantization, package audit and outputs."""
+"""Check Cohere clip sizes, graph rewrites, quantization, package audit and outputs."""
 
 import json
 import math
+import sys
 
 import numpy as np
 import pytest
@@ -156,10 +157,16 @@ def test_padding_inputs_mark_the_rows_that_hold_audio(load_script):
     assert set(bias.ravel().tolist()) == {0.0, surgery.MASKED_ATTENTION_BIAS}
 
 
+def padded_speech_features(torch, surgery, clip, valid, bins):
+    """Express padded audio in both the upstream attention mask and the encoder's masks and bias."""
+    features = torch.from_numpy(np.random.default_rng(valid).normal(size=(1, clip.mel_frames, bins))).float()
+    features[:, valid:] = 0
+    masks, bias = (torch.from_numpy(value) for value in surgery.padding_inputs(clip, valid))
+    return features, (torch.arange(clip.mel_frames)[None] < valid).long(), masks, bias
+
+
 @pytest.mark.parametrize("valid", VALID_FRAMES)
-def test_rewritten_encoder_matches_upstreams_cross_attention_states(
-    tmp_path, load_script, padded_speech_features, valid
-):
+def test_rewritten_encoder_matches_upstreams_cross_attention_states(tmp_path, load_script, valid):
     torch, model, config, state = small_model(tmp_path)
     surgery = load_script("surgery")
     clip = surgery.Clip(mel_frames=SMALL_FRAMES, state_size=128)
@@ -181,7 +188,7 @@ def test_rewritten_encoder_matches_upstreams_cross_attention_states(
     np.testing.assert_allclose(actual[:, :rows].numpy(), expected[:, :rows].numpy(), atol=1e-4, rtol=1e-4)
 
 
-def test_decoder_step_matches_upstreams_logits_token_by_token(tmp_path, load_script, padded_speech_features):
+def test_decoder_step_matches_upstreams_logits_token_by_token(tmp_path, load_script):
     torch, model, config, state = small_model(tmp_path)
     surgery = load_script("surgery")
     clip = surgery.Clip(mel_frames=SMALL_FRAMES, state_size=128)
@@ -244,50 +251,84 @@ def test_runtime_config_declares_the_encoder_tensors_channels_last(load_script):
         ("input order", "has the inputs"),
         ("output shape", "has the outputs"),
         ("opset", "requires opset"),
+        ("token type", "expects token as INT64"),
     ],
 )
-def test_validate_graph_requires_the_declared_interface(tmp_path, load_script, change, error):
+def test_decoder_requires_the_declared_mixed_type_interface(tmp_path, load_script, change, error):
     onnx = pytest.importorskip("onnx")
     from model_registry.dependencies import onnx_opset_version
     from onnx import TensorProto, helper
 
     surgery = load_script("surgery")
-    inputs, outputs = {"left": [1, 2], "right": [1, 2]}, {"sum": [1, 2]}
-    names = ["right", "left"] if change == "input order" else ["left", "right"]
+    inputs, outputs = {"token": [1], "embedding": [3, 2]}, {"hidden": [1, 2]}
+    token_type = TensorProto.FLOAT if change == "token type" else TensorProto.INT64
+    ports = [
+        helper.make_tensor_value_info("token", token_type, inputs["token"]),
+        helper.make_tensor_value_info("embedding", TensorProto.FLOAT, inputs["embedding"]),
+    ]
+    if change == "input order":
+        ports.reverse()
+
     graph = helper.make_graph(
-        [helper.make_node("Add", ["left", "right"], ["sum"])],
-        "graph",
-        [helper.make_tensor_value_info(name, TensorProto.FLOAT, inputs[name]) for name in names],
-        [helper.make_tensor_value_info("sum", TensorProto.FLOAT, [1, 3] if change == "output shape" else [1, 2])],
+        [helper.make_node("Gather", ["embedding", "token"], ["hidden"])],
+        "decoder",
+        ports,
+        [helper.make_tensor_value_info("hidden", TensorProto.FLOAT, [1, 3] if change == "output shape" else [1, 2])],
     )
     opset = onnx_opset_version() - (change == "opset")
     path = tmp_path / "graph.onnx"
     onnx.save(helper.make_model(graph, opset_imports=[helper.make_opsetid("", opset)], ir_version=8), path)
 
     if error is None:
-        surgery.validate_graph(path, inputs, outputs)
+        surgery.validate_decoder(path, inputs, outputs)
     else:
         with pytest.raises(ValueError, match=error):
-            surgery.validate_graph(path, inputs, outputs)
+            surgery.validate_decoder(path, inputs, outputs)
 
 
-def test_quantization_skips_calibration_and_scales_each_token(load_script):
+@pytest.mark.parametrize("profile_id", ["w8a16"])
+def test_quantization_skips_calibration_and_scales_each_token(model_dir, load_script, profile_id):
     recipe = load_script("compile")
+    parameters = recipe.component_parameters(model_dir, profile_id, recipe.COMPONENT_ID)
+    defines = sys.modules["afe.apis.defines"]
 
-    recipe._quantization("w8a16")
+    config = recipe.quantization_config(parameters)
 
-    arguments = recipe.QuantizationParams.call_args.kwargs
-    assert arguments["calibration_method"] is recipe.SkipCalibration.return_value
-    assert arguments["activation_quantization_scheme"] is recipe.bfloat16_scheme.return_value
+    assert "calibration_samples" not in parameters
+    assert config is defines.QuantizationParams.return_value
+    arguments = defines.QuantizationParams.call_args.kwargs
+    assert arguments["calibration_method"] is defines.SkipCalibration.return_value
+    assert arguments["activation_quantization_scheme"] is defines.bfloat16_scheme.return_value
     assert arguments["per_token_quant"] is True
-    recipe.quantization_scheme.assert_called_once_with(asymmetric=False, per_channel=True, bits=8)
+    defines.quantization_scheme.assert_called_once_with(asymmetric=False, per_channel=True, bits=8)
 
 
 def test_quantization_rejects_a_precision_no_profile_declares(load_script):
-    recipe = load_script("compile")
+    quantize = load_script("quantize")
 
     with pytest.raises(ValueError, match="unsupported precision: w8a8"):
-        recipe._quantization("w8a8")
+        quantize.quantization_config({"precision": "w8a8"})
+
+
+def encoder_mpk_manifest(clip, surgery):
+    inputs = [{"name": name, "size": math.prod(shape) * 4} for name, shape in clip.input_shapes.items()]
+    casts = [
+        {"processor": "EV74", "config_params": {"kernel": "cast_transform", "params": {"out_dtype": "bfloat16"}}}
+        for _ in inputs
+    ]
+    output = {"name": surgery.OUTPUT, "size": math.prod(clip.output_shape) * 4}
+    return {
+        "input_nodes": inputs,
+        "plugins": [
+            *casts,
+            {"processor": "MLA", "config_params": {}},
+            {
+                "processor": "EV74",
+                "config_params": {"kernel": "cast_transform", "params": {"in_dtype": "bfloat16"}},
+                "output_nodes": [output],
+            },
+        ],
+    }
 
 
 @pytest.mark.parametrize(
@@ -296,6 +337,8 @@ def test_quantization_rejects_a_precision_no_profile_declares(load_script):
         (None, None),
         ("second MLA segment", "invalid MPK"),
         ("host plugin", "invalid MPK"),
+        ("CPU", "invalid MPK"),
+        ("duplicate input", "MPK input interface"),
         ("shared object", "invalid MPK"),
         ("missing input cast", "unexpected host stages"),
         ("other host kernel", "unexpected host stages"),
@@ -304,7 +347,7 @@ def test_quantization_rejects_a_precision_no_profile_declares(load_script):
     ],
 )
 def test_audit_mpk_requires_one_mla_segment_the_casts_and_the_interface(
-    tmp_path, load_script, encoder_mpk_manifest, write_mpk, change, error
+    tmp_path, load_script, write_mpk, change, error
 ):
     recipe, surgery = load_script("compile"), load_script("surgery")
     config = runtime_config(load_script)
@@ -315,6 +358,10 @@ def test_audit_mpk_requires_one_mla_segment_the_casts_and_the_interface(
         plugins.insert(-1, {"processor": "MLA", "config_params": {}})
     if change == "host plugin":
         plugins.insert(0, {"processor": "A65", "config_params": {"kernel": "cast_transform", "params": {}}})
+    if change == "CPU":
+        plugins[0]["processor"] = "CPU"
+    if change == "duplicate input":
+        manifest["input_nodes"].append(manifest["input_nodes"][0])
     if change == "shared object":
         members.append("libcast.so")
     if change == "missing input cast":
@@ -344,9 +391,10 @@ def test_encoder_compiles_without_calibration_data(tmp_path, load_script):
         (build_dir / "nested" / "encoder_mpk.tar.gz").write_bytes(b"mpk")
 
     quantized.compile.side_effect = write_archive
-    quantization = recipe._quantization("w8a16")
+    quantization = sys.modules["afe.apis.defines"].QuantizationParams.return_value
 
-    archive = recipe._compile_encoder(tmp_path / "model.onnx", build_dir, "encoder", quantization)
+    recipe.compile_encoder(tmp_path / "model.onnx", build_dir, "encoder", {"precision": "w8a16"})
+    archive = recipe.find_encoder_mpk(build_dir)
 
     quantize = recipe.load_model.return_value.quantize.call_args.kwargs
     assert quantize["calibration_data"] is None and quantize["quantization_config"] is quantization
@@ -361,7 +409,7 @@ def test_cpu_quantization_keeps_the_graph_interface_and_quantizes_the_tied_embed
     from model_registry.dependencies import onnx_opset_version
     from onnx import TensorProto, helper, numpy_helper
 
-    recipe = load_script("compile")
+    recipe = load_script("quantize")
     source, destination = tmp_path / "decoder.onnx", tmp_path / "decoder_cpu_int8.onnx"
     embedding = np.random.default_rng(440).normal(size=(16, 32)).astype(np.float32)
     # The token's row of the embedding, then the logits from the same table, as the decoder's tied output.
@@ -414,13 +462,14 @@ def test_recipe_writes_the_package_of_each_declared_build_profile(
         quantized.append(graph)
         destination.write_bytes(b"int8 decoder")
 
-    def compile_encoder(graph, build_dir, name, quantization):
+    def compile_encoder(graph, build_dir, name, parameters):
+        assert parameters["precision"] == "w8a16"
         compiled.append(graph)
         build_dir.mkdir()
-        return write_mpk(build_dir / f"{name}_mpk.tar.gz", {})
+        write_mpk(build_dir / f"{name}_mpk.tar.gz", {})
 
     monkeypatch.setattr(recipe, "quantize_cpu_graph", quantize_cpu_graph)
-    monkeypatch.setattr(recipe, "_compile_encoder", compile_encoder)
+    monkeypatch.setattr(recipe, "compile_encoder", compile_encoder)
     monkeypatch.setattr(recipe, "audit_mpk", lambda archive, config: audited.append(config))
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
     output_dir = tmp_path / "output"
@@ -432,7 +481,7 @@ def test_recipe_writes_the_package_of_each_declared_build_profile(
     assert quantized == [converted_files["decoder.onnx"]]
     assert audited == [runtime_config(load_script)]
     assert (archive.parent / "decoder_cpu_int8.onnx").read_bytes() == b"int8 decoder"
-    for filename in recipe.SURGERY_RUNTIME_FILES:
+    for filename in load_script("surgery").RUNTIME_FILES:
         assert (archive.parent / filename).read_bytes() == original[filename]
     assert {path.name: path.read_bytes() for path in (tmp_path / "converted").iterdir()} == original
     manifest = validate_compile_outputs(
@@ -444,9 +493,10 @@ def test_recipe_writes_the_package_of_each_declared_build_profile(
         component_ids=["model"],
     )
     assert sorted(item["path"] for item in manifest["runtime_files"]) == sorted(
-        f"model/{filename}" for filename in recipe.RUNTIME_FILES
+        f"model/{filename}"
+        for filename in (*load_script("surgery").RUNTIME_FILES, "decoder_cpu_int8.onnx", "NOTICE.txt")
     )
-    notice = (output_dir / "model" / recipe.NOTICE_FILE).read_text()
+    notice = (output_dir / "model" / "NOTICE.txt").read_text()
     assert "Cohere Labs" in notice and "Apache-2.0" in notice
     assert "rewrites the encoder graph" in notice and "quantizes" in notice
     assert "Revision:" not in notice and "{" not in notice

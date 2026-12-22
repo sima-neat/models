@@ -85,6 +85,10 @@ score a seeded subset, the same for every model you compare.
 
 ## Compare with published scores
 
+Compare a DevKit score with the original checkpoint's
+[BF16 baseline](accuracy.md#genai-baseline) on the same questions first. A published score
+seldom matches the setup.
+
 Published GSM8K scores are often 4-shot or 8-shot with chain-of-thought
 examples, or come from the base model before instruction tuning. Published
 RealWorldQA scores may use thinking mode. At 95% confidence, a score on 80

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import shutil
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -10,17 +9,17 @@ from typing import Any
 
 import numpy as np
 import pytest
-from model_registry.conversion import conversion_fingerprint, conversion_outputs
-from model_registry.fingerprints import COMPILE_TOOLING, compile_fingerprint
+from model_registry.conversion import conversion_outputs
 from model_registry.model import load_model
 
 
 @pytest.mark.parametrize("case", ["valid", "single file", "other entrypoint", "missing asset", "extra file"])
 def test_validate_source_requires_the_checkpoint_and_its_processor_files(
-    load_script: Callable[[str], ModuleType], case: str, hugging_face_file_set: Callable[[ModuleType], dict]
+    load_script: Callable[[str], ModuleType], case: str
 ) -> None:
     convert = load_script("convert")
-    source = hugging_face_file_set(convert)
+    files = [{"path": name} for name in (convert.CHECKPOINT, *convert.ASSETS)]
+    source: dict[str, Any] = {"type": "file_set", "entrypoint": convert.CHECKPOINT, "files": files}
     if case == "single file":
         source["type"] = "file"
     elif case == "other entrypoint":
@@ -59,14 +58,50 @@ def test_declared_outputs_are_the_file_names_surgery_defines(
 FRONTEND = {"mel_filters": np.ones((16, 257), np.float32), "window": np.hanning(400).astype(np.float32)}
 
 
-def _small_checkpoint(
-    directory: Path,
-    model: Any,
-    nemotron_checkpoint_config: Callable[[Path], tuple[Any, dict[str, Any]]],
-    model_dir: Path,
-) -> Path:
+def _checkpoint_config(model_dir: Path) -> tuple[SimpleNamespace, dict[str, Any]]:
+    """Read the pinned checkpoint and processor configurations from tests/fixtures/checkpoint_config.json."""
+    document = json.loads((model_dir / "tests/fixtures/checkpoint_config.json").read_text(encoding="utf-8"))
+    encoder = SimpleNamespace(**document["config"]["encoder_config"])
+    return SimpleNamespace(**{**document["config"], "encoder_config": encoder}), document["processor_config"]
+
+
+def _small_model() -> Any:
+    """Build a randomly initialized two-block upstream model small enough to convert in seconds."""
+    torch = pytest.importorskip("torch")
+    transformers = pytest.importorskip("transformers")
+    torch.manual_seed(0)
+    config = transformers.Nemotron3_5AsrConfig(
+        encoder_config={
+            "model_type": "nemotron_asr_streaming_encoder",
+            "hidden_size": 16,
+            "num_hidden_layers": 2,
+            "num_attention_heads": 2,
+            "intermediate_size": 32,
+            "num_mel_bins": 16,
+            "subsampling_conv_channels": 4,
+            "sliding_window": 5,
+            "attention_bias": False,
+            "convolution_bias": True,
+            "scale_input": True,
+        },
+        decoder_hidden_size=8,
+        num_decoder_layers=2,
+        vocab_size=11,
+        blank_token_id=10,
+        num_prompts=4,
+        prompt_intermediate_size=12,
+        default_prompt_id=1,
+    )
+    model = transformers.Nemotron3_5AsrForRNNT(config).eval()
+    # The default initialization leaves biases at zero, which would hide a bias a rewrite drops.
+    for parameter in model.parameters():
+        torch.nn.init.normal_(parameter, std=0.3)
+    return model
+
+
+def _small_checkpoint(directory: Path, model: Any, model_dir: Path) -> Path:
     """Write the small model as the fetched file set holds a checkpoint: weights, configuration and processor files."""
-    _, processor_config = nemotron_checkpoint_config(model_dir)
+    _, processor_config = _checkpoint_config(model_dir)
     processor_config["feature_extractor"]["feature_size"] = model.config.encoder_config.num_mel_bins
     model.save_pretrained(directory)
     (directory / "processor_config.json").write_text(json.dumps(processor_config), encoding="utf-8")
@@ -79,58 +114,22 @@ def _fail(*_: Any) -> None:
     raise RuntimeError("the step failed")
 
 
-def test_convert_publishes_exactly_the_declared_outputs_of_a_small_checkpoint(
-    tmp_path: Path,
-    model_dir: Path,
-    load_script: Callable[[str], ModuleType],
-    monkeypatch: pytest.MonkeyPatch,
-    small_nemotron_asr: Callable[[], Any],
-    nemotron_checkpoint_config: Callable[[Path], tuple[SimpleNamespace, dict[str, Any]]],
-) -> None:
-    pytest.importorskip("onnxsim")
-    pytest.importorskip("onnxruntime")
-    convert = load_script("convert")
-    checkpoint_dir = _small_checkpoint(
-        tmp_path / "checkpoint", small_nemotron_asr(), nemotron_checkpoint_config, model_dir
-    )
-    output_dir = tmp_path / "converted"
-    # The real arrays need the upstream processor files and librosa.
-    monkeypatch.setattr(convert, "frontend_arrays", lambda directory: FRONTEND)
-    encoder_graph, *_ = output_names = conversion_outputs(model_dir)
-
-    convert.convert(checkpoint_dir / convert.CHECKPOINT, output_dir)
-
-    assert sorted(path.name for path in tmp_path.iterdir()) == ["checkpoint", "converted"]
-    assert sorted(path.name for path in output_dir.iterdir()) == sorted([*output_names, f"{encoder_graph}.ext"])
-    for name in ("tokenizer.json", "processor_config.json"):
-        assert (output_dir / name).read_bytes() == (checkpoint_dir / name).read_bytes()
-    with np.load(output_dir / "frontend.npz") as published:
-        assert published.files == list(FRONTEND)
-        for name, value in FRONTEND.items():
-            np.testing.assert_array_equal(published[name], value)
-    config = json.loads((output_dir / "runtime_config.json").read_text(encoding="utf-8"))
-    assert (config["chunk_ms"], config["lookahead"]) == (80, 0)
-
-
 @pytest.mark.parametrize("failed_step", ["parity check", "frontend"])
 def test_convert_publishes_nothing_when_a_step_fails(
     tmp_path: Path,
     model_dir: Path,
     load_script: Callable[[str], ModuleType],
     monkeypatch: pytest.MonkeyPatch,
-    small_nemotron_asr: Callable[[], Any],
-    nemotron_checkpoint_config: Callable[[Path], tuple[SimpleNamespace, dict[str, Any]]],
     failed_step: str,
 ) -> None:
     pytest.importorskip("onnxsim")
     pytest.importorskip("onnxruntime")
     convert = load_script("convert")
-    checkpoint_dir = _small_checkpoint(
-        tmp_path / "checkpoint", small_nemotron_asr(), nemotron_checkpoint_config, model_dir
-    )
-    monkeypatch.setattr(convert, "frontend_arrays", _fail if failed_step == "frontend" else lambda directory: FRONTEND)
+    helpers = load_script("utils.convert_helpers")
+    checkpoint_dir = _small_checkpoint(tmp_path / "checkpoint", _small_model(), model_dir)
+    monkeypatch.setattr(helpers, "frontend_arrays", _fail if failed_step == "frontend" else lambda directory: FRONTEND)
     if failed_step == "parity check":
-        monkeypatch.setattr(convert, "upstream_parity_errors", _fail)
+        monkeypatch.setattr(convert, "compare_outputs", _fail)
 
     with pytest.raises(RuntimeError, match="the step failed"):
         convert.convert(checkpoint_dir / convert.CHECKPOINT, tmp_path / "converted")
@@ -139,15 +138,24 @@ def test_convert_publishes_nothing_when_a_step_fails(
     assert [path.name for path in tmp_path.iterdir()] == ["checkpoint"]
 
 
+def test_parity_check_rejects_a_chunk_above_the_tolerance(load_script: Callable[[str], ModuleType]) -> None:
+    convert = load_script("convert")
+    first, second = np.zeros((1, 1, 4), np.float32), np.ones((1, 1, 4), np.float32)
+
+    errors = convert.compare_with_upstream([first, second], [first, second + 4e-4], convert.PARITY_TOLERANCE)
+    np.testing.assert_allclose(errors, [0, 4e-4], atol=1e-6)
+
+    with pytest.raises(AssertionError, match="encoded of chunk 2"):
+        convert.compare_with_upstream([first, second], [first, second + 6e-4], convert.PARITY_TOLERANCE)
+
+
 def test_converted_files_are_the_graphs_and_files_the_package_ships(
-    converted: Path,
-    model_dir: Path,
-    load_script: Callable[[str], ModuleType],
-    nemotron_checkpoint_config: Callable[[Path], tuple[SimpleNamespace, dict[str, Any]]],
+    converted: Path, model_dir: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
     pytest.importorskip("onnx")
     surgery = load_script("surgery")
-    config, processor_config = nemotron_checkpoint_config(model_dir)
+    graph_helpers = load_script("utils.surgery_helpers")
+    config, processor_config = _checkpoint_config(model_dir)
     sizes = surgery.chunk_sizes(surgery.CHUNK_PROFILE, config, processor_config)
     source = load_model(model_dir)["conversion"]["default"]["source"]
     pins = {item["path"]: item for item in source["files"]}
@@ -161,7 +169,7 @@ def test_converted_files_are_the_graphs_and_files_the_package_ships(
         (surgery.PREDICTOR_GRAPH, sizes.predictor_inputs(), sizes.predictor_outputs()),
         (surgery.JOINER_GRAPH, sizes.joiner_inputs(), sizes.joiner_outputs()),
     ):
-        surgery.validate_graph(converted.with_name(graph), inputs, outputs)
+        graph_helpers.validate_graph(converted.with_name(graph), inputs, outputs)
     for name in (surgery.TOKENIZER_FILE, surgery.PROCESSOR_CONFIG_FILE):
         data = converted.with_name(name).read_bytes()
         assert (hashlib.sha256(data).hexdigest(), len(data)) == (pins[name]["sha256"], pins[name]["size_bytes"])
@@ -174,32 +182,3 @@ def test_converted_files_are_the_graphs_and_files_the_package_ships(
     assert window.shape == (extractor["win_length"],)
     assert filters.dtype == window.dtype == np.float32
     assert np.isfinite(filters).all() and filters.min() >= 0 and filters.max() > 0
-
-
-@pytest.mark.parametrize(("changed_file", "reconverts"), [("surgery.py", True), ("compile.py", False)])
-def test_a_script_change_recompiles_and_only_a_surgery_change_reconverts(
-    tmp_path: Path, model_dir: Path, changed_file: str, reconverts: bool
-) -> None:
-    root = model_dir.parents[1]
-    for name in ("schemas", "taxonomies", "datasets", "deps"):
-        shutil.copytree(root / name, tmp_path / name)
-    target = tmp_path / "models" / model_dir.name
-    shutil.copytree(model_dir, target)
-    for name in COMPILE_TOOLING:
-        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(root / name, tmp_path / name)
-    model = load_model(target)
-    conversion = conversion_fingerprint(tmp_path, model)
-
-    def compiled() -> str:
-        conversion_source = {"conversion_fingerprint": conversion_fingerprint(tmp_path, model), "sha256": "a" * 64}
-        selected = {model["id"]: conversion_source}
-        return compile_fingerprint(tmp_path, model["id"], "w8a16", "w8a16", "test", conversion_sources=selected)
-
-    before = compiled()
-
-    with (target / "scripts" / changed_file).open("a", encoding="utf-8") as script:
-        script.write("\n# a changed compile input\n")
-
-    assert (conversion_fingerprint(tmp_path, model) != conversion) == reconverts
-    assert compiled() != before

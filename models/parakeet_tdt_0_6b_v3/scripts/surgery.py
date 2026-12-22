@@ -1,14 +1,6 @@
-"""Rewrite Parakeet TDT 0.6B v3's encoder in PyTorch for one fixed audio window, and export it with the predictor
-and the joiner.
+"""Rewrite Parakeet TDT 0.6B v3's encoder for one fixed audio window and export it with predictor and joiner.
 
-The encoder takes one window of log-mel features padded to a fixed length. Two more inputs carry the padding:
-`padding_masks` zeroes the padded frames after each subsampling convolution and before each block's depthwise
-convolution, and `attention_bias` keeps every block's attention off the padded rows. The predictor and the joiner
-are exported unchanged, as one LSTM step and one joint step.
-
-convert.py calls prepare_model on the fetched Hugging Face checkpoint directory, which exports the three graphs
-for WINDOW and writes runtime_config.json, then upstream_encoder_difference, which checks the graphs against the
-upstream model on seeded inputs. compile.py compiles the published graphs and imports only names from here.
+convert.py calls prepare_model and verifies parity. compile.py imports names and WINDOW.
 """
 
 from __future__ import annotations
@@ -20,7 +12,8 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
+from model_registry.dependencies import onnx_opset_version
+from utils import surgery_helpers as graph
 
 COMPONENT_ID = "model"
 
@@ -58,20 +51,6 @@ ENCODER_WEIGHTS_FILE = f"{GRAPHS[COMPONENT_ID]}.ext"
 # The ONNX IR version every exported part and the joined encoder declare.
 IR_VERSION = 8
 
-SEEDS = range(440, 443)
-# The largest difference the encoder check allows. In the Model Compiler environment the exported encoder
-# measured at most 1.7e-4 from upstream on the seeded windows.
-ENCODER_ATOL, ENCODER_RTOL = 3e-3, 2e-4
-
-
-def _require(condition: bool, message: str) -> None:
-    if not condition:
-        raise ValueError(f"Unsupported Parakeet TDT 0.6B v3 source: {message}")
-
-
-def _ceil_div(value: int, divisor: int) -> int:
-    return -(-value // divisor)
-
 
 @dataclass(frozen=True)
 class Window:
@@ -105,6 +84,7 @@ class Window:
         for frames in self.stage_frames:
             offsets.append(offset)
             offset += _ceil_div(frames, MASK_ALIGNMENT) * MASK_ALIGNMENT
+
         return tuple(offsets)
 
     @property
@@ -112,9 +92,8 @@ class Window:
         """The exported encoder's inputs, channel first, in graph order."""
         masks = self.mask_offsets[-1] + _ceil_div(self.encoded_frames, MASK_ALIGNMENT) * MASK_ALIGNMENT
         bias = _ceil_div(self.encoded_frames, MASK_ALIGNMENT) * MASK_ALIGNMENT
-        return dict(
-            zip(INPUTS, ([1, 1, self.mel_frames, MEL_BINS], [1, 1, masks, 1], [1, 1, 1, bias]), strict=True)
-        )
+
+        return dict(zip(INPUTS, ([1, 1, self.mel_frames, MEL_BINS], [1, 1, masks, 1], [1, 1, 1, bias]), strict=True))
 
     @property
     def output_shape(self) -> list[int]:
@@ -127,14 +106,47 @@ class Window:
 WINDOW = Window(left_seconds=10, chunk_seconds=2, right_seconds=2)
 
 
+def prepare_model(checkpoint_dir: Path, output_dir: Path) -> dict[str, Path]:
+    """Export the rewritten encoder for WINDOW, the predictor and the joiner into output_dir, with
+    runtime_config.json. Returns the path of each graph: model, predictor and joiner."""
+    import torch
+
+    torch.set_num_threads(4)
+    paths = {name: output_dir / filename for name, filename in GRAPHS.items()}
+    model = load_checkpoint(checkpoint_dir)
+    with torch.inference_mode():
+        export_encoder(model, WINDOW, paths[COMPONENT_ID])
+        export_decoder(model, paths)
+
+    graph.validate_graph(paths[COMPONENT_ID], WINDOW.input_shapes, {OUTPUT: WINDOW.output_shape})
+    for name, shapes in decoder_shapes(model).items():
+        inputs = PREDICTOR_INPUTS if name == "predictor" else JOINER_INPUTS
+        graph.validate_graph(
+            paths[name],
+            {key: shape for key, shape in shapes.items() if key in inputs},
+            {key: shape for key, shape in shapes.items() if key not in inputs},
+        )
+
+    config = runtime_config(model, WINDOW)
+    (output_dir / RUNTIME_CONFIG_FILE).write_text(json.dumps(config, indent=2) + "\n")
+
+    return paths
+
+
+def _ceil_div(value: int, divisor: int) -> int:
+    return -(-value // divisor)
+
+
 def padding_inputs(window: Window, valid_mel_frames: int) -> tuple[np.ndarray, np.ndarray]:
     """padding_masks and attention_bias for a window whose first `valid_mel_frames` log-mel frames hold audio."""
     shapes = window.input_shapes
     masks = np.zeros(shapes["padding_masks"], np.float32)
     for stride, offset, frames in zip(SUBSAMPLING_STRIDES, window.mask_offsets, window.stage_frames, strict=True):
         masks[:, :, offset : offset + min(_ceil_div(valid_mel_frames, stride), frames)] = 1
+
     bias = np.zeros(shapes["attention_bias"], np.float32)
     bias[..., _ceil_div(valid_mel_frames, SUBSAMPLING_STRIDES[-1]) :] = MASKED_ATTENTION_BIAS
+
     return masks, bias
 
 
@@ -176,7 +188,9 @@ def encoder_parts(model: Any, window: Window) -> tuple[Any, list[Any], Any]:
                 # gives the same rows.
                 if layer.groups == 1:
                     hidden = hidden * padding_masks[:, :, offsets[stage] : offsets[stage] + lengths[stage]]
+
             hidden = F.conv2d(hidden, self.weight, self.bias)
+
             return hidden.permute(0, 2, 3, 1).reshape(1, frames, -1) * self.scale
 
     class Block(nn.Module):
@@ -234,6 +248,7 @@ def encoder_parts(model: Any, window: Window) -> tuple[Any, list[Any], Any]:
             attended = torch.einsum("nchw,nqhc->nqhw", weights, value)
             attended = torch.cat(attended.split(1, dim=2), dim=1)
             projected = F.conv2d(attended, attention.o_proj.weight[:, :, None, None], attention.o_proj.bias)
+
             return projected.squeeze(2).transpose(1, 2)
 
         def forward(
@@ -250,6 +265,7 @@ def encoder_parts(model: Any, window: Window) -> tuple[Any, list[Any], Any]:
             gated = convolution.activation(convolution.norm(convolution.depthwise_conv(gated)))
             hidden = hidden + convolution.pointwise_conv2(gated).transpose(1, 2)
             hidden = hidden + self.feed_forward("ff2", block.feed_forward2, block.norm_feed_forward2(hidden))
+
             return block.norm_out(hidden)
 
     return Subsampling().eval(), [Block(block).eval() for block in encoder.layers], model.encoder_projector
@@ -288,6 +304,7 @@ def decoder_shapes(model: Any) -> dict[str, dict[str, list[int]]]:
     frame, state = [1, 1, config.decoder_hidden_size], [config.num_decoder_layers, 1, config.decoder_hidden_size]
     predictor = ([1, 1], state, state, frame, state, state)
     joiner = (frame, frame, [1, 1, config.vocab_size], [1, 1, len(config.durations)])
+
     return {
         "predictor": dict(zip((*PREDICTOR_INPUTS, *PREDICTOR_OUTPUTS), predictor, strict=True)),
         "joiner": dict(zip((*JOINER_INPUTS, *JOINER_OUTPUTS), joiner, strict=True)),
@@ -315,7 +332,8 @@ def load_checkpoint(directory: Path) -> Any:
         "num_key_value_heads": (encoder.num_key_value_heads, encoder.num_attention_heads),
     }
     for name, (found, expected) in declared.items():
-        _require(found == expected, f"expected {name} {expected}, found {found}")
+        graph.require(found == expected, f"expected {name} {expected}, found {found}")
+
     return model
 
 
@@ -325,9 +343,7 @@ def export_part(module: Any, arguments: tuple, inputs: list[str], outputs: list[
     The encoder is exported one part at a time, because one export of the whole encoder exceeds the 2 GiB an
     ONNX file holds without external data.
     """
-    import onnx
     import torch
-    from onnxsim import simplify
 
     module.eval()
     with torch.inference_mode():
@@ -341,52 +357,21 @@ def export_part(module: Any, arguments: tuple, inputs: list[str], outputs: list[
             dynamo=False,
             do_constant_folding=True,
         )
-    part = onnx.load(path)
-    part.ir_version = IR_VERSION
-    part, valid = simplify(part)
-    if not valid:
-        raise RuntimeError(f"onnxsim could not validate the simplified export of {type(module).__name__}")
-    return part
 
-
-def append_part(model: Any, part: Any, prefix: str, connections: dict[str, str]) -> Any:
-    """Add one exported part to the joined model and return the part's graph, with its tensors renamed.
-
-    Every tensor of the part gets the prefix, so two parts never share a name. `connections` then maps a
-    prefixed input or output to the tensor of the joined model it stands for.
-    """
-    from onnx import compose
-
-    graph = compose.add_prefix(part, prefix).graph
-    for node in graph.node:
-        for names in (node.input, node.output):
-            for index, name in enumerate(names):
-                names[index] = connections.get(name, name)
-    for values in (graph.input, graph.output, graph.value_info):
-        for value in values:
-            value.name = connections.get(value.name, value.name)
-    model.graph.node.extend(graph.node)
-    model.graph.initializer.extend(graph.initializer)
-    model.graph.value_info.extend(graph.value_info)
-    return graph
+    return graph.simplify_part(path, type(module).__name__, IR_VERSION)
 
 
 def export_encoder(model: Any, window: Window, path: Path) -> None:
     """Export the rewritten encoder part by part, join the parts, and save them with their weights beside them."""
     import onnx
     import torch
-    from onnx import helper
 
     shapes = window.input_shapes
     features = torch.zeros(shapes["features"])
     masks, bias = (torch.from_numpy(value) for value in padding_inputs(window, window.mel_frames))
     subsampling, blocks, projection = encoder_parts(model, window)
     hidden_example = torch.zeros(1, window.encoded_frames, projection.in_features)
-    joined = helper.make_model(
-        helper.make_graph([], "parakeet_tdt_encoder", [], []),
-        opset_imports=[helper.make_opsetid("", onnx_opset_version())],
-        ir_version=IR_VERSION,
-    )
+    joined = graph.empty_model("parakeet_tdt_encoder", onnx_opset_version(), IR_VERSION)
     scratch = path.with_name("part.onnx")
 
     def add(module: Any, arguments: tuple, inputs: list[str], output: str, prefix: str, hidden: str | None) -> str:
@@ -394,18 +379,16 @@ def export_encoder(model: Any, window: Window, path: Path) -> None:
         connections = {prefix + name: name for name in (*INPUTS, OUTPUT)}
         if hidden is not None:
             connections[prefix + "hidden"] = hidden
-        graph = append_part(joined, export_part(module, arguments, inputs, [output], scratch), prefix, connections)
-        declared = {value.name for value in joined.graph.input}
-        joined.graph.input.extend(value for value in graph.input if value.name in INPUTS and value.name not in declared)
-        (produced,) = graph.output
-        (joined.graph.output if produced.name == OUTPUT else joined.graph.value_info).append(produced)
-        return produced.name
+
+        part = export_part(module, arguments, inputs, [output], scratch)
+        return graph.append_part(joined, part, prefix, connections, inputs=INPUTS, output=OUTPUT)
 
     hidden = add(subsampling, (features, masks), ["features", "padding_masks"], "next_hidden", "sub/", None)
     for index, block in enumerate(blocks):
         inputs = ["hidden", "padding_masks", "attention_bias"]
         hidden = add(block, (hidden_example, masks, bias), inputs, "next_hidden", f"b{index:02d}/", hidden)
         gc.collect()
+
     add(projection, (hidden_example,), ["hidden"], OUTPUT, "projection/", hidden)
     scratch.unlink()
     onnx.save_model(joined, path, save_as_external_data=True, location=ENCODER_WEIGHTS_FILE)
@@ -426,22 +409,6 @@ def export_decoder(model: Any, paths: dict[str, Path]) -> None:
         ("joiner", joiner, (frame, frame), JOINER_INPUTS, JOINER_OUTPUTS),
     ):
         onnx.save_model(export_part(module, arguments, list(inputs), list(outputs), paths[name]), paths[name])
-
-
-def validate_graph(path: Path, inputs: dict[str, list[int]], outputs: dict[str, list[int]]) -> None:
-    """Check one written graph: its opset, its input and output names in order with their static shapes, and
-    ONNX's own checks."""
-    import onnx
-
-    model = onnx.load(path, load_external_data=False)
-    require_onnx_opset_version(model)
-    for kind, values, expected in (("inputs", model.graph.input, inputs), ("outputs", model.graph.output, outputs)):
-        found = {value.name: [dim.dim_value for dim in value.type.tensor_type.shape.dim] for value in values}
-        _require(
-            list(found.items()) == list(expected.items()), f"{path.name} has the {kind} {found}, expected {expected}"
-        )
-    # The checker reads a model above 2 GiB only from its path.
-    onnx.checker.check_model(str(path))
 
 
 def runtime_config(model: Any, window: Window) -> dict[str, Any]:
@@ -468,91 +435,3 @@ def runtime_config(model: Any, window: Window) -> dict[str, Any]:
         "max_symbols_per_step": model.config.max_symbols_per_step,
         "predictor_state_shape": decoder_shapes(model)["predictor"]["hidden"],
     }
-
-
-def _session(path: Path) -> Any:
-    import onnxruntime as ort
-
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 4
-    # The check measures each graph as written, without ONNX Runtime's own rewrites.
-    options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
-    return ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
-
-
-def parity_windows(window: Window) -> list[int]:
-    """Valid log-mel frames of each seeded window: a full one, a recording's first one, and one that ends
-    between two encoder rows."""
-    first = (window.chunk_seconds + window.right_seconds) * SAMPLE_RATE // HOP_LENGTH
-    return [window.mel_frames, first, first - SUBSAMPLING_STRIDES[-1] // 2 - 1]
-
-
-def compare_with_upstream(paths: dict[str, Path], model: Any, window: Window) -> float:
-    """Compare the exported graphs with the upstream model on seeded inputs; the encoder's largest difference."""
-    import torch
-
-    encoder = _session(paths[COMPONENT_ID])
-    largest = 0.0
-    for seed, valid in zip(SEEDS, parity_windows(window), strict=True):
-        features = np.random.default_rng(seed).normal(size=(1, window.mel_frames, MEL_BINS)).astype(np.float32)
-        features[:, valid:] = 0
-        masks, bias = padding_inputs(window, valid)
-        with torch.inference_mode():
-            attention_mask = (torch.arange(window.mel_frames)[None] < valid).long()
-            expected = model.get_audio_features(torch.from_numpy(features), attention_mask=attention_mask)
-        rows = _ceil_div(valid, SUBSAMPLING_STRIDES[-1])
-        expected = expected.pooler_output.numpy()[:, :rows]
-        (actual,) = encoder.run([OUTPUT], dict(zip(INPUTS, (features[:, None], masks, bias), strict=True)))
-        # Upstream leaves padded rows undefined, and the decoder reads only the rows that hold audio.
-        np.testing.assert_allclose(actual[:, :rows], expected, atol=ENCODER_ATOL, rtol=ENCODER_RTOL)
-        largest = max(largest, float(np.max(np.abs(actual[:, :rows] - expected))))
-    del encoder
-
-    rng = np.random.default_rng(SEEDS.start)
-    shapes = decoder_shapes(model)
-    token = rng.integers(0, model.config.vocab_size, size=(1, 1))
-    state = np.zeros(shapes["predictor"]["hidden"], np.float32)
-    frame = rng.normal(size=shapes["joiner"]["encoder_frame"]).astype(np.float32)
-    with torch.inference_mode():
-        # Without a cache the upstream predictor starts from the zero state.
-        prediction = model.decoder(torch.from_numpy(token))
-        logits = model.joint(prediction, torch.from_numpy(frame)).numpy()
-    predictor_inputs = dict(zip(PREDICTOR_INPUTS, (token, state, state), strict=True))
-    (predicted,) = _session(paths["predictor"]).run(["prediction"], predictor_inputs)
-    np.testing.assert_allclose(predicted, prediction.numpy(), atol=1e-4, rtol=1e-4)
-    heads = _session(paths["joiner"]).run(None, dict(zip(JOINER_INPUTS, (frame, predicted), strict=True)))
-    np.testing.assert_allclose(np.concatenate(heads, axis=-1), logits, atol=1e-4, rtol=1e-4)
-    return largest
-
-
-def upstream_encoder_difference(checkpoint_dir: Path, graphs: dict[str, Path]) -> float:
-    """Run the upstream model and the exported graphs on the same seeded inputs. Raises when they differ by more
-    than the tolerances; returns the encoder's largest difference."""
-    import torch
-
-    torch.set_num_threads(4)
-    return compare_with_upstream(graphs, load_checkpoint(checkpoint_dir), WINDOW)
-
-
-def prepare_model(checkpoint_dir: Path, output_dir: Path) -> dict[str, Path]:
-    """Export the rewritten encoder for WINDOW, the predictor and the joiner into output_dir, with
-    runtime_config.json. Returns the path of each graph: model, predictor and joiner."""
-    import torch
-
-    torch.set_num_threads(4)
-    paths = {name: output_dir / filename for name, filename in GRAPHS.items()}
-    model = load_checkpoint(checkpoint_dir)
-    with torch.inference_mode():
-        export_encoder(model, WINDOW, paths[COMPONENT_ID])
-        export_decoder(model, paths)
-    validate_graph(paths[COMPONENT_ID], WINDOW.input_shapes, {OUTPUT: WINDOW.output_shape})
-    for name, shapes in decoder_shapes(model).items():
-        inputs = PREDICTOR_INPUTS if name == "predictor" else JOINER_INPUTS
-        validate_graph(
-            paths[name],
-            {key: shape for key, shape in shapes.items() if key in inputs},
-            {key: shape for key, shape in shapes.items() if key not in inputs},
-        )
-    config = runtime_config(model, WINDOW)
-    (output_dir / RUNTIME_CONFIG_FILE).write_text(json.dumps(config, indent=2) + "\n")
-    return paths

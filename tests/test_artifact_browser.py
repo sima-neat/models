@@ -30,13 +30,28 @@ DOCUSAURUS_CONFIG = ROOT / "website" / "docusaurus.config.ts"
 DOCS_STYLES = ROOT / "website" / "src" / "css" / "custom.css"
 DOCS_THEME_TOGGLE = ROOT / "website" / "src" / "theme" / "ColorModeToggle" / "index.tsx"
 BROWSER_MODULES = (
-    "app.js", "state.js", "audience.js", "ui.js", "metrics.js", "api.js", "catalog-view.js", "compare-view.js",
-    "model-view.js", "page-parts.js", "performance-section.js", "execution-section.js", "accuracy-section.js",
+    "app.js",
+    "state.js",
+    "audience.js",
+    "ui.js",
+    "metrics.js",
+    "api.js",
+    "catalog-view.js",
+    "compare-view.js",
+    "model-view.js",
+    "page-parts.js",
+    "performance-section.js",
+    "execution-section.js",
+    "accuracy-section.js",
     "download-dialog.js",
 )
 # The model page: its assembly and one module per section.
 MODEL_PAGE_MODULES = (
-    "page-parts.js", "performance-section.js", "execution-section.js", "accuracy-section.js", "model-view.js",
+    "page-parts.js",
+    "performance-section.js",
+    "execution-section.js",
+    "accuracy-section.js",
+    "model-view.js",
 )
 
 
@@ -109,7 +124,7 @@ def test_browser_links_home_relative_to_the_deployed_subpath() -> None:
     )
     assert 'class="sectionbar"' in html
     assert 'href="./docs/metadata-schema">YAML reference</a>' not in html
-    assert '>GitHub</a>' not in html
+    assert ">GitHub</a>" not in html
 
 
 def test_browser_redirects_the_extensionless_models_route_before_loading_assets() -> None:
@@ -126,9 +141,7 @@ def test_staging_deployment_publishes_models_to_docs_origin() -> None:
     workflow = yaml.load(ORCHESTRATOR_WORKFLOW.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
     job = workflow["jobs"]["publish-model-browser"]
 
-    assert job["if"] == (
-        "github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop'"
-    )
+    assert job["if"] == ("github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop'")
     assert job["uses"] == "sima-neat/.github/.github/workflows/vulcan-publish-static-site.yml@main"
     assert job["permissions"] == {"contents": "read", "actions": "write", "id-token": "write"}
     # One group for every branch, so publishes from main and develop never overlap.
@@ -213,7 +226,8 @@ def _preview(root: Path) -> Iterator[str]:
         port = probe.getsockname()[1]
     server = subprocess.Popen(
         [sys.executable, str(BROWSER / "preview.py"), "--root", str(root), "--port", str(port)],
-        stdout=subprocess.PIPE, text=True,
+        stdout=subprocess.PIPE,
+        text=True,
     )
     try:
         server.stdout.readline()
@@ -330,7 +344,10 @@ def test_preview_resolves_each_benchmark_fingerprint_to_a_model_report(preview: 
         assert run["run_type"] == BENCHMARK_RUN_TYPES[stage]
         assert run["run_fingerprint"] == measured["fingerprint"]
         assert run["metadata"] == {
-            "model_id": "resnet_50", "build_profile_id": "w8a8", "stage": stage, "package_run_id": package["run_id"],
+            "model_id": "resnet_50",
+            "build_profile_id": "w8a8",
+            "stage": stage,
+            "package_run_id": package["run_id"],
         }
         assert re.fullmatch(r"[a-f0-9]{40}", run["commit_sha"]) and run["ci_run_url"]
         assert set(measured["parameters"]) == {stage, "builds", "runtime"}
@@ -355,11 +372,17 @@ def test_preview_measures_a_multi_component_model_as_one_report(preview: str) ->
     builds = [build for build in measured["model"]["builds"] if build["build_profile_id"] == "w8a8_mixed_w16a16"]
     # One report for the whole model, its components in the jsonb key order the registry returns.
     assert list(report["components"]) == ["decoder", "backbone"]
-    assert all(component["mla_layer_stats"]["layers"] and component["mla_stage_stats"]["stages"]
-               for component in report["components"].values())
+    assert all(
+        component["mla_layer_stats"]["layers"] and component["mla_stage_stats"]["stages"]
+        for component in report["components"].values()
+    )
     # Each component also carries its readings measured alone, faster than the whole model.
-    assert all(component["metrics"]["throughput_fps"] > report["metrics"]["throughput_fps"]
-               and component["workload"] and component["telemetry"] for component in report["components"].values())
+    assert all(
+        component["metrics"]["throughput_fps"] > report["metrics"]["throughput_fps"]
+        and component["workload"]
+        and component["telemetry"]
+        for component in report["components"].values()
+    )
     assert report["workload"] == "Backbone, Top 300 proposals on the CPU, decoder"
     assert measured["parameters"]["builds"] == {
         build["component_id"]: {"run_id": build["run_id"], "artifact_sha256": build["artifact_sha256"]}
@@ -406,7 +429,9 @@ def test_preview_serves_fixture_paths_only_inside_the_fixtures(preview: str) -> 
         # Raw request lines keep the ".." that an HTTP client would normalize away.
         response = subprocess.run(
             ["curl", "-s", "--path-as-is", "-o", os.devnull, "-w", "%{http_code}", f"{preview}{request}"],
-            capture_output=True, text=True, check=True,
+            capture_output=True,
+            text=True,
+            check=True,
         )
         status[request] = response.stdout
 
@@ -423,21 +448,36 @@ def test_combined_portal_fingerprints_mutable_browser_assets() -> None:
 
     assert "process.env.GITHUB_SHA" in assemble
     for asset in (
-        "app", "state", "ui", "metrics", "api", "catalog-view", "compare-view", "model-view",
-        "model-report", "mla-layer-stats", "mla-utilization", "branch-builds", "downloads", "markdown", "brand",
-        "styles", "config",
+        "app",
+        "state",
+        "ui",
+        "metrics",
+        "api",
+        "catalog-view",
+        "compare-view",
+        "model-view",
+        "model-report",
+        "mla-layer-stats",
+        "mla-utilization",
+        "branch-builds",
+        "downloads",
+        "markdown",
+        "brand",
+        "styles",
+        "config",
     ):
         assert f"'{asset}'" in assemble
     assert "cpSync(docsBuild, output, {recursive: true})" in assemble
     assert "fingerprintedAssets" in assemble
 
 
-def assemble_portal(root: Path) -> subprocess.CompletedProcess[str]:
+def assemble_portal(root: Path, models: Path = ROOT / "models") -> subprocess.CompletedProcess[str]:
     (root / "website" / "scripts").mkdir(parents=True)
     (root / "website" / "build").mkdir()
     shutil.copy(PORTAL_ASSEMBLER, root / "website" / "scripts" / PORTAL_ASSEMBLER.name)
     shutil.copy(PORTAL_ASSEMBLER.with_name("portal-config.mjs"), root / "website" / "scripts" / "portal-config.mjs")
-    for source in ("models", "datasets", "schemas", "tools"):
+    (root / "models").symlink_to(models)
+    for source in ("datasets", "schemas", "tools"):
         (root / source).symlink_to(ROOT / source)
     return subprocess.run(
         ["node", str(root / "website" / "scripts" / PORTAL_ASSEMBLER.name)],
@@ -454,8 +494,16 @@ def test_assembled_portal_modules_import_only_deployed_files(tmp_path: Path) -> 
     portal = tmp_path / "website" / "portal-build"
     modules = sorted(portal.glob("*.aaaaaaaaaaaa.js"))
     assert {path.name.split(".")[0] for path in modules} >= {
-        "app", "state", "ui", "metrics", "api", "catalog-view", "compare-view", "model-view",
-        "downloads", "branch-builds",
+        "app",
+        "state",
+        "ui",
+        "metrics",
+        "api",
+        "catalog-view",
+        "compare-view",
+        "model-view",
+        "downloads",
+        "branch-builds",
     }
     for module in modules:
         for specifier in re.findall(r"[\"'](\.\.?/[^\"'\s]*\.js)[\"']", module.read_text(encoding="utf-8")):
@@ -465,10 +513,14 @@ def test_assembled_portal_modules_import_only_deployed_files(tmp_path: Path) -> 
 
 def test_portal_config_assets_preserve_audience_and_backend_on_rollback(tmp_path: Path, monkeypatch) -> None:
     deployments = []
-    for index, (environment, audience) in enumerate([
-        ("production", "developer"), ("production", "customer"),
-        ("staging", "developer"), ("production", "developer"),
-    ]):
+    for index, (environment, audience) in enumerate(
+        [
+            ("production", "developer"),
+            ("production", "customer"),
+            ("staging", "developer"),
+            ("production", "developer"),
+        ]
+    ):
         root = tmp_path / str(index)
         shutil.copytree(BROWSER, root / "artifact-browser")
         monkeypatch.setenv("MODEL_BROWSER_ENVIRONMENT", environment)
@@ -538,18 +590,52 @@ def test_assembled_portal_ships_the_model_data_api_fetches(tmp_path: Path) -> No
     pipelines = json.loads((portal / "component-pipelines.aaaaaaaaaaaa.json").read_text(encoding="utf-8"))
     assert [stage.get("component") for stage in pipelines["rf_detr_nano"]] == ["backbone", None, "decoder"]
     reference = json.loads((portal / "reference-metrics.aaaaaaaaaaaa.json").read_text(encoding="utf-8"))
-    assert reference["rf_detr_nano"][0]["metrics"] == {"coco_ap50": 0.676, "coco_map": 0.484}
+    assert reference["yolo26s"][0]["origin"] == "baseline"
     licenses = json.loads((portal / "licenses.aaaaaaaaaaaa.json").read_text(encoding="utf-8"))
     assert licenses == json.loads((BROWSER / "licenses.json").read_text(encoding="utf-8"))
     api = (portal / "api.aaaaaaaaaaaa.js").read_text(encoding="utf-8")
     names = json.loads((portal / "dataset-names.aaaaaaaaaaaa.json").read_text(encoding="utf-8"))
     assert names["imagenet-2012"] == "ImageNet 2012"
     apps = json.loads((portal / "example-apps.aaaaaaaaaaaa.json").read_text(encoding="utf-8"))
-    assert apps["rf_detr_nano"] == "https://developer.sima.ai/examples/app/object-detection%2Frfdetr-detection-segmentation"
-    model_data = ("component-pipelines", "reference-metrics", "dataset-names", "example-apps", "licenses")
+    assert (
+        apps["rf_detr_nano"]
+        == "https://developer.sima.ai/examples/app/object-detection%2Frfdetr-detection-segmentation"
+    )
+    papers = json.loads((portal / "paper-links.aaaaaaaaaaaa.json").read_text(encoding="utf-8"))
+    assert papers["detr_resnet_50"] == "https://arxiv.org/abs/2005.12872"
+    model_data = (
+        "component-pipelines",
+        "reference-metrics",
+        "dataset-names",
+        "example-apps",
+        "paper-links",
+        "licenses",
+    )
     for name in model_data:
         assert f'"./{name}.aaaaaaaaaaaa.json"' in api
         assert f'"./{name}.json"' not in api
+
+
+def test_portal_build_stops_at_a_paper_on_another_site(tmp_path: Path) -> None:
+    catalog = tmp_path / "catalog"
+    model_dir = catalog / "models" / "resnet_50"
+    shutil.copytree(ROOT / "models" / "resnet_50", model_dir)
+    for source in ("datasets", "schemas", "naming-conventions.yaml"):
+        (catalog / source).symlink_to(ROOT / source)
+    manifest = model_dir / "model.yaml"
+    paper = "https://arxiv.org/abs/1512.03385"
+    declared = manifest.read_text(encoding="utf-8")
+    assert paper in declared
+
+    results = {}
+    for name, url in (("allowed", paper), ("other", "https://example.org/paper.pdf")):
+        manifest.write_text(declared.replace(paper, url), encoding="utf-8")
+        shutil.copytree(BROWSER, tmp_path / name / "artifact-browser")
+        results[name] = assemble_portal(tmp_path / name, catalog / "models")
+
+    assert results["allowed"].returncode == 0, results["allowed"].stderr
+    assert results["other"].returncode != 0
+    assert "upstream.paper_url" in results["other"].stderr
 
 
 def _report_metrics(stage: str) -> dict[str, dict]:
@@ -577,8 +663,11 @@ def test_browser_accuracy_scales_match_the_model_report_metrics() -> None:
         cwd=ROOT, check=True, capture_output=True, text=True,
     )  # fmt: skip
     expected = {
-        name: {"unit": metric["unit"], "direction": metric["direction"],
-               **({"display": metric["display"]} if "display" in metric else {})}
+        name: {
+            "unit": metric["unit"],
+            "direction": metric["direction"],
+            **({"display": metric["display"]} if "display" in metric else {}),
+        }
         for name, metric in _report_metrics("accuracy").items()
         if (metric["unit"], metric["direction"]) != ("ratio", "higher") or "display" in metric
     }
@@ -617,8 +706,9 @@ def test_browser_telemetry_readings_match_the_model_report_metrics() -> None:
     source = (BROWSER / "model-report.js").read_text(encoding="utf-8")
     table = re.search(r"TELEMETRY_METRICS = \{(.*?)\n\};", source, re.S)
     assert table is not None
-    readings = {name: [field, statistic]
-                for name, field, statistic in re.findall(r'(\w+): \["(\w+)", "(\w+)"', table.group(1))}
+    readings = {
+        name: [field, statistic] for name, field, statistic in re.findall(r'(\w+): \["(\w+)", "(\w+)"', table.group(1))
+    }
     metrics = _report_metrics("performance")
     assert readings == {name: metric["telemetry"][:2] for name, metric in metrics.items() if "telemetry" in metric}
 
@@ -655,7 +745,7 @@ def test_model_instructions_load_inline_with_integrity_checks() -> None:
     assert "/artifacts/${encodeURIComponent(documentation.artifact_name" in script
     assert 'crypto.subtle.digest("SHA-256"' in script
     assert "state.documentationCache.set(documentationKey(documentation), markdown)" in script
-    assert '<div data-model-card-body>${modelCardBody(documentation)}</div>' in script
+    assert "<div data-model-card-body>${modelCardBody(documentation)}</div>" in script
     assert 'disclosure("model-card"' not in script
     assert "loadModelCard();" in script
     assert "documentationHeroUrl" in script
@@ -678,7 +768,10 @@ def test_full_model_card_starts_after_the_overview_the_page_already_shows() -> N
     probe = f"console.log(JSON.stringify({cases}.map(modelCardRemainder)));"
     result = subprocess.run(
         ["node", "--input-type=module", "--eval", script[start:end] + probe],
-        cwd=ROOT, check=True, capture_output=True, text=True,
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
     )
     assert json.loads(result.stdout) == ["## Usage\n\nRun it.\n", None]
 
@@ -686,12 +779,15 @@ def test_full_model_card_starts_after_the_overview_the_page_already_shows() -> N
 def test_w8a8_variants_are_listed_first() -> None:
     script = _browser_source("api.js")
     start = script.index("export function profileGroups(")
-    groups = script[start:script.index("export function activeModelBuild(")]
+    groups = script[start : script.index("export function activeModelBuild(")]
     builds = [{"build_profile_id": profile} for profile in ("w16a16", "w8a8", "a_fp32", "w8a8_w16a16")]
     probe = f"console.log(JSON.stringify(profileGroups({{builds: {json.dumps(builds)}}}).map(([id]) => id)));"
     result = subprocess.run(
         ["node", "--input-type=module", "--eval", groups + probe],
-        cwd=ROOT, check=True, capture_output=True, text=True,
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
     )
     assert json.loads(result.stdout) == ["w8a8", "w8a8_w16a16", "a_fp32", "w16a16"]
 
@@ -699,7 +795,7 @@ def test_w8a8_variants_are_listed_first() -> None:
 def test_catalog_view_prefers_the_current_catalog_over_cached_history() -> None:
     script = _browser_source("api.js")
     start = script.index("export function catalogModelForRun(")
-    helper = script[start:script.index("\n}\n", start) + 3]
+    helper = script[start : script.index("\n}\n", start) + 3]
     run = {"id": "reused", "git_ref": "refs/heads/develop", "commit_sha": "old", "metadata": {"model_id": "yolo26n"}}
     probe = f"""
 const state = {{
@@ -714,7 +810,10 @@ console.log(JSON.stringify(families));
 """
     result = subprocess.run(
         ["node", "--input-type=module", "--eval", helper + probe],
-        cwd=ROOT, check=True, capture_output=True, text=True,
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
     )
     assert json.loads(result.stdout) == ["yolo", "yolo_26"]
 
@@ -803,8 +902,8 @@ def test_model_card_markdown_resolves_safe_relative_links_at_the_source_commit()
     )
     rendered = json.loads(result.stdout)
     source_url = "https://github.com/sima-neat/models/blob/" + "a" * 40
-    assert f'{source_url}/models/rf_detr_nano/scripts/surgery.py' in rendered["html"]
-    assert f'{source_url}/models/rf_detr_nano/README.md#usage' in rendered["html"]
+    assert f"{source_url}/models/rf_detr_nano/scripts/surgery.py" in rendered["html"]
+    assert f"{source_url}/models/rf_detr_nano/README.md#usage" in rendered["html"]
     assert "javascript:" not in rendered["html"]
     assert rendered["traversal"] is None
     assert rendered["external"] is None
@@ -846,27 +945,18 @@ def test_model_card_markdown_renders_every_validator_supported_fence() -> None:
     assert rendered["heading"] == "<h4>Conversion</h4>"
     assert rendered["closedHeading"] == "<h4>Conversion</h4>"
     assert rendered["indented"] == (
-        "<pre><code>first-command\nsecond-command\n\nprintf &quot;&lt;ready&gt;&quot;</code></pre>\n"
-        "<p>next</p>"
+        "<pre><code>first-command\nsecond-command\n\nprintf &quot;&lt;ready&gt;&quot;</code></pre>\n<p>next</p>"
     )
-    assert rendered["blockquoteFence"] == (
-        '<pre><code class="language-bash">### configure\necho ready</code></pre>'
-    )
-    assert rendered["blockquoteLiteral"] == (
-        '<pre><code class="language-bash">&gt; output.txt</code></pre>'
-    )
-    assert rendered["listFence"] == (
-        '<pre><code class="language-bash">### configure\necho ready</code></pre>'
-    )
+    assert rendered["blockquoteFence"] == ('<pre><code class="language-bash">### configure\necho ready</code></pre>')
+    assert rendered["blockquoteLiteral"] == ('<pre><code class="language-bash">&gt; output.txt</code></pre>')
+    assert rendered["listFence"] == ('<pre><code class="language-bash">### configure\necho ready</code></pre>')
     assert rendered["mixedFence"] == '<pre><code class="language-bash">echo ready</code></pre>'
     assert rendered["nestedListFence"] == '<pre><code class="language-bash">echo ready</code></pre>'
     assert rendered["continuationFence"] == (
         '<ul><li>step</li></ul>\n<pre><code class="language-bash">\n## configure\necho ready</code></pre>'
     )
     assert "<h3>Unexpected</h3>" in rendered["endedContainer"]
-    assert rendered["listIndentedCode"] == (
-        '<ul><li><pre><code>echo one \\\ntwo</code></pre></li></ul>'
-    )
+    assert rendered["listIndentedCode"] == ("<ul><li><pre><code>echo one \\\ntwo</code></pre></li></ul>")
 
 
 def test_developer_docs_workflow_only_validates_the_combined_portal() -> None:
@@ -907,7 +997,7 @@ def test_combined_portal_shares_theme_storage_and_section_navigation() -> None:
     assert 'href="${baseUrl}?view=compare">Compare</a>' in config
     assert "label: 'YAML reference'" not in config
     assert "label: 'GitHub'" not in config
-    assert 'Staging registry' in config
+    assert "Staging registry" in config
     assert "showLastUpdateAuthor" not in config
     assert "showLastUpdateTime" not in config
 
@@ -941,8 +1031,12 @@ def test_browser_and_docs_draw_accents_from_the_sima_brand_palette() -> None:
     docs_styles = DOCS_STYLES.read_text(encoding="utf-8")
 
     for name, color in (
-        ("blue", "#5998DD"), ("teal", "#C0E8DB"), ("green", "#2A9C4F"),
-        ("lime", "#A4CC2D"), ("purple", "#D1CEE6"), ("orange", "#D26728"),
+        ("blue", "#5998DD"),
+        ("teal", "#C0E8DB"),
+        ("green", "#2A9C4F"),
+        ("lime", "#A4CC2D"),
+        ("purple", "#D1CEE6"),
+        ("orange", "#D26728"),
     ):
         assert f"--sima-{name}: {color};" in brand
     assert '<link rel="stylesheet" href="brand.css" />' in (BROWSER / "index.html").read_text(encoding="utf-8")
@@ -982,11 +1076,11 @@ def test_branch_search_and_categories_filter_the_cached_snapshot() -> None:
     script = _browser_source("app.js", "download-dialog.js", "api.js")
 
     assert 'const branchSnapshot = history === "latest" && branch !== "all"' in script
-    assert 'const categories = branchSnapshot ? [] :' in script
+    assert "const categories = branchSnapshot ? [] :" in script
     assert 'const search = branchSnapshot ? "" :' in script
     assert 'const compiler = branchSnapshot ? "any" :' in script
-    assert 'if (branchSnapshotMode()) return;' in script
-    assert 'if (branchSnapshotMode()) {\n    renderRuns();\n    return;\n  }' in script
+    assert "if (branchSnapshotMode()) return;" in script
+    assert "if (branchSnapshotMode()) {\n    renderRuns();\n    return;\n  }" in script
 
 
 def test_cached_build_history_preserves_run_mode() -> None:
@@ -995,7 +1089,7 @@ def test_cached_build_history_preserves_run_mode() -> None:
 
     assert 'catalogMode: "runs"' in script
     assert 'state.catalogMode = modelsMode ? "models" : "runs"' in script
-    assert 'mode: state.catalogMode' in script
+    assert "mode: state.catalogMode" in script
     assert 'cached && ["models", "runs"].includes(cached.mode) ? cached : null' in script
     assert "applyCatalog(cached, { cache: false })" in script
     assert 'return state.catalogMode === "models"' in script
@@ -1035,9 +1129,9 @@ def test_cached_run_detail_backfills_package_when_catalog_context_changes() -> N
     script = _browser_source("app.js", "download-dialog.js")
     select_run = script.split("async function selectRun(", 1)[1].split("let pendingDownloads", 1)[0]
 
-    assert 'const currentPackage = variantPackage(variant.runs);' in select_run
-    assert 'variant.packageSummary?.run?.id !== currentPackage.run_id' in select_run
-    assert '(cached || currentPackage.run_id !== variant.requestedPackageId)' in select_run
+    assert "const currentPackage = variantPackage(variant.runs);" in select_run
+    assert "variant.packageSummary?.run?.id !== currentPackage.run_id" in select_run
+    assert "(cached || currentPackage.run_id !== variant.requestedPackageId)" in select_run
     assert "[variant.packageSummary, variant.packageTests] = await loadPackageRun(currentPackage.run_id);" in select_run
 
 
@@ -1064,7 +1158,7 @@ def test_browser_history_restores_category_filters_and_empty_detail() -> None:
     initialize = script.split("async function initialize()", 1)[1].split('elements["theme-toggle"]', 1)[0]
 
     assert (
-        'Object.entries(CATEGORY_QUERY_FIELDS).map(([elementId, queryName]) => '
+        "Object.entries(CATEGORY_QUERY_FIELDS).map(([elementId, queryName]) => "
         '[elementId, link.get(queryName) || ""])' in initialize
     )
     assert "state.taxonomy = null" in initialize
@@ -1084,7 +1178,7 @@ def test_detail_error_can_be_retried_and_closed() -> None:
 def test_branch_filter_defaults_to_develop_and_persists_user_selection() -> None:
     script = _browser_source("app.js", "download-dialog.js", "state.js", "api.js", "catalog-view.js")
 
-    assert 'const DEFAULT_BRANCH = branches.defaultBranch' in script
+    assert "const DEFAULT_BRANCH = branches.defaultBranch" in script
     assert "sima-neat-model-branch:" in script
     assert "readBranchPreference" in script
     assert "writeBranchPreference(state.preferredBranch)" in script
@@ -1196,14 +1290,11 @@ def test_model_catalog_is_default_with_explicit_build_history_mode() -> None:
     assert 'id="history-filter" type="checkbox" role="switch"' in html
     assert "Switches from models to chronological build runs." in html
     assert "Show build history" in html
-    assert 'if (historical) {' in script
+    assert "if (historical) {" in script
     assert '["model_compile", "model_package"]' in script
     assert 'allPages(api, `${base}/runs`, query, "runs")' in script
     assert 'run_type: "model_compile"' in script
-    assert (
-        'if (!elements["history-filter"].checked) query.set("latest_per_model_compiler", "true")'
-        in script
-    )
+    assert 'if (!elements["history-filter"].checked) query.set("latest_per_model_compiler", "true")' in script
     assert 'link.get("history") === "1"' in script
     assert 'url.searchParams.set("history", "1")' in script
     assert 'elements["history-filter"].checked = false' in script
@@ -1270,7 +1361,7 @@ def test_browser_formats_build_identities_without_a_false_default() -> None:
     assert "function profileLabel(run)" in script
     assert "return variantLabel(run.metadata.build_profile_id);" in script
     assert 'components.length > 1 || components[0] !== "model" ? components.join(" · ") : ""' in script
-    assert '<small>${escapeHtml(profileLabel(run))}</small>' in script
+    assert "<small>${escapeHtml(profileLabel(run))}</small>" in script
     assert '"default artifact"' not in browser
     assert "run.metadata?.build_profile_id, run.metadata?.component_id" in script
 
@@ -1326,10 +1417,11 @@ def test_archive_validation_is_a_compact_accessible_status_mark() -> None:
     assert 'class="mpk-validation-mark" tabindex="0" role="img"' in script
     assert '"Model deployment" : "MPK package"' in script
     assert "integrity verified: file structure, checksum, and build provenance match." in script
-    assert '<h3>Validation</h3>' not in browser
+    assert "<h3>Validation</h3>" not in browser
     assert ".detail-title-actions" in styles
     compact_controls = (
-        ".model-source-link, .original-model-link, .example-app-link, .mpk-validation-mark { width: 38px; height: 38px"
+        ".model-source-link, .original-model-link, .paper-link, .example-app-link, .mpk-validation-mark "
+        "{ width: 38px; height: 38px"
     )
     assert compact_controls in styles
     assert ".detail-links > [data-tooltip]:hover::after" in styles
@@ -1379,8 +1471,8 @@ def test_download_is_promoted_and_artifacts_show_only_size_and_checksum() -> Non
     assert "${icons.download}<span>Download package</span>" in script
     assert "${icons.download}<span>Download components</span>" not in script
     assert '<dl class="package-facts">' in script
-    assert '<dt>Size</dt>' in script
-    assert 'Manifest SHA-256' in script
+    assert "<dt>Size</dt>" in script
+    assert "Manifest SHA-256" in script
     assert "Download individual components" not in browser
     assert 'class="download-button"' not in browser
     assert 'class="artifact-main"' not in browser
@@ -1396,10 +1488,10 @@ def test_package_download_dialog_uses_one_consistent_label_value_grid() -> None:
 
     assert 'id="download-kicker"' not in html
     assert '"download-kicker"' not in browser
-    assert '<dt>File name</dt>' in script
-    assert '<dt>Attribution</dt>' not in script
-    assert '<dt>SHA-256</dt>' not in script
-    assert 'Attribution: ${license.attribution}' not in browser
+    assert "<dt>File name</dt>" in script
+    assert "<dt>Attribution</dt>" not in script
+    assert "<dt>SHA-256</dt>" not in script
+    assert "Attribution: ${license.attribution}" not in browser
     assert ".download-package-info dt, .download-package-info dd" in styles
     assert ".download-package-info dt { border-right: 1px solid var(--line)" in styles
     assert ".download-package-info code { font: inherit" in styles
@@ -1416,7 +1508,7 @@ def test_only_model_packs_are_presented_as_artifacts() -> None:
         'artifacts.map((artifact) => keyValue(artifactDelivery(artifact) === "archive" ? "SHA-256" : '
         '"Manifest SHA-256", artifact.sha256, { copy: true, mono: true }))' in script
     )
-    assert '|| artifacts[0]' not in browser
+    assert "|| artifacts[0]" not in browser
 
 
 def test_detail_links_to_the_original_model_whatever_was_compiled() -> None:
@@ -1430,7 +1522,7 @@ def test_detail_links_to_the_original_model_whatever_was_compiled() -> None:
         "trustedHttpsUrl(input.metadata?.model_card) || huggingFaceRepositoryUrl(input.source_reference)"
         in original_model_link
     )
-    assert "startsWith(\"hf://\")" not in original_model_link
+    assert 'startsWith("hf://")' not in original_model_link
     assert "hf:\\/\\/(models|datasets|spaces)" in script
     assert 'url.hostname === "huggingface.co"' in original_model_link
     assert 'Open the original model on ${huggingFace ? "Hugging Face" : url.hostname}' in original_model_link
@@ -1442,7 +1534,9 @@ def test_detail_links_to_the_original_model_whatever_was_compiled() -> None:
     assert 'fill="#FFD21E"' in script
     assert ".original-model-link:focus-visible" in styles
     assert ".original-model-link svg { width: 20px; height: 19px; }" in styles
-    assert ".external-model-link svg, .example-app-link svg { fill: none; stroke: currentColor;" in styles
+    assert (
+        ".external-model-link svg, .paper-link svg, .example-app-link svg { fill: none; stroke: currentColor;" in styles
+    )
 
 
 def test_model_page_links_the_example_application_model_yaml_names() -> None:
@@ -1451,8 +1545,7 @@ def test_model_page_links_the_example_application_model_yaml_names() -> None:
     example_app_link = script.split("function exampleAppLink(", 1)[1].split("\n}\n", 1)[0]
 
     # The page reaches the browser as a file built from model.yaml, so a model without one shows no link.
-    assert 'fetch(new URL("./example-apps.json", import.meta.url))' in api
-    assert "exampleApps.then((apps) => apps[modelId] || null)" in api
+    assert '(await loadPortalData("./example-apps.json"))[modelId] || null' in api
     assert "${exampleAppLink(variant.exampleApp)}</div>" in script
     assert "const url = trustedHttpsUrl(exampleApp);" in example_app_link
     assert 'if (!url) return "";' in example_app_link
@@ -1478,8 +1571,13 @@ def test_performance_rendering_reads_the_model_report_and_is_charted() -> None:
     # A speech recognition report's headline is RTFx with the latency of one step.
     assert 'const SPEECH_KPI_METRICS = ["rtfx", "latency_avg_ms"];' in script
     assert '"Performance Details", details.markup' in script
-    for card in ['["performance", "Performance"', '["temperature", "Temperature (Junction)"', '["cpu", "CPU"',
-                 '["power", "Power"', '["memory", "Memory"']:
+    for card in [
+        '["performance", "Performance"',
+        '["temperature", "Temperature (Junction)"',
+        '["cpu", "CPU"',
+        '["power", "Power"',
+        '["memory", "Memory"',
+    ]:
         assert card in script
     assert '["Pipeline throughput (mean)", ["throughput_fps"]' in script
     assert "sync_throughput_fps" not in browser
@@ -1525,7 +1623,7 @@ def test_performance_rendering_reads_the_model_report_and_is_charted() -> None:
     assert "metric-group" not in browser
     assert "Other measurements</h4>" in script
     assert "FrequencyHz" not in browser and "FrequencyKhz" not in browser
-    assert 'tool: pyneatVersion(report),' in reports
+    assert "tool: pyneatVersion(report)," in reports
     assert '["Runtime", performance.tool]' in script
     assert '<footer class="performance-footer"><dl class="performance-provenance">' in script
     assert ".performance-action {" in styles
@@ -1567,7 +1665,7 @@ def test_accuracy_result_is_rendered_with_coverage_and_reference_comparison() ->
     assert "accuracy-explainer" not in browser
     for removed in ("Qualification", "Provisional", "Candidate top-1", "validation?.status"):
         assert removed not in script
-    # A build without an accuracy run still shows what the model's authors published.
+    # A measured baseline can appear before the first DevKit run.
     assert 'if (result.kind === "missing") return referenceAccuracySection(reference, variant);' in script
     assert ".accuracy-table table" in styles
     assert ".accuracy-summary" not in styles
@@ -1597,8 +1695,7 @@ def test_benchmark_runs_are_resolved_from_catalog_fingerprints_and_accuracy_is_r
     assert ".slice(0, ACCURACY_TABLE_METRICS)" in script
     assert ".filter(([name]) => !columns.includes(name))" in script
     assert '<th scope="col">${escapeHtml(REFERENCE_ORIGINS[origin].label)}</th>' in script
-    # Reference scores sit beside a measurement of the same dataset only, each origin apart; the headline is the
-    # first dataset's published score.
+    # Match the baseline by dataset. The headline uses the first dataset.
     assert "datasetReferences(reference, entry.dataset.id)" in script
     assert "referenceScores(reference, datasetId, origin)" in script
     assert "const { metrics, dataset } = result.value.datasets[0];" in script
@@ -1618,14 +1715,14 @@ def test_numerical_fidelity_is_rendered_from_correctness_results() -> None:
     panel = script.split("function fidelityPanel(", 1)[1].split("function licensePanel(", 1)[0]
     assert '<div class="fidelity-metrics">${metrics}</div>' in panel
     assert panel.count('class="fidelity-metric"') == 2
-    assert '<span>${escapeHtml(metric.name)} · Cosine similarity</span>' in panel
-    assert '<span>${escapeHtml(metric.name)} · Normalized RMSE</span>' in panel
-    assert '<table>' not in panel
+    assert "<span>${escapeHtml(metric.name)} · Cosine similarity</span>" in panel
+    assert "<span>${escapeHtml(metric.name)} · Normalized RMSE</span>" in panel
+    assert "<table>" not in panel
     assert panel.index('class="fidelity-metrics"') < panel.index('class="muted-message"')
     assert "<details" not in panel
     assert "${icons.download}<span>Download JSON</span>" in panel
-    assert 'Number(metric.cosine_similarity).toFixed(4)' in panel
-    assert 'Number(metric.normalized_rmse).toFixed(4)' in panel
+    assert "Number(metric.cosine_similarity).toFixed(4)" in panel
+    assert "Number(metric.normalized_rmse).toFixed(4)" in panel
     assert "Mean absolute error" not in panel
     assert "Maximum absolute error" not in panel
     assert "Output similarity, not task accuracy" in panel
@@ -1650,19 +1747,19 @@ def test_compare_explores_one_task_with_a_chart_and_selected_table() -> None:
     assert '["ev74_memory_peak_mib", "Peak DSP memory"]' in script
     assert 'comparePicks: ["", "", ""]' in script
     assert 'selectControl("Task", "task"' in script
-    assert 'const options = taskOptions;' in script
+    assert "const options = taskOptions;" in script
     assert 'class="compare-tooltip"' in script
     assert 'class="compare-chart"' in script
-    assert 'data-compare-toggle=' in script
+    assert "data-compare-toggle=" in script
     assert "filter(task => comparableTask(task, all))" in script
     # The picks live in the link, so a comparison can be shared and survives reload and Back.
     assert 'params.getAll("build")' in script
     assert 'url.searchParams.set("view", "compare");' in script
-    assert 'if (compareLink) state.comparePicks = picksFromUrl(link);' in script
+    assert "if (compareLink) state.comparePicks = picksFromUrl(link);" in script
     # The model page the reader came from fills the first empty picker.
     assert "if (viewed && !state.comparePicks.includes(viewed) && empty >= 0)" in script
     rows = (
-        "Pipeline throughput", "Pipeline latency", "SoM power", "Energy per inference", "Headline metric", "Published",
+        "Pipeline throughput", "Pipeline latency", "SoM power", "Energy per inference", "Headline metric", "Baseline",
     )  # fmt: skip
     for row in (f'"{label}"' for label in rows):
         assert row in script
@@ -1687,17 +1784,22 @@ def test_compare_lists_every_build_profile_of_a_multi_component_model() -> None:
     api = _browser_source("api.js")
     script = _browser_source("compare-view.js")
     grouping = "".join(
-        api[api.index(f"export function {name}("):api.index(end)].replace("export ", "")
+        api[api.index(f"export function {name}(") : api.index(end)].replace("export ", "")
         for name, end in (
             ("anchorBuild", "function modelCategory("),
             ("profileGroups", "export function activeModelBuild("),
         )
     )
-    variants = script[script.index("function catalogVariants("):script.index("function measuredText(")]
+    variants = script[script.index("function catalogVariants(") : script.index("function measuredText(")]
     builds = [
-        {"model_id": "rf_detr_small", "build_profile_id": profile, "component_id": component,
-         "run_id": f"{profile}-{component}"}
-        for profile in ("w8a8_w16a16", "w8a16_w16a16") for component in ("backbone", "decoder")
+        {
+            "model_id": "rf_detr_small",
+            "build_profile_id": profile,
+            "component_id": component,
+            "run_id": f"{profile}-{component}",
+        }
+        for profile in ("w8a8_w16a16", "w8a16_w16a16")
+        for component in ("backbone", "decoder")
     ]
     stubs = (
         f"const state = {{models: [{{model_id: 'rf_detr_small', builds: {json.dumps(builds)}}}]}};"
@@ -1707,7 +1809,10 @@ def test_compare_lists_every_build_profile_of_a_multi_component_model() -> None:
     probe = "console.log(JSON.stringify(catalogVariants().map(({key, build}) => [key, build.run_id])));"
     result = subprocess.run(
         ["node", "--input-type=module", "--eval", stubs + grouping + variants + probe],
-        cwd=ROOT, check=True, capture_output=True, text=True,
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
     )
     # Each profile is one pick, anchored on its first component; the variant then reads its whole-model result.
     assert json.loads(result.stdout) == [
@@ -1720,21 +1825,26 @@ def test_compare_bolds_the_best_whole_model_value() -> None:
     metrics = _browser_source("metrics.js").replace("export ", "")
     script = _browser_source("compare-view.js")
     # measuredText and bestValue, without the model report reader between them.
-    measured = script[script.index("function measuredText("):script.index("function variantMeasurements(")]
-    best = script[script.index("function bestValue("):script.index("function performanceCell(")]
+    measured = script[script.index("function measuredText(") : script.index("function variantMeasurements(")]
+    best = script[script.index("function bestValue(") : script.index("function performanceCell(")]
 
     def build(latency: float | None, throughput: float | None = None) -> dict:
         measure = lambda value: {"status": "measured", "value": value}  # noqa: E731
-        return {"measurements": {
-            **({} if latency is None else {"latency_avg_ms": measure(latency)}),
-            **({} if throughput is None else {"throughput_fps": measure(throughput)}),
-        }}
+        return {
+            "measurements": {
+                **({} if latency is None else {"latency_avg_ms": measure(latency)}),
+                **({} if throughput is None else {"throughput_fps": measure(throughput)}),
+            }
+        }
 
     def best_value(columns: list[dict], key: str) -> float | None:
         probe = f"console.log(JSON.stringify(bestValue({json.dumps(columns)}, '{key}')));"
         result = subprocess.run(
             ["node", "--input-type=module", "--eval", metrics + measured + best + probe],
-            cwd=ROOT, check=True, capture_output=True, text=True,
+            cwd=ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
         )
         return json.loads(result.stdout)
 
@@ -1748,28 +1858,50 @@ def test_compare_bolds_the_best_whole_model_value() -> None:
 @pytest.mark.parametrize("family", ["YOLO26", "YOLO11", "YOLOv8"])
 def test_catalog_orders_a_family_from_smallest_to_largest(family: str) -> None:
     script = _browser_source("catalog-view.js")
-    ordering = script[script.index("// Size words order a family"):script.index("function modelCardImage(")]
+    ordering = script[script.index("// Size words order a family") : script.index("function modelCardImage(")]
     names = [
-        f"{family}x-det", "RF-DETR Large", f"{family}l-det", f"{family}n-det", "RF-DETR Nano",
-        f"{family}s-det", "ResNet-50", f"{family}m-det", "RF-DETR Medium", "RF-DETR Small",
+        f"{family}x-det",
+        "RF-DETR Large",
+        f"{family}l-det",
+        f"{family}n-det",
+        "RF-DETR Nano",
+        f"{family}s-det",
+        "ResNet-50",
+        f"{family}m-det",
+        "RF-DETR Medium",
+        "RF-DETR Small",
     ]
     models = [{"display_name": name} for name in names]
-    probe = (
-        f"console.log(JSON.stringify({json.dumps(models)}.sort(compareModels).map((model) => model.display_name)));"
-    )
+    probe = f"console.log(JSON.stringify({json.dumps(models)}.sort(compareModels).map((model) => model.display_name)));"
     result = subprocess.run(
         ["node", "--input-type=module", "--eval", ordering.replace("export ", "") + probe],
-        cwd=ROOT, check=True, capture_output=True, text=True,
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
     )
     assert json.loads(result.stdout) == [
-        "ResNet-50", "RF-DETR Nano", "RF-DETR Small", "RF-DETR Medium", "RF-DETR Large",
-        f"{family}n-det", f"{family}s-det", f"{family}m-det", f"{family}l-det", f"{family}x-det",
+        "ResNet-50",
+        "RF-DETR Nano",
+        "RF-DETR Small",
+        "RF-DETR Medium",
+        "RF-DETR Large",
+        f"{family}n-det",
+        f"{family}s-det",
+        f"{family}m-det",
+        f"{family}l-det",
+        f"{family}x-det",
     ]
 
 
 def test_model_catalog_uses_clean_model_navigation_and_detail_build_switching() -> None:
     script = _browser_source(
-        "app.js", "download-dialog.js", "state.js", "api.js", "catalog-view.js", *MODEL_PAGE_MODULES,
+        "app.js",
+        "download-dialog.js",
+        "state.js",
+        "api.js",
+        "catalog-view.js",
+        *MODEL_PAGE_MODULES,
     )
     browser = _browser_source()
     styles = (BROWSER / "styles.css").read_text(encoding="utf-8")
@@ -1790,7 +1922,7 @@ def test_model_catalog_uses_clean_model_navigation_and_detail_build_switching() 
     assert "function compilerFilteredBuilds(model)" in script
     assert "compilerFilteredBuilds(model).filter" in script
     assert "build.toolchain_version === compiler" in script
-    assert 'branchModels(state.compileRuns, state.packageRuns, state.catalogDefinitions,' in script
+    assert "branchModels(state.compileRuns, state.packageRuns, state.catalogDefinitions," in script
     assert 'state.catalogDefinitions,\n      elements["compiler-filter"].value);' in script
     assert "...state.compileRuns.map((run) => run.toolchain_version)" in script
     assert "branchName(anchor.git_ref) !== linkedBranch && !listed" in script
@@ -1804,7 +1936,7 @@ def test_model_catalog_uses_clean_model_navigation_and_detail_build_switching() 
     # A card says what the model is; numbers and build state belong on the model page.
     for marker in ("metricDisplay", "Not measured", "profileLabel", "precision"):
         assert marker not in render_model_card
-    assert "taxonomyLabel(\"tasks\", id)" in render_model_card
+    assert 'taxonomyLabel("tasks", id)' in render_model_card
     assert "compareModels" in script.split("function renderModels(", 1)[1].split("\nfunction ", 1)[0]
     assert "const selected = profile === variant.profile;" in script
     assert "profiles.find(([id]) => id === requestedProfile) || profiles[0]" in script
@@ -1831,7 +1963,7 @@ def test_catalog_and_model_page_are_full_page_views() -> None:
     assert "detail-layout" not in browser
     assert "detail-layout" not in styles
     # Focus follows the view, and Back restores the catalog position rather than the browser's own guess.
-    assert 'if (focusWasHidden) elements[VIEWS[view][1]].focus({ preventScroll: true });' in script
+    assert "if (focusWasHidden) elements[VIEWS[view][1]].focus({ preventScroll: true });" in script
     assert 'elements[navigation[0]].setAttribute("aria-current", "page");' in script
     assert '<h2 id="result-title" tabindex="-1">Models</h2>' in html
     assert 'history.scrollRestoration = "manual";' in script
@@ -1848,7 +1980,7 @@ def test_model_metadata_tags_use_semantic_icons() -> None:
 
     for icon in ("branch", "compiler", "license", "modelType", "architecture", "task"):
         assert f"{icon}: `<svg" in script
-    assert "detailTag(icons.branch, branchName(run.git_ref), \"branch\")" in script
+    assert 'detailTag(icons.branch, branchName(run.git_ref), "branch")' in script
     assert 'class="detail-tag detail-tag-${kind}"' in script
     assert ".detail-tag svg" in styles
     assert ".detail-tag-branch svg { stroke: var(--blue); }" in styles
@@ -1863,7 +1995,7 @@ def test_model_license_metadata_is_rendered_with_redistribution_and_attribution(
     assert 'detailTag(icons.license, license.spdx, "license")' in script
     # The section names the license once; an unlisted license falls back to its identifier and model.yaml.
     assert '<p class="license-line"><strong>${escapeHtml(listed?.name || license.spdx)}</strong></p>' in script
-    assert "listed?.summary || (license.redistribution ? `Redistribution ${license.redistribution}.` : \"\")" in script
+    assert 'listed?.summary || (license.redistribution ? `Redistribution ${license.redistribution}.` : "")' in script
     assert 'class="license-attribution"' in script
     assert ".detail-tag-license svg" in styles
     assert ".license-attribution" in styles
@@ -1905,7 +2037,7 @@ def test_local_preview_fixtures_are_current_model_reports_and_server_is_same_ori
         validator.validate(report)
         assert report["stage"] == stage
     assert not (BROWSER / "fixtures" / "performance-result.json").exists()
-    assert 'apiBase: location.origin' in server
+    assert "apiBase: location.origin" in server
     assert "127\\.0\\.0\\.1|localhost" in script
 
 
@@ -1983,7 +2115,10 @@ assert.match(calls[1], /cursor=page-2/);
 """
     subprocess.run(
         ["node", "--input-type=module", "-e", script],
-        cwd=ROOT, check=True, capture_output=True, text=True,
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
     )
 
 
@@ -1994,9 +2129,14 @@ def test_variant_page_shows_build_facts_once_and_one_row_per_component() -> None
 
     # Build-level sections render once per variant, in the page order.
     order = [
-        "detailBuildSwitcher(variant)", "${overviewMarkup}", 'id="components-section"',
-        "${accuracyMarkup}", "packageCard(fullPackage,", 'disclosure("provenance", "Build provenance"',
-        "sourceInputPanel(inputs)", "licensePanel(license,",
+        "detailBuildSwitcher(variant)",
+        "${overviewMarkup}",
+        'id="components-section"',
+        "${accuracyMarkup}",
+        "packageCard(fullPackage,",
+        'disclosure("provenance", "Build provenance"',
+        "sourceInputPanel(inputs)",
+        "licensePanel(license,",
     ]
     positions = [render_detail.index(marker) for marker in order]
     assert positions == sorted(positions)
@@ -2010,9 +2150,13 @@ def test_variant_page_shows_build_facts_once_and_one_row_per_component() -> None
     assert "This model runs as ${details.length} components, measured running together${" in render_detail
     assert '.some((component) => component?.metrics) ? " and per component" : ""}.' in render_detail
     assert "section-note" not in script
-    orchestration, performance = (render_detail.index(marker) for marker in (
-        '${order ? orchestrationDetails(variant.pipeline) : ""}', "${modelPerformance(variant, model)}",
-    ))
+    orchestration, performance = (
+        render_detail.index(marker)
+        for marker in (
+            '${order ? orchestrationDetails(variant.pipeline) : ""}',
+            "${modelPerformance(variant, model)}",
+        )
+    )
     assert performance < orchestration
     model_performance = script.split("function modelPerformance(", 1)[1].split("\nfunction ", 1)[0]
     # One layer analysis and one execution graph disclosure, each switching between the components.
@@ -2022,8 +2166,11 @@ def test_variant_page_shows_build_facts_once_and_one_row_per_component() -> None
     ) in model_performance
     assert "executionGraphSection(components.map(" in model_performance
     # MLA utilization follows the layer analysis, from the package run's simulation.
-    assert (model_performance.index("layerAnalysisSection(") < model_performance.index("renderMlaUtilization(")
-            < model_performance.index("executionGraphSection("))
+    assert (
+        model_performance.index("layerAnalysisSection(")
+        < model_performance.index("renderMlaUtilization(")
+        < model_performance.index("executionGraphSection(")
+    )
     assert "mlaStageSimulation(variant.packageTests?.test_results)" in model_performance
     utilization = script.split("function renderMlaUtilization(", 1)[1].split("\nfunction ", 1)[0]
     # It rests on a simulator estimate, so customers never see it.
@@ -2038,7 +2185,7 @@ def test_variant_page_shows_build_facts_once_and_one_row_per_component() -> None
     panels = script.split("function componentPanels(", 1)[1].split("\n}\n", 1)[0]
     assert 'componentSwitch(labels, 0, "data-component-switch")' in panels
     select = script.split("export function selectComponentPanel(", 1)[1].split("\n}\n", 1)[0]
-    assert 'item.hidden = item.dataset.componentPanel !== button.value;' in select
+    assert "item.hidden = item.dataset.componentPanel !== button.value;" in select
     assert 'elements["detail-pane"].addEventListener("click", selectComponentPanel);' in _browser_source("app.js")
     # Switching component re-renders the panel and restarts the minimum time on the new scale.
     update = script.split("export function updateLayerAnalysis(", 1)[1].split("\nexport function ", 1)[0]
@@ -2061,8 +2208,13 @@ def test_preview_native_deployments_use_manifest_and_path_preserving_files(previ
     api = "/v1/repositories/sima-neat/models"
     catalog = _get_json(f"{preview}{api}/catalogs/current?git_ref=refs/heads/develop")
     # A LLiMa model; a vision-language model such as CLIP can be an ONNX model with MPKs instead.
-    model = next(model for model in catalog["catalog"]["document"]["models"] if model["builds"] and _get_json(
-        f"{preview}/v1/runs/{model['builds'][0]['run_id']}")["run"]["metadata"]["artifact_kind"] == "llima")
+    model = next(
+        model
+        for model in catalog["catalog"]["document"]["models"]
+        if model["builds"]
+        and _get_json(f"{preview}/v1/runs/{model['builds'][0]['run_id']}")["run"]["metadata"]["artifact_kind"]
+        == "llima"
+    )
     for record in [model["builds"][0], model["packages"][0]]:
         artifacts = _get_json(f"{preview}/v1/runs/{record['run_id']}")["artifacts"]
         manifest, *files = artifacts

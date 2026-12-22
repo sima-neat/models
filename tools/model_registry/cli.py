@@ -18,7 +18,7 @@ from .benchmark_declarations import (
 )
 from .compile_matrix import build_matrix
 from .dependencies import resolve_benchmark_runtime, resolve_model_compiler
-from .documentation import example_apps, load_model_documentation
+from .documentation import example_apps, load_model_documentation, paper_links
 from .errors import ModelRegistryError
 from .fetch import Fetcher, download_build, resolve_dataset, unpack_shared_dataset
 from .mla_stage_simulation import write_mla_stage_simulation
@@ -60,6 +60,17 @@ AUTHOR_COMMANDS = frozenset(
         "verify-artifact",
     }
 )
+
+# GitHub fails a job whose outputs exceed 1,048,576 bytes as UTF-16. Keep headroom below that cap.
+JOB_OUTPUTS_BUDGET = 1_000_000
+# The largest authorized entry, LLiMa's of 735 characters, with its comma and its share of the batch headers, as UTF-16.
+LARGEST_AUTHORIZED_ENTRY_BYTES = 1_475
+# validate-models fails above this many automatic invocations, so a run that builds them all fits one job's outputs.
+MAX_AUTOMATIC_INVOCATIONS = JOB_OUTPUTS_BUDGET // LARGEST_AUTHORIZED_ENTRY_BYTES
+# Linux refuses to start a process when one environment variable, NAME=value with its final NUL, holds more than
+# this many bytes (MAX_ARG_STRLEN). Every job that compiles or writes the catalog gets conversion_sources in one.
+ENVIRONMENT_VARIABLE_LIMIT = 131_072
+CONVERSIONS_VARIABLE = "MODEL_REGISTRY_CONVERSIONS"
 
 
 def tool_version() -> str:
@@ -148,9 +159,7 @@ def _parser(*, author_safe: bool = False) -> argparse.ArgumentParser:
     pipelines.add_argument("--repository", type=Path, default=Path.cwd())
     pipelines.add_argument("--output", type=Path, required=True)
 
-    reference = subcommands.add_parser(
-        "reference-metrics", help="write each model's published and baseline scores, for the model browser"
-    )
+    reference = subcommands.add_parser("reference-metrics", help="write measured baselines for the model browser")
     reference.add_argument("--repository", type=Path, default=Path.cwd())
     reference.add_argument("--output", type=Path, required=True)
 
@@ -165,6 +174,12 @@ def _parser(*, author_safe: bool = False) -> argparse.ArgumentParser:
     )
     apps.add_argument("--repository", type=Path, default=Path.cwd())
     apps.add_argument("--output", type=Path, required=True)
+
+    papers = subcommands.add_parser(
+        "paper-links", help="write each model's official research paper, for the model browser"
+    )
+    papers.add_argument("--repository", type=Path, default=Path.cwd())
+    papers.add_argument("--output", type=Path, required=True)
 
     stages = subcommands.add_parser(
         "plan-stages", help="select changed compile invocations and the benchmarks reused builds still need"
@@ -182,6 +197,21 @@ def _parser(*, author_safe: bool = False) -> argparse.ArgumentParser:
     stages.add_argument("--components", help="comma-separated component IDs within the selected models")
     stages.add_argument("--force-rebuild-all", action="store_true")
     stages.add_argument("--include-on-demand", action="store_true", help="build explicitly selected on-demand models")
+    stages.add_argument(
+        "--compile-matrix",
+        type=Path,
+        help="write the compile matrix JSON to this file instead of printing the plan (CI only)",
+    )
+    stages.add_argument(
+        "--github-output",
+        type=Path,
+        help="append orchestrator plan job outputs to this file instead of printing the plan (CI only)",
+    )
+    stages.add_argument(
+        "--github-summary",
+        type=Path,
+        help="append the orchestrator plan job summary to this file instead of printing the plan (CI only)",
+    )
 
     promoted = subcommands.add_parser(
         "plan-promoted-benchmarks", help="list missing promoted benchmarks, excluding text generation (CI only)"
@@ -204,6 +234,17 @@ def _parser(*, author_safe: bool = False) -> argparse.ArgumentParser:
     authorize.add_argument("--matrix", type=Path, required=True)
     authorize.add_argument("--vulcan-spec", type=Path, required=True)
     authorize.add_argument("--repository-name", required=True)
+    if not author_safe:
+        authorize.add_argument(
+            "--github-output",
+            type=Path,
+            help="append orchestrator authorize-runner-classes job outputs to this file (CI only)",
+        )
+        authorize.add_argument(
+            "--github-summary",
+            type=Path,
+            help="append the orchestrator authorize-runner-classes job summary to this file (CI only)",
+        )
 
     base = subcommands.add_parser("resolve-base", help="list the base branches whose catalogs builds may come from")
     base.add_argument("--repository", type=Path, default=Path.cwd())
@@ -256,8 +297,9 @@ def _parser(*, author_safe: bool = False) -> argparse.ArgumentParser:
     accuracy_dataset.add_argument("--cache-dir", type=Path)
 
     inputs = subcommands.add_parser(
-        "model-component-mpks", aliases=["model-component-artifacts"],
-        help="print component=path for each verified component; the artifacts alias accepts native LLiMa deployments"
+        "model-component-mpks",
+        aliases=["model-component-artifacts"],
+        help="print component=path for each verified component; the artifacts alias accepts native LLiMa deployments",
     )
     inputs.add_argument("compiled_dir", type=Path, help="root holding <model>/<profile>/compile-outputs.json")
     inputs.add_argument("--repository", type=Path, default=Path.cwd())
@@ -453,7 +495,8 @@ def _parser(*, author_safe: bool = False) -> argparse.ArgumentParser:
         help="omit prior packages for build profiles selected for replacement",
     )
     publish_catalog_parser.add_argument(
-        "--force-rebuild-all", action="store_true",
+        "--force-rebuild-all",
+        action="store_true",
         help="reject forced replacement of packages already published in the current revision",
     )
     publish_catalog_parser.add_argument("--api-url", required=True)
@@ -498,8 +541,9 @@ def _parser(*, author_safe: bool = False) -> argparse.ArgumentParser:
     stage_registry.add_argument("--model-id", required=True)
     stage_registry.add_argument("--build-profile-id", required=True)
     stage_registry.add_argument("--compile-invocation-id", required=True)
-    stage_registry.add_argument("--benchmark-baseline", action="store_true",
-                                help="stage only the declared ordinary benchmark baseline")
+    stage_registry.add_argument(
+        "--benchmark-baseline", action="store_true", help="stage only the declared ordinary benchmark baseline"
+    )
     stage_registry.add_argument("--json", action="store_true", dest="json_output")
 
     staged_download = subcommands.add_parser(
@@ -536,10 +580,6 @@ def _validate(args: argparse.Namespace) -> int:
     return 0
 
 
-# GitHub Actions expands one matrix into at most this many jobs, and the compile matrix holds one job per invocation.
-MATRIX_JOB_LIMIT = 256
-
-
 def _validate_models(args: argparse.Namespace) -> int:
     from .package import validate_package_resources
 
@@ -557,13 +597,15 @@ def _validate_models(args: argparse.Namespace) -> int:
     load_representative_models(repository, models)
     automatic_invocations = sum(
         len(compile_invocations_for(profile))
-        for model in models.values() if not model.get("build-on-demand", False)
+        for model in models.values()
+        if not model.get("build-on-demand", False)
         for profile in model["build_profiles"]
     )
-    if automatic_invocations > MATRIX_JOB_LIMIT:
+    if automatic_invocations > MAX_AUTOMATIC_INVOCATIONS:
         raise ModelRegistryError(
-            f"{automatic_invocations} compile invocations build automatically, and one workflow matrix runs at "
-            f"most {MATRIX_JOB_LIMIT} jobs: a run that builds every model would exceed it"
+            f"{automatic_invocations} compile invocations build automatically, and one job's outputs carry at most "
+            f"{MAX_AUTOMATIC_INVOCATIONS} authorized entries: a run that builds every model would exceed them "
+            "(agents/rules.md#limits)"
         )
     result = {"model_count": len(models), "model_ids": sorted(models), "valid": True}
     print(json.dumps(result, sort_keys=True) if args.json_output else f"Valid models: {len(models)}")
@@ -761,6 +803,12 @@ def _example_apps(args: argparse.Namespace) -> int:
     return 0
 
 
+def _paper_links(args: argparse.Namespace) -> int:
+    papers = paper_links(load_models(args.repository))
+    args.output.write_text(json.dumps(papers, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
+    return 0
+
+
 def _plan_stages(args: argparse.Namespace) -> int:
     from .registry import SigV4RegistryClient, _public_registry_json
 
@@ -780,6 +828,23 @@ def _plan_stages(args: argparse.Namespace) -> int:
         include_on_demand=args.include_on_demand,
         conversion_client=SigV4RegistryClient(args.api_url, args.aws_region) if args.api_url else None,
     )
+    conversions = json.dumps(result["conversion_sources"], sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    variable_bytes = len(f"{CONVERSIONS_VARIABLE}={conversions}".encode()) + 1
+    if variable_bytes > ENVIRONMENT_VARIABLE_LIMIT:
+        raise ModelRegistryError(
+            f"{len(result['conversion_sources'])} conversion-backed models put {variable_bytes:,} bytes in "
+            f"{CONVERSIONS_VARIABLE}, which every job that compiles or writes the catalog receives, and Linux "
+            f"refuses to start a step when one environment variable holds more than {ENVIRONMENT_VARIABLE_LIMIT:,} "
+            "bytes. Pass conversion_sources to those jobs as a file"
+        )
+    if args.compile_matrix is not None or args.github_output is not None or args.github_summary is not None:
+        from .orchestrator_outputs import plan_outputs
+
+        planned = plan_outputs(result)
+        if args.compile_matrix is not None:
+            args.compile_matrix.write_text(f"{planned.compile_matrix}\n", encoding="utf-8")
+        _append_job_outputs(planned.outputs, args.github_output, planned.summary, args.github_summary)
+        return 0
     print(json.dumps(result, sort_keys=True, separators=(",", ":")))
     return 0
 
@@ -788,7 +853,10 @@ def _check_main_merge(args: argparse.Namespace) -> int:
     from .registry import _public_registry_json
 
     result = find_main_merge_blockers(
-        args.repository, head=args.head, read=_public_registry_json, read_api_url=args.api_url,
+        args.repository,
+        head=args.head,
+        read=_public_registry_json,
+        read_api_url=args.api_url,
     )
     for warning in result["warnings"]:
         print(f"warning: {warning}")
@@ -801,6 +869,20 @@ def _check_main_merge(args: argparse.Namespace) -> int:
     return 0
 
 
+def _append_job_outputs(
+    outputs: dict[str, str],
+    outputs_path: Path | None,
+    summary: list[str],
+    summary_path: Path | None,
+) -> None:
+    if outputs_path is not None:
+        with outputs_path.open("a", encoding="utf-8") as stream:
+            stream.writelines(f"{name}={value}\n" for name, value in outputs.items())
+    if summary_path is not None:
+        with summary_path.open("a", encoding="utf-8") as stream:
+            stream.writelines(f"{line}\n" for line in summary)
+
+
 def _authorize_runner_matrix(args: argparse.Namespace) -> int:
     try:
         matrix = json.loads(args.matrix.read_text(encoding="utf-8"))
@@ -810,6 +892,14 @@ def _authorize_runner_matrix(args: argparse.Namespace) -> int:
     if not isinstance(matrix, dict) or not isinstance(vulcan_spec, dict):
         raise ModelRegistryError("runner authorization inputs must be JSON objects")
     result = authorize_runner_matrix(matrix, vulcan_spec, repository=args.repository_name)
+    github_output = getattr(args, "github_output", None)
+    github_summary = getattr(args, "github_summary", None)
+    if github_output is not None or github_summary is not None:
+        from .orchestrator_outputs import authorization_outputs
+
+        outputs, summary = authorization_outputs(result)
+        _append_job_outputs(outputs, github_output, summary, github_summary)
+        return 0
     print(json.dumps(result, sort_keys=True, separators=(",", ":")))
     return 0
 
@@ -839,13 +929,16 @@ def _benchmark_job(args: argparse.Namespace) -> int:
     model = load_and_validate_model(args.model_dir)
     profile = build_profile_for(model, args.build_profile)
     native = model["components"][0]["interface"]["format"] == "huggingface"
-    performance = (
-        "performance" in args.stages.split(",") and args.build_profile in benchmarked_profiles(model, "performance")
+    performance = "performance" in args.stages.split(",") and args.build_profile in benchmarked_profiles(
+        model, "performance"
     )
     baseline = performance and bool(profile.get("benchmark_baseline"))
     runner = benchmark_runner(model)
-    genai_accuracy = runner == "mole" and "accuracy" in args.stages.split(",") and (
-        args.build_profile in benchmarked_profiles(model, "accuracy"))
+    genai_accuracy = (
+        runner == "mole"
+        and "accuracy" in args.stages.split(",")
+        and (args.build_profile in benchmarked_profiles(model, "accuracy"))
+    )
     # A speculative performance run takes days. A LLiMa run gets 90 minutes for performance and 4 hours for each
     # accuracy dataset, enough to score a full split such as MMStar's 1,500 questions; every other run gets 45.
     if native and baseline:
@@ -893,8 +986,11 @@ def _verify_mpk(args: argparse.Namespace) -> int:
             pass  # Deployed artifacts can also be verified without installing the compiler.
     verify = verify_artifact if args.command == "verify-artifact" else verify_mpk
     result = verify(args.output_dir, write_manifest=args.write_manifest, provenance=provenance)
-    print(json.dumps(result, sort_keys=True) if args.json_output
-          else f"Valid artifact: {result.get('manifest', result.get('archive'))}")
+    print(
+        json.dumps(result, sort_keys=True)
+        if args.json_output
+        else f"Valid artifact: {result.get('manifest', result.get('archive'))}"
+    )
     return 0
 
 
@@ -903,9 +999,7 @@ def _assemble_package(args: argparse.Namespace) -> int:
 
     explicit = (args.model, args.build_profile, args.package)
     if args.all_packages == any(value is not None for value in explicit):
-        raise ModelRegistryError(
-            "select --all or provide --model, --build-profile, and --package"
-        )
+        raise ModelRegistryError("select --all or provide --model, --build-profile, and --package")
     if args.all_packages:
         results = assemble_available_packages(
             repository=args.repository,
@@ -980,8 +1074,12 @@ def _publish_package(args: argparse.Namespace) -> int:
     )
     for package in result["packages"]:
         path = (
-            args.package_dir / package["model_id"] / package["build_profile_id"]
-            / "packages" / package["package_id"] / "registry-publication.json"
+            args.package_dir
+            / package["model_id"]
+            / package["build_profile_id"]
+            / "packages"
+            / package["package_id"]
+            / "registry-publication.json"
         )
         path.write_text(json.dumps({"packages": [package]}, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     message = json.dumps(result, sort_keys=True) if args.json_output else f"Published {result['count']} package(s)"
@@ -993,11 +1091,20 @@ def _publish_candidate(args: argparse.Namespace) -> int:
     from .candidates import publish_candidate
 
     result = publish_candidate(
-        repository=args.repository, dist_dir=args.dist_dir, output_dir=args.output_dir,
-        model_id=args.model, build_profile_id=args.build_profile,
-        api_url=args.api_url, aws_region=args.aws_region, bucket=args.bucket, kms_key_id=args.kms_key_id,
-        environment=args.environment, branch=args.branch, git_sha=args.git_sha,
-        github_run_id=args.github_run_id, github_run_attempt=args.github_run_attempt,
+        repository=args.repository,
+        dist_dir=args.dist_dir,
+        output_dir=args.output_dir,
+        model_id=args.model,
+        build_profile_id=args.build_profile,
+        api_url=args.api_url,
+        aws_region=args.aws_region,
+        bucket=args.bucket,
+        kms_key_id=args.kms_key_id,
+        environment=args.environment,
+        branch=args.branch,
+        git_sha=args.git_sha,
+        github_run_id=args.github_run_id,
+        github_run_attempt=args.github_run_attempt,
         github_run_url=args.github_run_url,
     )
     if args.summary:
@@ -1024,12 +1131,17 @@ def _devkit_accuracy_datasets(args: argparse.Namespace) -> int:
     if args.build_profile not in benchmarked_profiles(model, "accuracy"):
         return 0
     for name, dataset in model["accuracy"]["datasets"].items():
-        print(json.dumps({
-            "name": name,
-            "sha256": dataset["sha256"],
-            "size_bytes": dataset["size_bytes"],
-            **({"samples": dataset["samples"]} if "samples" in dataset else {}),
-        }, sort_keys=True))
+        print(
+            json.dumps(
+                {
+                    "name": name,
+                    "sha256": dataset["sha256"],
+                    "size_bytes": dataset["size_bytes"],
+                    **({"samples": dataset["samples"]} if "samples" in dataset else {}),
+                },
+                sort_keys=True,
+            )
+        )
     return 0
 
 
@@ -1045,8 +1157,13 @@ def _check_report(args: argparse.Namespace) -> int:
 
     report = check_report(args.output_dir / REPORT_FILE, args.repository, args.model, args.build_profile, args.stage)
     (args.output_dir / ENVIRONMENT_FILE).write_text(
-        json.dumps(runner_environment(native=True) if "llima" in report.get("runtime", {}) else runner_environment(),
-                   indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        json.dumps(
+            runner_environment(native=True) if "llima" in report.get("runtime", {}) else runner_environment(),
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
     )
     if args.stage == "accuracy":
         for name, result in report["datasets"].items():
@@ -1171,8 +1288,11 @@ def _stage_registry_build(args: argparse.Namespace) -> int:
         build_profile_id=args.build_profile_id,
         **({} if args.benchmark_baseline else {"compile_invocation_id": args.compile_invocation_id}),
     )
-    print(json.dumps(result, sort_keys=True) if args.json_output
-          else f"Staged {result['count']} component(s) of {args.model_id}/{args.build_profile_id} for the DevKit")
+    print(
+        json.dumps(result, sort_keys=True)
+        if args.json_output
+        else f"Staged {result['count']} component(s) of {args.model_id}/{args.build_profile_id} for the DevKit"
+    )
     return 0
 
 
@@ -1197,13 +1317,15 @@ def _main(argv: Sequence[str] | None, *, author_safe: bool) -> int:
         if args.command == "validate-compile-outputs":
             return _validate_compile_outputs(args)
         if args.command == "record-compile-outputs":
-            print(record_compile_outputs(
-                args.output_root,
-                model_id=args.model_id,
-                build_profile_id=args.build_profile_id,
-                compile_invocation_id=args.compile_invocation_id,
-                component_ids=_id_list(args.components, "--components"),
-            ))
+            print(
+                record_compile_outputs(
+                    args.output_root,
+                    model_id=args.model_id,
+                    build_profile_id=args.build_profile_id,
+                    compile_invocation_id=args.compile_invocation_id,
+                    component_ids=_id_list(args.components, "--components"),
+                )
+            )
             return 0
         if args.command == "conversion-entrypoint":
             from .conversion import conversion_outputs
@@ -1215,11 +1337,17 @@ def _main(argv: Sequence[str] | None, *, author_safe: bool) -> int:
             from .registry import S3ArtifactStore, SigV4RegistryClient
 
             result = publish_conversion(
-                args.repository.resolve(), args.model_id, args.output_dir.resolve(),
+                args.repository.resolve(),
+                args.model_id,
+                args.output_dir.resolve(),
                 client=SigV4RegistryClient(args.api_url, args.aws_region),
-                store=S3ArtifactStore(args.bucket, kms_key_id=args.kms_key_id), bucket=args.bucket,
-                environment=args.environment, branch=os.environ["GITHUB_REF_NAME"],
-                git_sha=os.environ["GITHUB_SHA"], workflow=os.environ["GITHUB_RUN_ID"], validation=args.validation,
+                store=S3ArtifactStore(args.bucket, kms_key_id=args.kms_key_id),
+                bucket=args.bucket,
+                environment=args.environment,
+                branch=os.environ["GITHUB_REF_NAME"],
+                git_sha=os.environ["GITHUB_SHA"],
+                workflow=os.environ["GITHUB_RUN_ID"],
+                validation=args.validation,
             )
             print(json.dumps(result, sort_keys=True))
             return 0
@@ -1244,15 +1372,24 @@ def _main(argv: Sequence[str] | None, *, author_safe: bool) -> int:
             return _dataset_names(args)
         if args.command == "example-apps":
             return _example_apps(args)
+        if args.command == "paper-links":
+            return _paper_links(args)
         if args.command == "plan-stages":
             return _plan_stages(args)
         if args.command == "plan-promoted-benchmarks":
             from .registry import _public_registry_json
 
-            print(json.dumps(plan_promoted_benchmarks(
-                branch=args.branch, stages=args.stages.split(","),
-                read=_public_registry_json, read_api_url=args.api_url,
-            ), sort_keys=True))
+            print(
+                json.dumps(
+                    plan_promoted_benchmarks(
+                        branch=args.branch,
+                        stages=args.stages.split(","),
+                        read=_public_registry_json,
+                        read_api_url=args.api_url,
+                    ),
+                    sort_keys=True,
+                )
+            )
             return 0
         if args.command == "check-main-merge":
             return _check_main_merge(args)
@@ -1270,7 +1407,9 @@ def _main(argv: Sequence[str] | None, *, author_safe: bool) -> int:
             from .neat_core import ensure_neat_core
 
             ensure_neat_core(
-                args.repository, environment=args.environment, artifacts_base_url=args.artifacts_base_url,
+                args.repository,
+                environment=args.environment,
+                artifacts_base_url=args.artifacts_base_url,
             )
             return 0
         if args.command == "devkit-accuracy-datasets":
@@ -1310,7 +1449,10 @@ def _main(argv: Sequence[str] | None, *, author_safe: bool) -> int:
             from .candidates import publish_branch_deployment
 
             result = publish_branch_deployment(
-                args.candidate, api_url=args.api_url, read_api_url=args.read_api_url, aws_region=args.aws_region,
+                args.candidate,
+                api_url=args.api_url,
+                read_api_url=args.read_api_url,
+                aws_region=args.aws_region,
             )
             print(json.dumps(result, sort_keys=True))
             return 0

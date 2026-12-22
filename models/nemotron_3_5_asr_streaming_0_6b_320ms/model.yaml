@@ -68,24 +68,52 @@ pipeline:
 - cpu: INT8 ONNX predictor and joiner decode to text
 
 accuracy:
-  # A seeded 1,000 of LibriSpeech test-other's 2,939 keeps the job near FLEURS's time; FLEURS's 647 stay whole.
-  # FP32 wer 0.0760 on the split and 0.0752 on the sample, so the sample stands for the split.
+  # A seeded 500 of each dataset keeps the job within its 45 minutes: 500 of FLEURS English's 647, of LibriSpeech
+  # test-other's 2,939 and of FLEURS Japanese's 650. FP32 wer 0.0760 on the LibriSpeech split and 0.0756 on the sample.
   datasets:
-  - {id: fleurs, variant: en-us-test, sha256: c2b7984079a73f169b147f531699af5ffe0eb60bb071277ac9f4a455e786acb2, size_bytes: 289947446}
-  - {id: librispeech, variant: val, sha256: bec1a9a3e49cc1dfee1411dac6f024aa832943e4cf15c7410b74bb91fd9e3778, size_bytes: 490029591, samples: 1000}
+  - {id: fleurs, variant: en-us-test, sha256: c2b7984079a73f169b147f531699af5ffe0eb60bb071277ac9f4a455e786acb2, size_bytes: 289947446, samples: 500}
+  - {id: librispeech, variant: val, sha256: bec1a9a3e49cc1dfee1411dac6f024aa832943e4cf15c7410b74bb91fd9e3778, size_bytes: 490029591, samples: 500}
+  # FLEURS Japanese runs with the ja-JP prompt and is scored by character error rate alone. FP32 cer 0.1208 on the
+  # split and 0.1197 on the sample.
+  - {id: fleurs-ja-jp, variant: test, sha256: 837a8554fe26e869460e1f914b9b6032b018fbc94303ee3f4bcacdb8a1eb5a0e, size_bytes: 448840977, samples: 500}
 
 performance: {}
 
 # The model card's FLEURS English score covers en-US and en-GB, and its exact normalizer is not published.
-# scripts/fp32_baseline_accuracy.py measures the FP32 baseline with the package's own pipeline.
+# scripts/baseline_accuracy.py measures the FP32 baseline with the package's own pipeline.
 reference_metrics:
-- origin: fp32_baseline
-  script: scripts/fp32_baseline_accuracy.py
-  dataset: {id: fleurs, split: test}
-  conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CPU; 320 ms cached chunks; en-US language prompt; the 647 recordings of the fleurs-en-us-test dataset; wer and cer after Whisper's English text normalization
-  metrics: {wer: 0.0826, wer_as_written: 0.1079, cer: 0.0361}
-- origin: fp32_baseline
-  script: scripts/fp32_baseline_accuracy.py
-  dataset: {id: librispeech, split: test-other}
-  conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CPU; 320 ms cached chunks; en-US language prompt; the seeded sample of 1,000 of the librispeech-val dataset's 2,939 recordings that the accuracy stage scores, re-scored with the shared scorer from the whole-split run's saved transcripts; wer and cer after Whisper's English text normalization
-  metrics: {wer: 0.0752, wer_as_written: 0.0786, cer: 0.0346}
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: fleurs
+    split: test
+  conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CPU; 320 ms cached
+    chunks, en-US language prompt; a seeded sample of 500 of the 647 recordings of the
+    fleurs-en-us-test dataset; wer and cer after Whisper's English text normalization
+  metrics:
+    wer: 0.0823
+    wer_as_written: 0.1063
+    cer: 0.0368
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: librispeech
+    split: test-other
+  conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CPU; 320 ms cached
+    chunks, en-US language prompt; a seeded sample of 500 of the 2939 recordings of the
+    librispeech-val dataset; wer and cer after Whisper's English text normalization
+  metrics:
+    wer: 0.0756
+    wer_as_written: 0.0789
+    cer: 0.0359
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: fleurs-ja-jp
+    split: test
+  conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CPU; 320 ms cached
+    chunks, ja-JP language prompt; a seeded sample of 500 of the 650 recordings of the
+    fleurs-ja-jp-test dataset; cer alone after the shared Japanese normalization (digits
+    and the percent sign written as spoken, NFKC, punctuation and whitespace removed)
+  metrics:
+    cer: 0.1197

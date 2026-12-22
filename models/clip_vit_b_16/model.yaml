@@ -17,6 +17,7 @@ license:
 upstream:
   repository: https://huggingface.co/openai/clip-vit-base-patch16
   revision: 57c216476eefef5ab752ec549e440a49ae4ae5f3
+  paper_url: https://arxiv.org/abs/2103.00020
 
 conversion:
   # The encoder graphs surgery.py exports, then upstream's tokenizer and token embedding table, which the package
@@ -82,6 +83,17 @@ accuracy:
 performance: {scope: components}
 
 reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: imagenet-2012
+    split: val
+  conditions: FP32 ONNX Runtime, 50000 samples, zero-shot over 1000 classes, 80 prompt
+    templates per class from the FP32 text encoder; bicubic resize of the shorter
+    side to 224 and a centered 224x224 crop
+  metrics:
+    top1_accuracy: 0.68318
+    top5_accuracy: 0.91876
 - source: https://arxiv.org/pdf/2103.00020v1
   dataset: {id: imagenet-2012, split: val}
   conditions: 224x224, zero-shot

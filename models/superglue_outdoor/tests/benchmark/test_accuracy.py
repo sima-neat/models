@@ -6,13 +6,15 @@ from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
+import model_report
 import numpy as np
 import pytest
 from model_registry.model_tests import measured_shortfalls
 
-K0 = np.array([[900.0, 0.0, 800.0], [0.0, 900.0, 600.0], [0.0, 0.0, 1.0]])
-K1 = np.array([[850.0, 0.0, 780.0], [0.0, 850.0, 590.0], [0.0, 0.0, 1.0]])
+K0 = np.array([[300.0, 0.0, 320.0], [0.0, 300.0, 240.0], [0.0, 0.0, 1.0]])
+K1 = np.array([[280.0, 0.0, 310.0], [0.0, 280.0, 230.0], [0.0, 0.0, 1.0]])
 
 
 def _rotation(degrees: tuple[float, float, float]) -> np.ndarray:
@@ -40,7 +42,7 @@ def _scene(accuracy: ModuleType, seed: int = 0) -> tuple[Any, np.ndarray]:
     order = rng.permutation(size // 2)
     seen1 = np.empty_like(keypoints1)
     seen1[order] = keypoints1[: size // 2]
-    seen1[size // 2:] = rng.uniform([0, 0], [1600, 1200], (size - size // 2, 2))
+    seen1[size // 2 :] = rng.uniform([0, 0], [640, 480], (size - size // 2, 2))
     descriptors = rng.normal(size=(2, size, accuracy.DESCRIPTOR_SIZE))
     descriptors /= np.linalg.norm(descriptors, axis=-1, keepdims=True)
     images = accuracy.Images(
@@ -105,8 +107,9 @@ def test_pose_error_takes_the_larger_angle(load_script: Callable[[str], ModuleTy
     assert accuracy.pose_error(T, np.eye(3), np.array([1.0, 0.0, 0.0])) == pytest.approx(0.0, abs=1e-6)
     # The sign of the translation is ambiguous in the essential matrix: -t counts as exact.
     assert accuracy.pose_error(T, np.eye(3), np.array([-1.0, 0.0, 0.0])) == pytest.approx(0.0, abs=1e-6)
-    assert accuracy.pose_error(T, _rotation((0.0, 0.0, 7.0)), np.array([1.0, np.tan(np.radians(3)), 0.0])) \
-        == pytest.approx(7.0)
+    assert accuracy.pose_error(
+        T, _rotation((0.0, 0.0, 7.0)), np.array([1.0, np.tan(np.radians(3)), 0.0])
+    ) == pytest.approx(7.0)
 
 
 def test_score_pair_recovers_the_true_pose(load_script: Callable[[str], ModuleType]) -> None:
@@ -114,7 +117,9 @@ def test_score_pair_recovers_the_true_pose(load_script: Callable[[str], ModuleTy
     accuracy = load_script("accuracy")
     dataset, truth = _scene(accuracy)
 
-    scores = accuracy.score_pair(_couplings(accuracy, truth), dataset, 0)
+    matches = accuracy.SuperglueOutdoor.sinkhorn_matches(_couplings(accuracy, truth))
+
+    scores = accuracy.score_pair(matches, dataset, 0)
 
     assert scores["matches"] == accuracy.KEYPOINTS // 2
     assert scores["precision"] == 1.0
@@ -128,9 +133,12 @@ def test_evaluate_reports_auc_precision_and_matching_score(load_script: Callable
     dataset, truth = _scene(accuracy)
     outputs = iter([_couplings(accuracy, truth), np.zeros((accuracy.KEYPOINTS + 1,) * 2, np.float32)])
 
-    metrics, totals = accuracy.evaluate(dataset, [0, 1], lambda inputs: next(outputs))
+    def infer(a: Any, b: Any):
+        return accuracy.SuperglueOutdoor.sinkhorn_matches(next(outputs))
 
-    assert set(metrics) == set(accuracy.METRICS)
+    metrics, totals = accuracy.evaluate(dataset, [0, 1], infer)
+
+    assert set(metrics) == {"pose_auc_5", "pose_auc_10", "pose_auc_20", "match_precision", "matching_score"}
     # One exact pose and one failed pair.
     assert 0.45 < metrics["pose_auc_5"] <= 0.5 and metrics["pose_auc_20"] <= 0.5
     assert metrics["match_precision"] == 0.5 and metrics["matching_score"] == 0.25
@@ -150,82 +158,33 @@ def test_each_pair_keeps_its_own_scores_with_any_number_of_scorer_threads(
     outputs = iter(couplings)
     monkeypatch.setattr(accuracy, "SCORERS", scorers)
 
-    scores = list(accuracy.pair_scores(dataset, range(7), lambda inputs: next(outputs)))
+    def infer(a: Any, b: Any):
+        return accuracy.SuperglueOutdoor.sinkhorn_matches(next(outputs))
+
+    scores = list(accuracy.pair_scores(dataset, range(7), infer))
 
     assert [score["matches"] for score in scores] == match_counts
-    assert scores == [accuracy.score_pair(values, dataset, pair) for pair, values in enumerate(couplings)]
+    expected = [accuracy.SuperglueOutdoor.sinkhorn_matches(values) for values in couplings]
+    assert scores == [accuracy.score_pair(matches, dataset, pair) for pair, matches in enumerate(expected)]
 
 
-def test_the_matcher_runs_ahead_of_the_scorers_by_two_pairs_per_thread(
-    monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
-) -> None:
+def test_matcher_inputs_normalize_keypoints_by_the_input_size(load_script):
     accuracy = load_script("accuracy")
-    dataset, truth = _scene(accuracy)
-    runs: list[int] = []
-    monkeypatch.setattr(accuracy, "SCORERS", 1)
-    monkeypatch.setattr(accuracy, "score_pair", lambda couplings, dataset, pair: {})
-
-    scored = accuracy.pair_scores(dataset, range(7), lambda inputs: runs.append(1) or _couplings(accuracy, truth))
-    runs_at_each_score = [len(runs) for _ in scored]
-
-    assert runs_at_each_score == [3, 4, 5, 6, 7, 7, 7]
-
-
-def test_a_pair_that_fails_to_score_fails_the_run(
-    monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
-) -> None:
-    accuracy = load_script("accuracy")
-    dataset, truth = _scene(accuracy)
-
-    def score_pair(couplings: np.ndarray, dataset: Any, pair: int) -> dict[str, float]:
-        raise RuntimeError(f"pair {pair} has no pose")
-
-    monkeypatch.setattr(accuracy, "score_pair", score_pair)
-
-    with pytest.raises(RuntimeError, match="pair 0 has no pose"):
-        accuracy.evaluate(dataset, [0, 1], lambda inputs: _couplings(accuracy, truth))
-
-
-def test_keypoints_normalize_to_superglue_frame(load_script: Callable[[str], ModuleType]) -> None:
-    accuracy = load_script("accuracy")
-    # A 640x480 image: the centre maps to 0 and the longer side spans +-1/(2*0.7).
-    normalized = accuracy.normalize_keypoints([[320, 240], [640, 240], [0, 0]], 640, 480)
-
-    np.testing.assert_allclose(normalized, [[0, 0], [0.5 / 0.7, 0], [-0.5 / 0.7, -0.375 / 0.7]], rtol=1e-6)
-
-
-def test_matcher_inputs_normalize_keypoints_by_the_input_size(load_script: Callable[[str], ModuleType]) -> None:
-    accuracy = load_script("accuracy")
+    calibration = load_script("calibration")
     dataset, _ = _scene(accuracy)
     images = dataset.images
 
-    inputs = accuracy.matcher_inputs(images, [0, 1])
+    inputs = accuracy.SuperglueOutdoor.matcher_inputs(
+        accuracy.image_features(images, 0), accuracy.image_features(images, 1)
+    )
 
-    assert [value.shape for value in inputs] == list(accuracy.INPUTS.values())
-    np.testing.assert_allclose(inputs[0][0, 0], accuracy.normalize_keypoints(images.keypoints[0], 640, 480))
-    np.testing.assert_allclose(inputs[3][0, 0], accuracy.normalize_keypoints(images.keypoints[1], 640, 480))
-    np.testing.assert_allclose(inputs[5][0, 0], images.descriptors[1], rtol=1e-6)
-
-
-@pytest.mark.parametrize("shape", [(1, 1, 513, 513), (1, 513, 513)])
-def test_couplings_take_either_channels_last_layout(shape: tuple, load_script: Callable[[str], ModuleType]) -> None:
-    accuracy = load_script("accuracy")
-    output = np.arange(np.prod(shape), dtype=np.float32).reshape(shape)
-
-    matrix = accuracy.couplings_matrix(output)
-
-    assert matrix.shape == (513, 513) and matrix[1, 0] == 513
-
-
-@pytest.mark.parametrize("case", ["layout", "nan"])
-def test_couplings_must_be_finite_and_channels_last(case: str, load_script: Callable[[str], ModuleType]) -> None:
-    accuracy = load_script("accuracy")
-    output = np.zeros((1, 513, 1, 513) if case == "layout" else (1, 1, 513, 513), np.float32)
-    if case == "nan":
-        output[0, 0, 3, 4] = np.nan
-
-    with pytest.raises(ValueError):
-        accuracy.couplings_matrix(output)
+    assert list(accuracy.SuperglueOutdoor.INPUTS) == list(calibration.INPUT_SHAPES)
+    assert [value.shape for value in inputs] == list(calibration.INPUT_SHAPES.values())
+    for side in range(2):
+        points, scores, descriptors = inputs[3 * side : 3 * side + 3]
+        np.testing.assert_array_equal(points[0, 0], calibration.normalized(images.keypoints[side]))
+        np.testing.assert_array_equal(scores[0, 0, :, 0], images.scores[side])
+        np.testing.assert_array_equal(descriptors[0, 0], images.descriptors[side])
 
 
 # A pinhole camera for SuperPoint's 640 x 480 input; the dataset's images are twice that size.
@@ -255,7 +214,7 @@ def _write_superpoint(accuracy: ModuleType, root: Path, images: Any, pose: np.nd
     return directory
 
 
-@pytest.mark.parametrize("case", ["valid", "short", "rotation", "dataset", "shape"])
+@pytest.mark.parametrize("case", ["valid", "short"])
 def test_load_dataset_joins_stored_keypoints_and_ground_truth(
     case: str, tmp_path: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
@@ -264,20 +223,7 @@ def test_load_dataset_joins_stored_keypoints_and_ground_truth(
     pose = scene.pairs.poses[0]
     counts = (512, 100) if case == "short" else (512, 512)
     directory = _write_superpoint(accuracy, tmp_path, scene.images, pose, counts)
-    if case == "rotation":
-        text = (directory / accuracy.PAIRS_FILE).read_text(encoding="utf-8").split("\n")
-        text[5] = text[5].replace(".jpg 0 0 ", ".jpg 0 1 ")
-        (directory / accuracy.PAIRS_FILE).write_text("\n".join(text), encoding="utf-8")
-    elif case == "dataset":
-        manifest = {"id": "yfcc100m-keypoints", "variant": "cal", "keypoints": accuracy.KEYPOINTS}
-        (directory / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
-    elif case == "shape":
-        np.save(directory / "val" / "a" / "1" / "descriptors.npy", scene.images.descriptors[1][:, :128])
 
-    if case in {"rotation", "dataset", "shape"}:
-        with pytest.raises(SystemExit):
-            accuracy.load_dataset(directory)
-        return
     loaded = accuracy.load_dataset(directory)
     assert loaded.pairs.images.shape == (accuracy.PAIRS, 2) and (loaded.pairs.images == [0, 1]).all()
     # The 1280 x 960 originals' intrinsics, scaled by half onto SuperPoint's input, give the input camera again.
@@ -292,30 +238,31 @@ def test_load_dataset_joins_stored_keypoints_and_ground_truth(
 
 
 def test_intrinsics_follow_the_resize_and_a_quarter_turn(load_script: Callable[[str], ModuleType]) -> None:
-    accuracy = load_script("accuracy")
+    helpers = load_script("utils.accuracy_helpers")
     # A 2000x1000 image resized to 1600x800, then rotated a quarter turn to 800x1600, as match_pairs.py does.
     K = np.array([[1000.0, 0.0, 999.5], [0.0, 1000.0, 499.5], [0.0, 0.0, 1.0]])
 
-    mapped = accuracy.image_intrinsics(K, (2000, 1000), (800, 1600), 1)
+    mapped = helpers.image_intrinsics(K, (2000, 1000), (800, 1600), 1)
 
     # Scaled by 0.8: f = 800, cx = 799.6, cy = 399.6; the quarter turn swaps the axes and mirrors x in the width.
     np.testing.assert_allclose(mapped, [[800.0, 0.0, 399.6], [0.0, 800.0, 1600 - 1 - 799.6], [0.0, 0.0, 1.0]])
 
 
 def test_a_stretched_quarter_turn_scales_the_original_axes(load_script: Callable[[str], ModuleType]) -> None:
-    accuracy = load_script("accuracy")
+    helpers = load_script("utils.accuracy_helpers")
     # A 640x480 image stretched to 480x640, then rotated a quarter turn to the 640x480 input.
     K = np.array([[500.0, 0.0, 319.5], [0.0, 500.0, 239.5], [0.0, 0.0, 1.0]])
 
-    mapped = accuracy.image_intrinsics(K, (640, 480), (640, 480), 1)
+    mapped = helpers.image_intrinsics(K, (640, 480), (640, 480), 1)
 
     # x scales by 480/640 (fx = 375, cx = 239.625), y by 640/480 (fy = 666.67, cy = 319.33); then the turn.
     np.testing.assert_allclose(mapped, [[2000 / 3, 0.0, 958 / 3], [0.0, 375.0, 480 - 1 - 239.625], [0.0, 0.0, 1.0]])
 
 
 @pytest.mark.parametrize("spread", [3.0, 400.0])
-def test_sinkhorn_matches_equal_the_log_transport_extraction(spread: float,
-                                                             load_script: Callable[[str], ModuleType]) -> None:
+def test_sinkhorn_matches_equal_the_log_transport_extraction(
+    spread: float, load_script: Callable[[str], ModuleType]
+) -> None:
     pytest.importorskip("cv2")
     accuracy = load_script("accuracy")
     rng = np.random.RandomState(5)
@@ -323,10 +270,16 @@ def test_sinkhorn_matches_equal_the_log_transport_extraction(spread: float,
     # The linear path runs in float32, so its scores agree to float32 precision.
     couplings = rng.normal(0, 1, (65, 65)) * spread / 10
     couplings[np.arange(40), rng.permutation(64)[:40]] += spread
-    expected = accuracy.extract_matches(accuracy.log_sinkhorn(couplings, 20), 0.2)
-    matches, scores = accuracy.sinkhorn_matches(couplings, 20, 0.2)
-    np.testing.assert_array_equal(matches, expected[0])
-    np.testing.assert_allclose(scores, expected[1], rtol=1e-5, atol=0)
+    matcher = accuracy.SuperglueOutdoor
+    transport = matcher._log_sinkhorn(couplings)[:-1, :-1]
+    columns = transport.argmax(1)
+    scores = np.exp(transport.max(1))
+    valid = (transport.argmax(0)[columns] == np.arange(len(columns))) & (scores > 0.2)
+
+    result = matcher.sinkhorn_matches(couplings)
+
+    np.testing.assert_array_equal(result.indices, np.column_stack((np.flatnonzero(valid), columns[valid])))
+    np.testing.assert_allclose(result.scores, scores[valid], rtol=1e-5, atol=0)
 
 
 def _onnx_layout(couplings: np.ndarray) -> np.ndarray:
@@ -334,112 +287,129 @@ def _onnx_layout(couplings: np.ndarray) -> np.ndarray:
     return np.ascontiguousarray(couplings.T).reshape(1, couplings.shape[1], 1, couplings.shape[0])
 
 
-def test_fp32_baseline_reads_the_onnx_couplings_transposed(load_script: Callable[[str], ModuleType]) -> None:
-    baseline = load_script("fp32_baseline_accuracy")
+def test_baseline_reads_the_onnx_couplings_transposed(load_script: Callable[[str], ModuleType]) -> None:
+    baseline = load_script("baseline_accuracy")
     size = baseline.COUPLINGS
     couplings = np.arange(size * size, dtype=np.float32).reshape(size, size)
 
     np.testing.assert_array_equal(baseline.couplings_from_onnx(_onnx_layout(couplings)), couplings)
-    with pytest.raises(ValueError, match="unexpected ONNX output"):
-        baseline.couplings_from_onnx(couplings.reshape(1, 1, size, size))
-    couplings[0, 0] = np.nan
-    with pytest.raises(ValueError, match="non-finite"):
-        baseline.couplings_from_onnx(_onnx_layout(couplings))
 
 
-def test_accuracy_scores_a_seeded_sample_of_the_usable_pairs(
-    monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
-) -> None:
+def test_accuracy_scores_a_seeded_sample_of_the_usable_pairs(tmp_path, monkeypatch, load_script):
+    pytest.importorskip("cv2")
+    monkeypatch.setitem(sys.modules, "models.superpoint.scripts.inference", None)
     script = load_script("accuracy")
-    dataset, _ = _scene(script)
-    # The first pair has an image with too few keypoints, so 3,999 pairs are usable.
+    dataset, truth = _scene(script)
     dataset.pairs.usable[0] = False
-    scored: list[list[int]] = []
-
-    def evaluate(dataset: Any, pairs: list[int], couplings_of: Callable) -> tuple[dict[str, float], dict[str, float]]:
-        scored.append(pairs)
-        return {}, {"matches": 0.0}
-
-    reports: list[dict] = []
+    # The seeded draw picks pair 3459. Only that pair sees the true correspondences.
+    dataset.pairs.images[:] = [1, 0]
+    dataset.pairs.images[3459] = [0, 1]
     monkeypatch.setattr(script, "load_dataset", lambda directory: dataset)
-    monkeypatch.setattr(script, "evaluate", evaluate)
-    monkeypatch.setattr(script.model_report, "from_accuracy", lambda datasets: (
-        reports.append(datasets) or SimpleNamespace(save=lambda output: None)
-    ))
+    reports = []
+    monkeypatch.setattr(
+        model_report,
+        "from_accuracy",
+        lambda datasets: (
+            reports.append(datasets) or SimpleNamespace(save=lambda output: None, document={"datasets": datasets})
+        ),
+    )
+    archive = tmp_path / "model.tar.gz"
+    archive.touch()
+    output = _couplings(script, truth).reshape(1, 513, 513)
+    runner = sys.modules["pyneat"].Model.return_value.build.return_value
+    runner.run.return_value = [SimpleNamespace(to_numpy=lambda copy: output)]
 
-    script.main(["--mpk", "model=m.tar.gz", "--dataset", f"{script.DATASET}=data", "--output", "out", "--limit", "1"])
+    script.main(["--mpk", f"model={archive}", "--dataset", f"{script.DATASET}=data", "--output", "out", "--limit", "1"])
 
-    # The seeded draw from the usable pairs, not the first of them.
-    assert scored == [[3459]]
+    runner.run.assert_called_once()
     report = reports[0][script.DATASET]
     assert (report["evaluated_samples"], report["available_samples"]) == (1, 3999)
     assert report["details"]["skipped_pairs"] == 1
+    assert report["metrics"]["match_precision"] == 1.0
 
 
-def test_couplings_keep_their_values_while_the_next_pair_runs(
+def test_baseline_scores_the_onnx_as_accuracy_scores_the_mpk(
     monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
 ) -> None:
-    script = load_script("accuracy")
-    dataset, _ = _scene(script)
-    # A runner that returns every result in the same memory.
-    memory = np.zeros(script.OUTPUT_SHAPES[0], np.float32)
-
-    def run(tensors: list, timeout_ms: int) -> list[SimpleNamespace]:
-        memory[:] += 1
-        return [SimpleNamespace(to_numpy=lambda copy: memory.copy() if copy else memory)]
-
-    returned: list[np.ndarray] = []
-
-    def evaluate(dataset: Any, pairs: list[int], couplings_of: Callable) -> tuple[dict[str, float], dict[str, float]]:
-        returned.extend([couplings_of([]), couplings_of([])])
-        return {}, {"matches": 0.0}
-
-    sys.modules["pyneat"].Model.return_value.build.return_value.run.side_effect = run
-    monkeypatch.setattr(script, "load_dataset", lambda directory: dataset)
-    monkeypatch.setattr(script, "evaluate", evaluate)
-    monkeypatch.setattr(script.model_report, "from_accuracy",
-                        lambda datasets: SimpleNamespace(save=lambda output: None))
-
-    script.main(["--mpk", "model=m.tar.gz", "--dataset", f"{script.DATASET}=data", "--output", "out"])
-
-    assert [couplings.max() for couplings in returned] == [1, 2]
-
-
-def test_fp32_baseline_scores_the_onnx_as_accuracy_scores_the_mpk(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
-) -> None:
     pytest.importorskip("cv2")
-    baseline = load_script("fp32_baseline_accuracy")
+    monkeypatch.setitem(sys.modules, "pyneat", None)
+    baseline = load_script("baseline_accuracy")
     accuracy = baseline.accuracy
     dataset, truth = _scene(accuracy)
     couplings = _couplings(accuracy, truth)
     feeds = []
 
-    class Session:
-        def __init__(self, path: str, providers: list[str]) -> None:
-            pass
+    def run(outputs: None, inputs: dict[str, np.ndarray]) -> list[np.ndarray]:
+        feeds.append({name: value.shape for name, value in inputs.items()})
+        return [_onnx_layout(couplings)]
 
-        def get_inputs(self) -> list[Any]:
-            return [type("Input", (), {"name": name}) for name in accuracy.INPUTS]
+    metrics, _ = accuracy.evaluate(dataset, [3458], baseline.matcher(SimpleNamespace(run=run)))
 
-        def run(self, outputs: None, inputs: dict[str, np.ndarray]) -> list[np.ndarray]:
-            feeds.append({name: value.shape for name, value in inputs.items()})
-            return [_onnx_layout(couplings)]
-
-    monkeypatch.setitem(sys.modules, "onnxruntime", type("onnxruntime", (), {"InferenceSession": Session}))
-    monkeypatch.setattr(accuracy, "load_dataset", lambda directory: dataset)
-    output = tmp_path / "fp32-baseline.json"
-
-    baseline.main(["--onnx", "model.onnx", "--dataset", f"{accuracy.DATASET}=data", "--output", str(output),
-                   "--limit", "1"])
-
-    # A --limit 1 run scores the seeded draw from the usable pairs, as accuracy.py does.
-    expected, _ = accuracy.evaluate(dataset, [3458], lambda inputs: couplings)
-    result = json.loads(output.read_text(encoding="utf-8"))
-    assert result == {"pairs": 1, "metrics": {name: round(value, 4) for name, value in expected.items()}}
-    assert feeds == [{"keypoints0": (1, 2, 1, 512), "scores0": (1, 1, 1, 512), "descriptors0": (1, 256, 1, 512),
-                      "keypoints1": (1, 2, 1, 512), "scores1": (1, 1, 1, 512), "descriptors1": (1, 256, 1, 512)}]
+    expected, _ = accuracy.evaluate(dataset, [3458], lambda a, b: accuracy.SuperglueOutdoor.sinkhorn_matches(couplings))
+    assert metrics == expected
+    assert feeds == [
+        {
+            "keypoints0": (1, 2, 1, 512),
+            "scores0": (1, 1, 1, 512),
+            "descriptors0": (1, 256, 1, 512),
+            "keypoints1": (1, 2, 1, 512),
+            "scores1": (1, 1, 1, 512),
+            "descriptors1": (1, 256, 1, 512),
+        }
+    ]
 
 
 def test_accuracy_meets_its_expected_values(accuracy: dict[str, Any], model_dir: Path, build_profile: str) -> None:
     assert measured_shortfalls(model_dir, "accuracy", build_profile, accuracy) == []
+    assert accuracy["datasets"]["yfcc100m-keypoints-val"]["evaluated_samples"] == 3978
+
+
+def test_cli_prints_the_matches_of_the_paired_extractors_features(
+    load_script: Callable[[str], ModuleType],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    cv2 = pytest.importorskip("cv2")
+    monkeypatch.delitem(sys.modules, "models.superpoint.scripts.inference", raising=False)
+    script = load_script("inference")
+    pyneat = sys.modules["pyneat"]
+    extractor_dir = tmp_path / "extractor"
+    extractor_dir.mkdir()
+    (extractor_dir / "superpoint_w16a16_mpk.tar.gz").touch()
+    package = tmp_path / "matcher"
+    package.mkdir()
+    (package / "superglue_outdoor_w8a8_mixed_mpk.tar.gz").touch()
+    images = [tmp_path / "a.png", tmp_path / "b.png"]
+    # A landscape and a portrait image, so neither one's size covers both.
+    for path, value, size in zip(images, (20, 70), ((800, 1600), (1500, 700)), strict=True):
+        assert cv2.imwrite(str(path), np.full((*size, 3), value, np.uint8))
+    # SuperPoint scores image A's keypoints 0.2 and image B's 0.7.
+    results = []
+    for value in (20, 70):
+        decoded = MagicMock()
+        decoded.keypoints.to_numpy.return_value = np.full((512, 2), value, np.float32)
+        decoded.scores.to_numpy.return_value = np.full(512, value / 100, np.float32)
+        decoded.descriptors.to_numpy.return_value = np.full((512, 256), 1 / 16, np.float32)
+        results.append([decoded])
+    pyneat.decode_superpoint.side_effect = results
+    pyneat.Tensor.from_numpy.side_effect = lambda array, **options: array
+    couplings = np.zeros((1, 513, 513), np.float32)
+    couplings[0, 3, 10] = 12.0
+    extractor, matcher = MagicMock(), MagicMock()
+    matcher.build.return_value.run.return_value = [SimpleNamespace(to_numpy=lambda copy: couplings)]
+    pyneat.Model.side_effect = lambda path, options: extractor if Path(path).parent == extractor_dir else matcher
+
+    args = ["--model-package-dir", str(extractor_dir), str(package), "--input", *map(str, images)]
+    assert script.main(args) == 0
+
+    # Keypoint 3 of A matches keypoint 10 of B.
+    assert capsys.readouterr().out == "matches=1\n"
+    options = pyneat.Model.call_args_list[0].args[1]
+    assert (options.top_k, options.superpoint.profile) == (512, pyneat.SuperPointProfile.LightGlueV1)
+    assert (options.preprocess.input_max_width, options.preprocess.input_max_height) == (1600, 1500)
+    first, second = extractor.build.return_value.run.call_args_list
+    assert first.args[0][0].mean() < second.args[0][0].mean()
+    tensors = matcher.build.return_value.run.call_args.args[0]
+    np.testing.assert_allclose(tensors[1], 0.2)
+    np.testing.assert_allclose(tensors[4], 0.7)

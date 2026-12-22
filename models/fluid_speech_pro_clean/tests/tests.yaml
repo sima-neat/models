@@ -7,8 +7,8 @@ accuracy:
   expected:
     w8a16:
       fleurs-en-us-test:
-        wer: 0.0497
-        wer_as_written: 0.0598
+        wer: 0.0495
+        wer_as_written: 0.0596
         cer: 0.0203
       librispeech-val:
         wer: 0.0394
@@ -18,4 +18,4 @@ performance:
   run_tests: true
   expected:
     w8a16:
-      rtfx: 15.8
+      rtfx: 17.4

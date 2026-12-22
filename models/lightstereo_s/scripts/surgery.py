@@ -1,15 +1,6 @@
-"""Build LightStereo-S for the MLA from the pinned OpenStereo checkpoint, export it to ONNX and check it against
-OpenStereo.
+"""Rebuild LightStereo-S for the MLA (correlation, padding, instance norm, regression, upsampling) and export to ONNX.
 
-The network keeps OpenStereo's module names, so the weights load strictly. Its export path replaces five operations
-the MLA cannot run with exact rewrites: the correlation cost volume, the edge padding of the backbone's last
-convolution, instance normalization, disparity regression and the context upsampling. The export takes one 540x1920
-side-by-side frame, [left | right], repeats each view's top row four times as OpenStereo's RightTopPad pads Scene Flow
-views to 544x960, runs the two views through the network, and crops the disparity back to the 540x960 left view.
-
-convert.py calls prepare_model, which exports the graph, then upstream_parity_errors, which compares it with the
-network built with OpenStereo's own operations on seeded synthetic pairs. compile.py compiles the published graph and
-imports only its interface and annotate_bf16_regions from here.
+convert.py calls prepare_model and verifies parity against OpenStereo. compile.py imports the interface.
 """
 
 from __future__ import annotations
@@ -17,10 +8,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-import onnx
-from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
-from onnx import helper
+from model_registry.dependencies import onnx_opset_version
+from model_utils.onnx_graph import fold_constants, validate_export
 from scene_flow import HEIGHT, INPUT, WIDTH
 
 # cfgs/lightstereo/lightstereo_s_sceneflow.yaml pads each view to 544x960 above its first row (RightTopPad).
@@ -45,20 +34,69 @@ FORBIDDEN_OPS = {
     "Pad",
     "InstanceNormalization",
 }
-# The parts of the network an INT8 build can run BF16. The read-out is the two softmaxes and every operation after
-# them: the disparity regression over the 48 bins and the context upsampling to full resolution.
-BF16_REGIONS = ("readout",)
-SEEDS = range(123, 128)
-# The rewrites reorder float sums; on real pairs they differ from upstream by under 0.005 px, a hundredth of the
-# model's own error there.
-TOLERANCE_PIXELS = 0.01
+
+
+def prepare_model(checkpoint: Path, output_dir: Path) -> Path:
+    """Export the rewritten network from the OpenStereo checkpoint to output_dir/model.onnx and return its path."""
+    import torch
+
+    torch.set_num_threads(4)
+    output_path = output_dir / "model.onnx"
+    network = side_by_side(load_network(checkpoint, export=True))
+    with torch.inference_mode():
+        torch.onnx.export(
+            network,
+            (torch.zeros(INTERFACE[INPUT]),),
+            output_path,
+            input_names=[INPUT],
+            output_names=[OUTPUT],
+            opset_version=onnx_opset_version(),
+            dynamo=False,
+        )
+    fold_constants(output_path, {INPUT: INTERFACE[INPUT]})
+    validate_export(output_path, {INPUT: INTERFACE[INPUT]}, {OUTPUT: INTERFACE[OUTPUT]}, forbidden_ops=FORBIDDEN_OPS)
+    return output_path
+
+
+def centred_readout(prob: Any, weights: Any) -> Any:
+    """Turn bin probabilities and upsampling weights into the full-resolution disparity.
+
+    BF16 keeps 8 significant bits, so a disparity of 50 px is rounded to a step of 0.25 px, and a softmax computed in
+    it sums to 1 only approximately, which rescales the disparity. The coarse disparity carries both errors, and the
+    correction added at the end makes up for them. Where neighbouring disparities are similar the correction is small,
+    so rounding barely touches it. At depth edges and image borders it is large, and the final sum is still rounded to
+    BF16. The read-out needs BF16 weights, because minus_coarse holds 188 and -1 in one channel, and the single scale
+    INT8 gives a channel would turn the -1 into about -1.5.
+    """
+    import torch
+    from torch.nn import functional as F
+
+    # Each bin counts in full-resolution pixels.
+    regression = (torch.arange(BINS, dtype=torch.float32) * 4).view(1, BINS, 1, 1)
+    minus_coarse = torch.cat([regression, -torch.ones(1, 1, 1, 1)], 1)
+    bin_sum, minus_one = torch.ones(1, BINS, 1, 1), -torch.ones(1)
+    # Neighbour i of the 3x3 patch: its coarse disparity minus the centre's, plus its residual.
+    pick = torch.eye(9).view(9, 1, 3, 3)
+    neighbour_offsets = torch.cat([pick - pick[4], pick], 1)
+    neighbour_sum = torch.ones(1, 9, 1, 1)
+
+    coarse = F.conv2d(prob, regression)
+    # What rounding took from coarse, less the part that comes from prob summing to 1 + excess.
+    lost = F.conv2d(torch.cat([prob, coarse], 1), minus_coarse)
+    excess = F.conv2d(prob, bin_sum, minus_one)
+    residual = lost - coarse * excess
+
+    offsets = F.conv2d(torch.cat([coarse, residual], 1), neighbour_offsets, padding=1)
+    weighted = F.interpolate(offsets, scale_factor=4, mode="nearest") * weights
+    correction = F.conv2d(weighted, neighbour_sum)
+
+    return F.interpolate(coarse, scale_factor=4, mode="nearest") + correction
 
 
 def build_network(export: bool) -> Any:
     """Build LightStereo-S with OpenStereo's module names and timm's MobileNetV2 names, so its weights load strictly.
 
-    With ``export`` the forward pass uses the exact rewrites; without it, OpenStereo's own operations, as the
-    reference. torch is imported here so the tests can load this script without it.
+    With ``export`` the forward pass uses the exact rewrites, otherwise OpenStereo's own operations as reference.
     """
     from collections import OrderedDict
     from functools import partial
@@ -211,7 +249,7 @@ def build_network(export: bool) -> Any:
             self.block3 = nn.Sequential(OrderedDict([("3", stage(32, 64, 2, 4)), ("4", stage(64, 96, 1, 3))]))
             self.block4 = stage(96, 160, 2, 3)
             self.fpn_layer4, self.fpn_layer3, self.fpn_layer2 = FPNLayer(160, 96), FPNLayer(96, 32), FPNLayer(32, 24)
-            # Upstream pads this convolution by replicating edges; the export pads explicitly instead.
+            # Upstream pads this convolution by replicating edges. The export pads explicitly instead.
             padding = {"padding": 0} if export else {"padding": 1, "padding_mode": "replicate"}
             self.out_conv = conv(24, 24, instance_norm, kernel_size=3, **padding)
 
@@ -236,15 +274,18 @@ def build_network(export: bool) -> Any:
             for d in range(BINS):
                 volume[:, d, :, d:] = (left[:, :, :, d:] * right[:, :, :, : left.shape[3] - d]).mean(dim=1)
             return volume
-        # The Model Compiler lowers a zero Pad of the right features to a pool it cannot pad by 47 columns, so each
-        # shift rolls the features instead and a 0/1 mask zeroes the columns that wrapped around.
-        width = left.shape[3]
-        products = []
-        for d in range(BINS):
-            shifted = torch.cat([right[:, :, :, width - d :], right[:, :, :, : width - d]], 3) if d else right
+        # A convolution moves the right features one column further for each disparity and fills with zeros. The Model
+        # Compiler runs all slices of one tensor together, so slicing every shift from the same features would hold 48
+        # copies at once and move them through DRAM.
+        channels = right.shape[1]
+        one_column = torch.zeros(channels, 1, 1, 3)
+        one_column[..., 0] = 1
+        shifted = right
+        products = [(left * shifted).mean(dim=1, keepdim=True)]
+        for _ in range(1, BINS):
+            shifted = F.conv2d(shifted, one_column, padding=(0, 1), groups=channels)
             products.append((left * shifted).mean(dim=1, keepdim=True))
-        overlap = (torch.arange(width) >= torch.arange(BINS).view(BINS, 1)).float().view(1, BINS, 1, width)
-        return torch.cat(products, 1) * overlap
+        return torch.cat(products, 1)
 
     class LightStereo(nn.Module):
         def __init__(self) -> None:
@@ -261,13 +302,8 @@ def build_network(export: bool) -> Any:
             )
             self.refine_2 = FPNLayer(24, 16)
             self.refine_3 = deconv(16, 9, kernel_size=4, stride=2, padding=1)
-            # Fixed 1x1 and 3x3 kernels for the export: disparity regression at full-resolution scale, the 3x3
-            # neighbourhood unfold, and the sum over the neighbourhood. They are not checkpoint weights.
             bins = torch.arange(BINS, dtype=torch.float32)
             self.register_buffer("bins", bins.view(1, BINS, 1, 1), persistent=False)
-            self.register_buffer("regression", (bins * 4).view(1, BINS, 1, 1), persistent=False)
-            self.register_buffer("neighbours", torch.eye(9).view(9, 1, 3, 3), persistent=False)
-            self.register_buffer("neighbour_sum", torch.ones(1, 9, 1, 1), persistent=False)
 
         def forward(self, left: torch.Tensor, right: torch.Tensor) -> torch.Tensor:
             features_left, features_right = self.backbone(left), self.backbone(right)
@@ -279,8 +315,7 @@ def build_network(export: bool) -> Any:
                 b, _, h, w = disp.shape
                 unfolded = F.unfold(disp, kernel_size=3, padding=1).reshape(b, 9, h, w)
                 return (F.interpolate(unfolded, (h * 4, w * 4), mode="nearest") * weights).sum(1).unsqueeze(1)
-            unfolded = F.conv2d(F.conv2d(prob, self.regression), self.neighbours, padding=1)
-            return F.conv2d(F.interpolate(unfolded, scale_factor=4, mode="nearest") * weights, self.neighbour_sum)
+            return centred_readout(prob, weights)
 
     return LightStereo()
 
@@ -313,158 +348,3 @@ def side_by_side(network: Any) -> Any:
             return disparity[:, :, TOP_PAD:]
 
     return SideBySide().eval()
-
-
-def validate_export(path: Path) -> None:
-    model = onnx.load(path, load_external_data=False)
-    onnx.checker.check_model(model)
-    require_onnx_opset_version(model)
-    values = [*model.graph.input, *model.graph.output]
-    if [value.name for value in values] != list(INTERFACE):
-        raise ValueError(f"Expected input {INPUT} and output {OUTPUT} in that order")
-    for value in values:
-        tensor = value.type.tensor_type
-        shape = [d.dim_value for d in tensor.shape.dim]
-        if tensor.elem_type != onnx.TensorProto.FLOAT or shape != INTERFACE[value.name]:
-            raise ValueError(f"Unexpected dtype or shape for {value.name}: {shape}")
-    forbidden = sorted({node.op_type for node in model.graph.node} & FORBIDDEN_OPS)
-    if forbidden:
-        raise ValueError(f"Export still holds operators the rewrite removes: {forbidden}")
-    if any(tensor.data_location == onnx.TensorProto.EXTERNAL for tensor in model.graph.initializer):
-        raise ValueError("The export must be one self-contained ONNX file")
-
-
-def readout_operations(graph: onnx.GraphProto) -> list[onnx.NodeProto]:
-    """The two softmaxes and every operation after them, in graph order."""
-    readers: dict[str, list[onnx.NodeProto]] = {}
-    for node in graph.node:
-        for name in node.input:
-            readers.setdefault(name, []).append(node)
-    pending = [node for node in graph.node if node.op_type == "Softmax"]
-    names = {node.name for node in pending}
-    while pending:
-        for name in pending.pop().output:
-            for reader in readers.get(name, []):
-                if reader.name not in names:
-                    names.add(reader.name)
-                    pending.append(reader)
-    return [node for node in graph.node if node.name in names]
-
-
-def annotate_bf16_regions(source: Path, output: Path, regions: list[str]) -> int:
-    """Write a copy of the export whose regions run BF16 in an INT8 build; return the number of marked operations.
-
-    The Model Compiler gives an ai.sima AnnotatePrecision's precision to the operation that produces its input, and
-    to that operation's constants. The read-out runs to the graph output, so no INT8 mark has to end it. ONNX
-    Runtime cannot run the marked copy.
-    """
-    unknown = sorted(set(regions) - set(BF16_REGIONS))
-    if unknown:
-        raise ValueError(f"unknown BF16 regions {unknown}; choose from {list(BF16_REGIONS)}")
-    model = onnx.load(source)
-    marked = {node.name for node in readout_operations(model.graph)} if "readout" in regions else set()
-    nodes = []
-    for node in model.graph.node:
-        nodes.append(node)
-        if node.name in marked:
-            (value,) = node.output
-            node.output[0] = f"{value}/unannotated"
-            nodes.append(
-                helper.make_node(
-                    "AnnotatePrecision",
-                    [node.output[0]],
-                    [value],
-                    name=f"{node.name}/AnnotatePrecision",
-                    domain="ai.sima",
-                    precision="bfloat16",
-                )
-            )
-    del model.graph.node[:]
-    model.graph.node.extend(nodes)
-    model.opset_import.append(helper.make_opsetid("ai.sima", 1))
-    onnx.save(model, output)
-    return len(marked)
-
-
-def fold_constants(path: Path) -> None:
-    from onnxsim import simplify
-
-    model, valid = simplify(
-        onnx.load(path),
-        perform_optimization=False,
-        overwrite_input_shapes={INPUT: INTERFACE[INPUT]},
-        dynamic_input_shape=False,
-    )
-    if not valid:
-        raise RuntimeError("onnxsim could not validate the folded LightStereo export")
-    onnx.save(model, path)
-
-
-def synthetic_frame(seed: int) -> np.ndarray:
-    """A normalized noise frame, [left | right], whose right view is the left one shifted left by a seeded
-    disparity, as a rectified pair."""
-    random = np.random.RandomState(seed)
-    left = random.normal(0, 1, [1, 3, HEIGHT, WIDTH]).astype(np.float32)
-    return np.concatenate([left, np.roll(left, -random.randint(1, MAX_DISP), axis=3)], axis=3)
-
-
-def run_upstream(reference: Any, stereo: np.ndarray) -> np.ndarray:
-    """Run upstream's evaluation of one frame: each view edge-padded to 544x960 at the top, the disparity's padded rows
-    dropped."""
-    import torch
-
-    padded = np.pad(stereo, ((0, 0), (0, 0), (TOP_PAD, 0), (0, 0)), mode="edge")
-    with torch.inference_mode():
-        disparity = reference(torch.from_numpy(padded[..., :WIDTH]), torch.from_numpy(padded[..., WIDTH:]))
-    return disparity.numpy()[:, :, TOP_PAD:]
-
-
-def compare_disparity(expected: np.ndarray, actual: np.ndarray) -> float:
-    """Return the largest disparity difference in pixels, failing on a shape change, NaN or excess error."""
-    if actual.shape != expected.shape or not np.isfinite(actual).all():
-        raise ValueError(f"Unexpected or non-finite disparity: {actual.shape} vs {expected.shape}")
-    error = float(np.abs(actual - expected).max())
-    if error > TOLERANCE_PIXELS:
-        raise ValueError(f"ONNX disparity differs from PyTorch by {error:.5f} px (limit {TOLERANCE_PIXELS})")
-    return error
-
-
-def prepare_model(checkpoint: Path, output_dir: Path) -> Path:
-    """Export the rewritten network from the OpenStereo checkpoint to output_dir/model.onnx; return its path."""
-    import torch
-
-    torch.set_num_threads(4)
-    graph = output_dir / "model.onnx"
-    network = side_by_side(load_network(checkpoint, export=True))
-    with torch.inference_mode():
-        torch.onnx.export(
-            network,
-            (torch.zeros(INTERFACE[INPUT]),),
-            graph,
-            input_names=[INPUT],
-            output_names=[OUTPUT],
-            opset_version=onnx_opset_version(),
-            dynamo=False,
-        )
-    fold_constants(graph)
-    validate_export(graph)
-    return graph
-
-
-def upstream_parity_errors(checkpoint: Path, graph: Path) -> list[float]:
-    """Run the network with OpenStereo's own operations and the graph on each seeded synthetic pair. Raises when they
-    differ by more than TOLERANCE_PIXELS; returns the largest disparity difference of each pair."""
-    import onnxruntime as ort
-    import torch
-
-    torch.set_num_threads(4)
-    reference = load_network(checkpoint, export=False)
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 4
-    session = ort.InferenceSession(str(graph), sess_options=options, providers=["CPUExecutionProvider"])
-    errors = []
-    for seed in SEEDS:
-        stereo = synthetic_frame(seed)
-        expected = run_upstream(reference, stereo)
-        errors.append(compare_disparity(expected, session.run([OUTPUT], {INPUT: stereo})[0]))
-    return errors

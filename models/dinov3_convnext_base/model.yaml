@@ -17,6 +17,7 @@ license:
 upstream:
   repository: https://huggingface.co/timm/convnext_base.dinov3_lvd1689m
   revision: 8e953102486d832f58e073cb4080f04001bb71ca
+  paper_url: https://arxiv.org/abs/2508.10104
   derived_from: https://huggingface.co/facebook/dinov3-convnext-base-pretrain-lvd1689m/tree/e619358a5fe272554f17d2fb6cc65a679326bac0
 
 # The pinned timm config.json defaults to a 224x224 bicubic resize with crop_pct 1.0. This package takes 224x224,
@@ -60,7 +61,7 @@ build_profiles:
   # No w8a16 yet: with Model Compiler 3.0.0.dev0+develop.2291 the compile fails in its MLA simulation step. Quantized
   # by 3.0.0.dev0+master.402, its graph keeps cosine similarity 0.9982 (class) and 0.9923 (patches) with
   # reference.onnx on 16 of the imagenet-2012 cal images at positions 51 to 100 of the seed-42 shuffled order.
-  # compile.py keeps its recipe.
+  # quantize.py retains the settings.
   # w8a16:
   #   components:
   #     model:
@@ -84,15 +85,18 @@ performance: {}
 
 # timm's ConvNeXt model cards print no scores; the DINOv3 paper's Table 15 does, at 256x256 and 512x512.
 # The published scores below come from a linear classifier that is not part of these weights, on larger inputs.
-# scripts/fp32_baseline_accuracy.py measures the FP32 baseline on this package's own inputs instead, on the
-# converted model.onnx. It measured the value below on timm's network with the exact GELU, which the conversion
-# published before it published surgery.py's graph in its place.
+# The FP32 baseline runs the converted graph with the same k-NN evaluation as the DevKit.
 reference_metrics:
-- origin: fp32_baseline
-  script: scripts/fp32_baseline_accuracy.py
-  dataset: {id: imagenet-2012, split: val}
-  conditions: FP32 ONNX on ONNX Runtime CPU; 224x224 antialiased bilinear stretch; leave-one-out k-NN on the class embedding with cosine similarity, 20 neighbours and temperature 0.07; 5,000 images, all 50 of 100 classes drawn with seed 0
-  metrics: {knn_top1_accuracy: 0.918}
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: imagenet-2012
+    split: val
+  conditions: FP32 ONNX Runtime, 5000 samples, 224x224 antialiased bilinear stretch;
+    leave-one-out k-NN on the class embedding with cosine similarity, 20 neighbours
+    and temperature 0.07; 100 whole classes drawn with the shared seed
+  metrics:
+    knn_top1_accuracy: 0.9178
 - source: https://arxiv.org/html/2508.10104v1
   dataset: {id: imagenet-real, split: val}
   conditions: 256x256 center crop, linear classifier on the frozen pooled embedding, trained on ImageNet-1k train

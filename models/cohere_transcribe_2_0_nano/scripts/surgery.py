@@ -1,15 +1,4 @@
-"""Rebuild Cohere Transcribe 2.0 Nano in PyTorch from its checkpoint, rewrite the encoder for one fixed clip, and
-export it with a one-token decoder step.
-
-The encoder takes one clip of log-mel features padded to the processor's longest clip, 35 s. Two more inputs carry
-the padding: `padding_masks` zeroes the padded frames after each subsampling convolution and before each block's
-depthwise convolution, and `attention_bias` keeps every block's attention off the padded rows. The encoder ends with
-every decoder layer's cross-attention keys and values, so those projections run once per clip on the MLA. The
-decoder step runs one token on the CPU, with its self-attention cache, the encoder's keys and values, and the
-padding of both as inputs.
-
-convert.py checks the exported graphs against the upstream model on the same features and text tokens.
-"""
+"""Rebuild the fixed-clip Cohere encoder and one-token decoder for convert.py from the verified checkpoint."""
 
 from __future__ import annotations
 
@@ -20,10 +9,12 @@ from typing import Any
 
 import numpy as np
 from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
+from model_utils.onnx_graph import shapes as graph_shapes
+from model_utils.onnx_graph import validate_export
 
 COMPONENT_ID = "model"
 
-SAMPLE_RATE = 16000
+SAMPLE_RATE = 16_000
 # Audio samples per log-mel frame.
 HOP_LENGTH = 160
 MEL_BINS = 128
@@ -33,7 +24,7 @@ SUBSAMPLING_STRIDES = (2, 4, 8)
 MASK_ALIGNMENT = 16
 # Added to the attention scores of padded rows and unwritten cache slots. Their softmax weight is then zero, and the
 # value stays finite in BF16, which float("-inf") does not.
-MASKED_ATTENTION_BIAS = -10000.0
+MASKED_ATTENTION_BIAS = -10_000.0
 
 INPUTS = ("features", "padding_masks", "attention_bias")
 OUTPUT = "cross_states"
@@ -57,10 +48,6 @@ RUNTIME_CONFIG_FILE = "runtime_config.json"
 RUNTIME_FILES = (TOKENIZER_FILE, PROCESSOR_FILE, FRONTEND_FILE, RUNTIME_CONFIG_FILE)
 # The ONNX IR version every exported graph declares.
 IR_VERSION = 8
-
-# Allow for FP32 rounding when folding the bridge and changing the order of the attention products.
-ENCODER_ATOL, ENCODER_RTOL = 3e-3, 2e-4
-LOGITS_ATOL, LOGITS_RTOL = 3e-3, 2e-4
 
 
 def _require(condition: bool, message: str) -> None:
@@ -151,6 +138,35 @@ class Decoder:
             [self.layers, self.key_value_heads, 1, self.head_size],
         )
         return dict(zip((*DECODER_INPUTS, *DECODER_OUTPUTS), values, strict=True))
+
+
+def prepare_model(source: Path, output_dir: Path) -> dict[str, Path]:
+    """Export the encoder and decoder from the original safetensors checkpoint and describe their interface."""
+    import torch
+    from safetensors.torch import load_file
+
+    # Limit the CPU use of the exporter on a shared runner.
+    torch.set_num_threads(4)
+    config, clip, steps = checkpoint_sizes(source.parent)
+    paths = {name: output_dir / filename for name, filename in GRAPHS.items()}
+    export_graphs(load_file(source), config, clip, steps, paths)
+    validate_export(paths[COMPONENT_ID], clip.input_shapes, {OUTPUT: clip.output_shape})
+    shapes = steps.shapes(clip)
+    validate_decoder(
+        paths["decoder"],
+        {name: shapes[name] for name in DECODER_INPUTS},
+        {name: shapes[name] for name in DECODER_OUTPUTS},
+    )
+    paths["runtime_config"] = output_dir / RUNTIME_CONFIG_FILE
+    paths["runtime_config"].write_text(
+        json.dumps(runtime_config(clip, steps, config), indent=2) + "\n", encoding="utf-8"
+    )
+    return paths
+
+
+def checkpoint_sizes(directory: Path) -> tuple[dict[str, Any], Clip, Decoder]:
+    files = ("config.json", "generation_config.json", PROCESSOR_FILE)
+    return read_sizes({name: (directory / name).read_text(encoding="utf-8") for name in files})
 
 
 def read_sizes(assets: dict[str, str]) -> tuple[dict[str, Any], Clip, Decoder]:
@@ -495,7 +511,7 @@ def decoder_module(state: dict[str, Any], config: dict[str, Any], steps: Decoder
                 next_keys.append(key.transpose(1, 2))
                 next_values.append(value)
                 # The token's own key and value stay out of the cache: its score sits after the cached ones, and
-                # it always attends to itself. Nothing copies the cache.
+                # it always attends to itself. Only the new keys and values go back to the caller.
                 cached = torch.matmul(query, past_keys[index]) + self_bias
                 scores = torch.cat((cached, (query * key).sum(-1, keepdim=True)), dim=-1)
                 weights = F.softmax(scores, dim=-1)
@@ -562,15 +578,14 @@ def export_graphs(state: dict[str, Any], config: dict[str, Any], clip: Clip, ste
     export_graph(decoder_module(state, config, steps), arguments, DECODER_INPUTS, DECODER_OUTPUTS, paths["decoder"])
 
 
-def validate_graph(path: Path, inputs: dict[str, list[int]], outputs: dict[str, list[int]]) -> None:
-    """Check one written graph: its opset, its input and output names in order with their static shapes, and
-    ONNX's own checks."""
+def validate_decoder(path: Path, inputs: dict[str, list[int]], outputs: dict[str, list[int]]) -> None:
+    """Unlike the float32 encoder, the decoder takes INT64 token and position inputs."""
     import onnx
 
     model = onnx.load(path, load_external_data=False)
     require_onnx_opset_version(model)
     for kind, values, expected in (("inputs", model.graph.input, inputs), ("outputs", model.graph.output, outputs)):
-        found = {value.name: [dim.dim_value for dim in value.type.tensor_type.shape.dim] for value in values}
+        found = graph_shapes(values)
         _require(
             list(found.items()) == list(expected.items()), f"{path.name} has the {kind} {found}, expected {expected}"
         )
@@ -617,91 +632,3 @@ def cross_attention_inputs(states: np.ndarray, steps: Decoder) -> tuple[np.ndarr
     per_layer = states[0].reshape(states.shape[1], steps.layers, 2, steps.heads, steps.head_size)
     keys = np.ascontiguousarray(per_layer[:, :, 0].transpose(1, 2, 3, 0))
     return keys, np.ascontiguousarray(per_layer[:, :, 1].transpose(1, 2, 0, 3))
-
-
-def _session(path: Path) -> Any:
-    import onnxruntime as ort
-
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 4
-    # The check measures each graph as written, without ONNX Runtime's own rewrites.
-    options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
-    return ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
-
-
-def compare_with_reference(
-    paths: dict[str, Path], reference: dict[str, Any], clip: Clip, steps: Decoder
-) -> tuple[float, float]:
-    """Return the largest errors on unpadded encoder rows and on each step of the reference sequence."""
-    encoder = _session(paths[COMPONENT_ID])
-    largest_state = 0.0
-    states = []
-    for features, valid in zip(reference["features"].numpy(), reference["valid_frames"], strict=True):
-        masks, bias = padding_inputs(clip, valid)
-        (actual,) = encoder.run([OUTPUT], dict(zip(INPUTS, (features[None, None], masks, bias), strict=True)))
-        states.append(actual)
-    del encoder
-    for actual, expected, valid in zip(
-        states, reference["cross_states"].numpy(), reference["valid_frames"], strict=True
-    ):
-        # Upstream's padded rows hold values the decoder never reads, because the cross-attention bias masks them.
-        rows = _ceil_div(valid, SUBSAMPLING_STRIDES[-1])
-        np.testing.assert_allclose(actual[0, :rows], expected[:rows], atol=ENCODER_ATOL, rtol=ENCODER_RTOL)
-        largest_state = max(largest_state, float(np.max(np.abs(actual[0, :rows] - expected[:rows]))))
-
-    clip_index = int(reference["decoder_clip"])
-    valid_rows = _ceil_div(int(reference["valid_frames"][clip_index]), SUBSAMPLING_STRIDES[-1])
-    cross_bias = np.zeros([1, 1, clip.encoded_frames], np.float32)
-    cross_bias[..., valid_rows:] = MASKED_ATTENTION_BIAS
-    cross_keys, cross_values = cross_attention_inputs(states[clip_index], steps)
-    keys, values = np.zeros(steps.key_cache_shape, np.float32), np.zeros(steps.value_cache_shape, np.float32)
-    self_bias = np.full([1, 1, steps.max_tokens], MASKED_ATTENTION_BIAS, np.float32)
-    decoder = _session(paths["decoder"])
-    largest_logit = 0.0
-    for position, (token, expected) in enumerate(
-        zip(reference["tokens"].tolist(), reference["logits"].numpy(), strict=True)
-    ):
-        feeds = (
-            np.array([[token]]),
-            np.array([position]),
-            keys,
-            values,
-            self_bias,
-            cross_keys,
-            cross_values,
-            cross_bias,
-        )
-        logits, next_keys, next_values = decoder.run(None, dict(zip(DECODER_INPUTS, feeds, strict=True)))
-        keys[..., position], values[:, :, position] = next_keys[..., 0], next_values[:, :, 0]
-        self_bias[..., position] = 0
-        np.testing.assert_allclose(logits[0], expected, atol=LOGITS_ATOL, rtol=LOGITS_RTOL)
-        largest_logit = max(largest_logit, float(np.max(np.abs(logits[0] - expected))))
-    return largest_state, largest_logit
-
-
-def checkpoint_sizes(directory: Path) -> tuple[dict[str, Any], Clip, Decoder]:
-    files = ("config.json", "generation_config.json", PROCESSOR_FILE)
-    return read_sizes({name: (directory / name).read_text(encoding="utf-8") for name in files})
-
-
-def prepare_model(source: Path, output_dir: Path) -> dict[str, Path]:
-    """Export the encoder and decoder from the original safetensors checkpoint and describe their interface."""
-    import torch
-    from safetensors.torch import load_file
-
-    torch.set_num_threads(4)
-    config, clip, steps = checkpoint_sizes(source.parent)
-    paths = {name: output_dir / filename for name, filename in GRAPHS.items()}
-    export_graphs(load_file(source), config, clip, steps, paths)
-    validate_graph(paths[COMPONENT_ID], clip.input_shapes, {OUTPUT: clip.output_shape})
-    shapes = steps.shapes(clip)
-    validate_graph(
-        paths["decoder"],
-        {name: shapes[name] for name in DECODER_INPUTS},
-        {name: shapes[name] for name in DECODER_OUTPUTS},
-    )
-    paths["runtime_config"] = output_dir / RUNTIME_CONFIG_FILE
-    paths["runtime_config"].write_text(
-        json.dumps(runtime_config(clip, steps, config), indent=2) + "\n", encoding="utf-8"
-    )
-    return paths

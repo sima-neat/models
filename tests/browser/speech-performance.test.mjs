@@ -61,7 +61,7 @@ test('a report with throughput keeps its end-to-end latency explanation', () => 
   const html = page(JSON.parse(fixture));
 
   assert.deepEqual(tiles(html).slice(0, 2), ['Pipeline throughput', 'Pipeline latency']);
-  assert.match(html, /Mean time for one inference through the whole pipeline: preprocessing, model inference, and postprocessing\./);
+  assert.match(html, /Mean time for one inference through the measured pipeline\./);
   assert.doesNotMatch(html, /whose audio is ready/);
 });
 

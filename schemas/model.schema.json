@@ -41,6 +41,11 @@
         "repository": {"type": "string", "format": "uri"},
         "revision": {"type": "string", "minLength": 1},
         "model_card": {"type": "string", "format": "uri", "pattern": "^https://"},
+        "paper_url": {
+          "description": "Official research paper or technical report of the model or its family, on arXiv, a listed publisher, or as a file in a GitHub or Hugging Face repository. The model browser links it.",
+          "type": "string", "format": "uri",
+          "pattern": "^https://(arxiv\\.org/abs/(\\d{4}\\.\\d{4,5}|[a-z-]+(\\.[A-Z]{2})?/\\d{7})|(openreview\\.net|openaccess\\.thecvf\\.com|aclanthology\\.org|proceedings\\.mlr\\.press|proceedings\\.neurips\\.cc)/\\S+|(github\\.com|huggingface\\.co)/[^/\\s]+/[^/\\s]+/blob/\\S+)$"
+        },
         "derived_from": {"type": "string", "format": "uri"}
       }
     },
@@ -163,7 +168,7 @@
       }
     },
     "reference_metrics": {
-      "description": "Scores the source model's authors published or a baseline script measured on the package's inputs. Record the precision and evaluation protocol in conditions.",
+      "description": "Reference scores beside the measured accuracy: what the source model's authors published (origin published, the default), copied from a pinned page, or what the source model scores on the package's own inputs, measured by the model's baseline script (origin baseline with scripts/baseline_accuracy.py). Record the precision and evaluation protocol in conditions.",
       "type": "array",
       "items": {
         "type": "object", "additionalProperties": false, "required": ["dataset", "conditions", "metrics"],
@@ -171,12 +176,7 @@
           {
             "if": {"properties": {"origin": {"const": "published"}}},
             "then": {"required": ["source"], "not": {"required": ["script"]}},
-            "else": {
-              "required": ["script"], "not": {"required": ["source"]},
-              "if": {"properties": {"origin": {"const": "baseline"}}},
-              "then": {"properties": {"script": {"const": "scripts/baseline_accuracy.py"}}},
-              "else": {"properties": {"script": {"const": "scripts/fp32_baseline_accuracy.py"}}}
-            }
+            "else": {"required": ["script"], "not": {"required": ["source"]}}
           },
           {
             "if": {"required": ["accuracy_gate"], "properties": {"accuracy_gate": {"const": false}}},
@@ -184,9 +184,9 @@
           }
         ],
         "properties": {
-          "origin": {"enum": ["published", "baseline", "fp32_baseline"], "default": "published"},
+          "origin": {"enum": ["published", "baseline"], "default": "published"},
           "source": {"type": "string", "format": "uri", "pattern": "^https://"},
-          "script": {"type": "string"},
+          "script": {"const": "scripts/baseline_accuracy.py"},
           "dataset": {
             "type": "object", "additionalProperties": false, "required": ["id", "split"],
             "properties": {"id": {"$ref": "#/$defs/datasetId"}, "split": {"$ref": "#/$defs/datasetId"}}

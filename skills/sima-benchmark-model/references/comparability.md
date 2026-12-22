@@ -7,12 +7,15 @@ same. The Models repository's published results fix each of these:
 | --- | --- | --- |
 | The MPK | Published results differ between build profiles. An INT8 build calibrated on other images is a different model. | the archive name, and its build profile |
 | The runtime | The DevKit runs the platform version and Core package that `deps/manifest.json` pins. Component reports must share one runtime. | `runtime.pyneat` and `runtime.build` in the report |
+| The DevKit variant | Two boards at the same clock speed can have different throughput. | Compare `cat /proc/device-tree/model` and the memory size with the reference board. |
 | The MLA and CPU clocks | Throughput and power depend on both clocks, because the CPU feeds the MLA and runs postprocessing. Model outputs do not depend on them. | the two clock reads before the run, MLA 1 GHz and CPU 1.4 GHz |
-| The workload | Preprocessing, the frame, and decoder settings are part of the measurement. | the report's `workload` line |
-| The measurement settings | They size the latency pass and the throughput window. | `num_samples` 1000 and `min_duration_ms` 60000 in the script |
-| The scope | A whole-model report, a component measured alone, and an independent component measure different things. | a per-component report sets `scope: components` and holds `metrics` under each component. A whole-model report has no `scope` field and holds the whole model's `metrics` at its top level; with several components it also holds each component's `metrics` measured alone under `components`, with Core's synthetic inputs on the whole model's route and without the CPU work between components. Compare a component's numbers only with another component measured alone. |
+| The workload | Preprocessing, the frame, decoding, and the steps after `Not timed` decide what one sample costs. An older oriented detection report can count two windows and their merge as one frame. A current one runs the whole frame once. | the report's `workload` line |
+| The timing method | Core measures throughput with several inputs in flight. Some older reports ran one prediction at a time and included its CPU work, so their rates are lower. | `One prediction at a time, without overlap` in the report's `workload` marks such an older report. Measure the build again with the current script instead of comparing it with a Core result. |
+| The measurement settings | They size the latency pass and the throughput window. | Check the sample count and minimum duration in `performance.py`. |
+| The scope | A whole-model report, a component measured alone, and an independent component measure different things. | a per-component report sets `scope: components` and holds `metrics` under each component. A whole-model report has no `scope` field and holds the whole model's `metrics` at its top level; with several components it also holds each component's `metrics` measured alone under `components`, using the same graph without the CPU work between components. Check each component's `workload` for the input it uses. Compare a component's numbers only with another component measured alone. |
 | The telemetry source | An older Sentinel reports no DSP memory. | the presence of `ev74_memory_avg_mib` |
-| For accuracy, the dataset and its samples | A `--limit` run scores a subset. A score compares with a reference only for the same dataset `id`. | each dataset's `split`, `evaluated_samples`, and `available_samples` |
+| For accuracy, the prediction pipeline | Native decoding can select different classes from a Python decoder even at the same detection limit. | Compare preprocessing, ranking and thresholds in `accuracy.py` and any `inference.py` it imports at the measured revisions. |
+| For accuracy, the dataset and its samples | A full split and a seeded subset can score differently. Match the dataset, split and selected samples. | each dataset's `split`, `evaluated_samples`, and `available_samples` |
 | For a speculative decoding benchmark, the prompts | Generation speed depends on the prompts. A model page that shows "50 of 1,319" measured a seeded random subset, and the baseline measured the same prompts. | each dataset workload's `measured_samples`, `available_samples`, `selection`, and `seed` |
 
 Results measured before the scripts took a dataset image used Core's synthetic
@@ -26,9 +29,18 @@ the MLA.
 Core's benchmark runs warm-up inferences before each pass. Its latency pass
 pushes one input and waits for that result before it pushes the next. Its
 throughput pass pushes inputs on one thread while another thread pulls results,
-so several inferences are in flight at once. A loop that runs one input at a
-time therefore measures about `1000 / latency_avg_ms`, not `throughput_fps`. A
-loop that builds a new input for every inference, or feeds a model-sized tensor
+so several inferences are in flight at once. `throughput_fps` can therefore be well above
+`1000 / latency_avg_ms`.
+
+```python
+# Bad: compares a serial loop with the published throughput and reports a regression.
+fps = len(latencies) / sum(latencies)
+
+# Good: run the model's performance.py, and compare latency with latency and throughput with throughput.
+```
+
+A loop over `infer()` waits for each result, and also pays for the CPU steps the `workload`
+names after `Not timed`. A loop that builds a new input for every inference, or feeds a model-sized tensor
 in place of the 720p frame, also measures different CPU work. Compare the
 model's performance script with the page, and report your own loop's number
 apart from it, named for what it measured.
@@ -46,8 +58,8 @@ and select the build profile's tab. Compare these fields:
 
 The Accuracy table has a row for each dataset and a column for each of the first four
 metrics. A number in brackets after a score, such as **(−1.34)**, is the score's
-difference from the FP32 baseline or the published score that the line under the table
-names. It is not part of the score, so compare your result with the score before it.
+difference from the measured baseline that the line under the table names. The
+page never compares with a score the model's authors published. It is not part of the score, so compare your result with the score before it.
 
 The page's SoC power tile adds up separate power readings and a fixed 0.5 W
 estimate, and matches no single field of the report, so compare throughput, latency, and accuracy.
@@ -65,18 +77,37 @@ SoM with `cat /proc/device-tree/model`, which prints a name such as
 Each published model's `tests/tests.yaml` in the Models repository holds the
 expected values of each build profile, taken from the latest published results
 and rounded to 4 decimal places for accuracy and 1 for throughput, or for the
-`rtfx` a speech recognition model expects in its place. YOLO26n
-expects `coco_map: 0.3808` for `w8a8` on `coco-2017-val`.
+`rtfx` a speech recognition model expects in its place. Check which pipeline
+produced those values. For example, a YOLO26n score from ranking location-class
+pairs in Python can differ from a score with native `YoloV26` decoding.
 
-CI tests a stage's values only when its entry in `tests.yaml` leaves
-`run_tests` at `true`. An entry with `run_tests: false` gives a `skip_reason`
-instead. The Models tests fail an accuracy score more than 5% below its expected
-value, and a throughput or `rtfx` more than 10% below. They also fail an accuracy score
-more than 8% below the model's reference score for that dataset: its FP32
-baseline, else the score its authors published for the same split (skipping
-entries that set `accuracy_gate: false`). A metric
-whose better direction is lower may rise by that much instead. Every model
-shares these limits. The reference check uses the first metric of that
-reference that `tests.yaml` expects. A model's performance test can check more,
+To reproduce an older score, use the original scripts, runtime, model package
+and dataset. Record the image decoder and its version for each run. Even with
+the same detection limits, a change in image decoding or resizing can change
+the predictions.
+
+When several steps change together, report the difference between the complete
+pipelines. Isolate a step in a separate run before attributing a change to it.
+For detection, compare precision and recall by object size as well as overall
+mAP. A small change in mAP can hide a larger loss on small objects.
+
+Check `tests/tests.yaml` for `run_tests` and `pending`. A disabled stage gives
+a `skip_reason`, and a profile under `pending` fails its check until comparable
+DevKit measurements are recorded under `expected`.
+For a stage with tests enabled, compare each result with the right number.
+
+- **DevKit regression.** Each accuracy metric can get up to 5% worse than
+  that build's expected value. Throughput and `rtfx` can fall by up to 10%.
+- **Reference accuracy.** The first metric in the reference that
+  the build expects can get up to 8% worse. For ONNX, the only reference is the
+  measured FP32 baseline on that dataset, and CI also flags a quantized score
+  more than 2% better than the FP32 baseline (noting smaller gains up to 2%) so
+  baseline or preprocessing mismatches are caught before release. Other formats
+  can fall back to a published score for the evaluated split. The check skips
+  entries with `accuracy_gate: false`. The model page shows only measured
+  baselines.
+
+For lower-is-better metrics such as depth error, a rise is a regression.
+A model's performance test can check more,
 such as MLA stats with status `ok` and a 1280x720 benchmark frame, so read its
 `tests/benchmark/test_performance.py`.

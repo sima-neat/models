@@ -9,11 +9,11 @@ on:
         default: production
         required: true
       model:
-        description: GenAI model directory ID
+        description: Model directory ID with a baseline_accuracy.py script
         type: string
         required: true
       mode:
-        description: Check dataset access, validate the inputs, or score the checkpoint
+        description: Check dataset access, validate the inputs, or score the model
         type: choice
         options: [datasets, validate, score]
         default: validate
@@ -34,19 +34,17 @@ jobs:
     uses: sima-neat/.github/.github/workflows/vulcan-resolve-config.yml@main
     with:
       vulcan_env: ${{ inputs.environment }}
-    secrets: inherit
 
   reference:
     needs: config
     environment: ${{ inputs.environment }}
-    runs-on:
-      - self-hosted
-      - linux
-      - amd64
-      - ${{ inputs.environment == 'staging' && 'vulcan-stg' || 'vulcan-production' }}
-      - gpu
-      - runner-market-on-demand
-      - ${{ inputs.mode != 'datasets' && inputs.large_gpu && 'most-expensive' || 'default' }}
+    # Checking dataset access needs no GPU, so it runs on the ARM64 CPU runner that Vulcan Model Convert uses.
+    runs-on: >-
+      ${{ fromJSON(format(inputs.mode == 'datasets' &&
+          '["self-hosted","linux","arm64","{0}","ubuntu","default"]' ||
+          '["self-hosted","linux","amd64","{0}","gpu","runner-market-on-demand","{1}"]',
+          inputs.environment == 'staging' && 'vulcan-stg' || 'vulcan-production',
+          inputs.large_gpu && 'most-expensive' || 'default')) }}
     timeout-minutes: 360
     permissions:
       contents: read
@@ -65,18 +63,17 @@ jobs:
         with:
           python-version: "3.12"
       - name: Check model selection and install the Dataset Registry
-        shell: bash
+        id: selection
         run: scripts/prepare_reference_accuracy.sh
       - name: Assume the dataset reader role
         id: reader
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           aws-region: ${{ needs.config.outputs.dataset_aws_region }}
           role-to-assume: ${{ needs.config.outputs.dataset_reader_role_arn }}
           output-credentials: true
           output-env-credentials: false
       - name: Verify and unpack the pinned accuracy datasets
-        shell: bash
         env:
           AWS_ACCESS_KEY_ID: ${{ steps.reader.outputs.aws-access-key-id }}
           AWS_SECRET_ACCESS_KEY: ${{ steps.reader.outputs.aws-secret-access-key }}
@@ -85,20 +82,50 @@ jobs:
           AWS_DEFAULT_REGION: ${{ needs.config.outputs.dataset_aws_region }}
           SIMA_DATASET_S3_URI: s3://${{ needs.config.outputs.dataset_bucket }}
           REGISTRY_PYTHON: ${{ runner.temp }}/registry/bin/python
-          DATASET_CACHE: ${{ runner.temp }}/cache
+          # The CPU runner's root disk cannot hold the largest archive beside its unpacked copy.
+          DATASET_STORAGE: ${{ inputs.mode == 'datasets' && format('/mnt/nvme/reference-{0}-{1}', github.run_id, github.run_attempt) || runner.temp }}
           DATASET_LOCK: ${{ runner.temp }}/prepare.lock
-        run: scripts/unpack_benchmark_datasets.sh "models/$MODEL_ID" w4a16 "$RUNNER_TEMP/datasets" > "$RUNNER_TEMP/pins.jsonl"
+          PROFILE: ${{ steps.selection.outputs.profile }}
+        run: |
+          export DATASET_CACHE="$DATASET_STORAGE/cache"
+          scripts/unpack_benchmark_datasets.sh "models/$MODEL_ID" "$PROFILE" "$DATASET_STORAGE/datasets" > "$RUNNER_TEMP/pins.jsonl"
       - name: Record verified dataset pins
         run: jq -er '"Verified " + .name + " (" + .sha256 + ")"' "$RUNNER_TEMP/pins.jsonl" >> "$GITHUB_STEP_SUMMARY"
+      # Session policy removes every publisher capability except ONNX artifact metadata GET.
+      - name: Configure read-only conversion registry credentials
+        id: conversion-reader
+        if: inputs.mode != 'datasets' && steps.selection.outputs.source == 'onnx'
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          aws-region: ${{ needs.config.outputs.aws_region }}
+          role-to-assume: ${{ vars.VULCAN_ARTIFACT_REGISTRY_PUBLISHER_ROLE_ARN }}
+          role-session-name: models-reference-reader-${{ github.run_id }}
+          output-env-credentials: false
+          output-credentials: true
+          inline-session-policy: >-
+            {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"execute-api:Invoke","Resource":"arn:aws:execute-api:${{ needs.config.outputs.aws_region }}:*:*/*/GET/v1/runs/*/artifacts/onnx"}]}
+      - name: Prepare the same ONNX input as compilation
+        if: inputs.mode != 'datasets' && steps.selection.outputs.source == 'onnx'
+        env:
+          MODEL_REGISTRY_IAM_READ_API_URL: ${{ vars.VULCAN_ARTIFACT_REGISTRY_API_URL }}
+          MODEL_REGISTRY_READ_AWS_ACCESS_KEY_ID: ${{ steps.conversion-reader.outputs.aws-access-key-id }}
+          MODEL_REGISTRY_READ_AWS_SECRET_ACCESS_KEY: ${{ steps.conversion-reader.outputs.aws-secret-access-key }}
+          MODEL_REGISTRY_READ_AWS_SESSION_TOKEN: ${{ steps.conversion-reader.outputs.aws-session-token }}
+          AWS_REGION: ${{ needs.config.outputs.aws_region }}
+          REGISTRY_READ_API_URL: ${{ vars.VULCAN_ARTIFACT_REGISTRY_PUBLIC_READ_URL }}
+        run: |
+          "$RUNNER_TEMP/registry/bin/python" scripts/prepare_reference_graph.py "models/$MODEL_ID" "$RUNNER_TEMP/onnx" >> "$GITHUB_STEP_SUMMARY"
       - name: Install reference dependencies
         if: inputs.mode != 'datasets'
-        run: scripts/install_reference_dependencies.sh
+        env:
+          SOURCE: ${{ steps.selection.outputs.source }}
+        run: scripts/install_reference_dependencies.sh "$SOURCE"
       - name: Run the model's standalone baseline script
         if: inputs.mode != 'datasets'
-        shell: bash
         env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: scripts/run_reference_accuracy.sh
+          HF_TOKEN: ${{ steps.selection.outputs.source == 'huggingface' && secrets.HF_TOKEN || '' }}
+          SOURCE: ${{ steps.selection.outputs.source }}
+        run: scripts/run_reference_accuracy.sh "$SOURCE"
       - name: Save aggregate results only
         if: inputs.mode == 'score'
         uses: actions/upload-artifact@v7

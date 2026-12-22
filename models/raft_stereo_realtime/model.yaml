@@ -17,6 +17,7 @@ license:
 upstream:
   repository: https://github.com/princeton-vl/RAFT-Stereo
   revision: 6e93ed2169bd858dbb43033988563f3b0bb49506
+  paper_url: https://arxiv.org/abs/2109.07547
 
 resources:
   license:
@@ -78,8 +79,14 @@ performance: {}
 reference_metrics:
 # princeton-vl publishes no Scene Flow score for the realtime model, and the paper's ablations report only 1px error
 # for other configurations, so the reference is the FP32 ONNX on the package's own protocol.
-- origin: fp32_baseline
-  script: scripts/fp32_baseline_accuracy.py
-  dataset: {id: scene-flow, split: test}
-  conditions: FP32 ONNX from surgery.py on ONNX Runtime CPU, each 960x540 view ImageNet-normalized and padded to 544 rows by the graph, all 4,370 finalpass test pairs, pixels with true disparity above 0 and under 192
-  metrics: {epe: 0.8345, d1_all: 3.3486}
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: scene-flow
+    split: test
+  conditions: FP32 ONNX Runtime, 4370 samples, each 960x540 view joined and ImageNet-normalized
+    on the host in place of Neat's preset, pixels with true disparity above 0 and
+    under 192
+  metrics:
+    epe: 0.834505115602873
+    d1_all: 3.3485867289173226

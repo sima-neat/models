@@ -24,24 +24,29 @@ git fetch origin
 git switch -c feat/add-<model-id> origin/develop
 ```
 
-A typical new-model change contains:
+A typical ONNX contribution has the files below. For an LLM, VLM or Whisper, use
+`compile.sh` and follow the [deployment folder workflow](local-development.md#compile-an-llm-or-vlm-with-llima) instead.
 
 ```text
 models/<model-id>/README.md
 models/<model-id>/hero.png                          # required, the image the README opens with
 models/<model-id>/model.yaml                        # identity, builds, fidelity, accuracy, performance
-models/<model-id>/scripts/compile.py
-models/<model-id>/scripts/performance.py
+models/<model-id>/scripts/convert.py                # only with a declared conversion
+models/<model-id>/scripts/requirements-convert.txt  # required with convert.py
+models/<model-id>/scripts/surgery.py                # only when convert.py must rewrite the graph
+models/<model-id>/scripts/compile.py                # compile one build profile
+models/<model-id>/scripts/quantize.py               # the quantization settings compile.py uses
+models/<model-id>/scripts/calibration.py            # only when the recipe prepares calibration or fidelity samples
+models/<model-id>/scripts/inference.py              # the model class an application and both benchmarks use
+models/<model-id>/scripts/performance.py            # only with a performance declaration
 models/<model-id>/scripts/requirements-performance.txt # optional, with performance.py
 models/<model-id>/scripts/accuracy.py               # only with an accuracy declaration
 models/<model-id>/scripts/requirements-accuracy.txt # optional, with accuracy.py
-models/<model-id>/scripts/convert.py                # only with a declared conversion
-models/<model-id>/scripts/requirements-convert.txt  # required with convert.py
-models/<model-id>/scripts/surgery.py                # only when the recipe rewrites the graph
+models/<model-id>/scripts/baseline_accuracy.py      # with accuracy.py, scores the source model
 models/<model-id>/tests/tests.yaml                  # required, one entry per stage the model has
 models/<model-id>/tests/build/test_compile.py       # one test file per stage whose tests run
 models/<model-id>/tests/build/test_conversion.py    # only with convert.py
-models/<model-id>/tests/benchmark/test_performance.py
+models/<model-id>/tests/benchmark/test_performance.py # only with a performance declaration
 models/<model-id>/tests/benchmark/test_accuracy.py  # only with an accuracy declaration
 ```
 
@@ -114,10 +119,19 @@ fixture that must be committed anyway goes in `ALLOWED_FILES` in
 `tests/test_target_branch_checks.py`. Write a commit message that describes
 the model or lifecycle contract, not just the filenames.
 
+If `model.yaml` sets `compilation.source: conversion` and your change alters a
+conversion input, [publish the conversion](conversion-artifacts.md#publish-a-conversion)
+from the pushed branch. CI builds the published ONNX files, not your local ones.
+Until a matching conversion exists, planning stops with
+`no matching validated conversion`, and CI compiles no model on that branch.
+Rerun the failed workflow once the conversion is published. If you cannot
+start workflows in this repository, ask a maintainer to run the conversion.
+
 Open a pull request against `develop`. `Target Branch Checks` reruns
 validation on the merge result. It does not compile or measure the model.
-CI compiles, measures, and publishes after the merge, and
-authors do not invoke those publication steps themselves.
+CI compiles, measures, and publishes after each push to this repository,
+including the merge.
+Model authors do not invoke those publication steps themselves.
 
 ## Pull request description
 
@@ -131,11 +145,12 @@ can judge the change without running it:
   reruns](adding-a-model.md#9-know-what-a-change-reruns), then each other thing that can break.
 - **What changed:** for each change to a shared file, what was added, changed, or removed, what
   was there before, and why.
-- **One block per changed model:** the upstream source and revision, the license and its
-  redistribution terms, the components in run order, each graph rewrite with its reason, the
-  quantization and compiler options of each build profile, the variants, the accuracy dataset,
-  whether the result is judged against the measured baseline or a published score and where that
-  score comes from, and a table with each variant's performance and accuracy.
+- **One block per changed model:** the upstream source and revision, the research paper or
+  technical report or where you looked for one, the license and its redistribution terms,
+  the components in run order with a text diagram of the pipeline, each graph rewrite with
+  its reason, the quantization and compiler options of each build profile, the variants, the accuracy dataset, and a table with each variant's performance and accuracy. Give the reference used for
+  each dataset, if any, and its source. Use the measured baseline when available.
+  Only non-ONNX models can fall back to a published score for the evaluated split.
 - **Not verified:** each stage or check that did not run, and why.
 - **Tested locally:** which stages you ran for each build and whether each passed:
   compilation, MPK verification, the compile tests, performance, and accuracy.
@@ -158,18 +173,21 @@ provenance and are reserved for CI.
 
 A pull request runs `Target Branch Checks` on the merge result:
 
-- `ruff check .`
+- [Ruff lint for the repository and formatting for changed Python files](local-development.md#check-python-formatting)
 - the repository tests and each model's tests that need no stage output, which
   also validate the complete catalog and taxonomy, resolve the compiler pin,
   and reject the committed files described above
+- the pinned Neat Core commit
 - the `model-registry` package build
 - the model browser build and its checks
 - for a pull request into `main`, a check that `develop` has built and measured
-  everything `main` will show. It reads the registry and prints each missing build
-  or result. A maintainer re-runs it once those exist. It also fails while `develop`
-  or `main` still promotes a build of a profile that `model.yaml` no longer declares
-  as an on-demand build, and it names the branch to withdraw it on
-  ([withdraw a promoted build](model-promotion.md#withdraw-a-promoted-build)).
+  everything `main` will show and that every active automatic ONNX model passes
+  its regression tests. It reads the public registry without credentials and
+  prints each missing build, missing result, disabled or pending test, or
+  failing score. A maintainer re-runs it once those are resolved. It also fails
+  while `develop` or `main` still promotes a build of a profile that
+  `model.yaml` no longer declares as an on-demand build, and it names the branch
+  to withdraw it on ([withdraw a promoted build](model-promotion.md#withdraw-a-promoted-build)).
 
 A pull request also runs `PR Sanitization`. A pull request into `main` must come from
 `develop` or a `release-*` branch. Any other pull request must target `develop`,
@@ -188,12 +206,14 @@ For a model change, a passing pull request confirms that:
 
 It is **not** evidence that the recipe compiled, the MPK passed validation,
 fidelity or accuracy met a threshold, or the model ran on a DevKit. Those
-claims must come from your stated local results, or from CI after the merge.
+claims must come from your stated local results, or from the CI run of a push
+to your branch or of the merge.
 
 ## After merge: trusted staging automation
 
 The merge to `develop` starts the **Vulcan Model Orchestrator** workflow on the
-merged revision. You start nothing yourself. The workflow:
+merged revision. You start nothing yourself, unless a conversion is missing
+([publish a conversion](conversion-artifacts.md#publish-a-conversion)). The workflow:
 
 1. validates every model
 2. selects the models your change touched and the representative models
@@ -211,6 +231,9 @@ model with `build-on-demand: true` but compiles it only on request. See
 
 The workflow runs on every push to this repository, not only on a merge. When
 you push your branch here, CI compiles and benchmarks its changed builds too.
+On a feature branch it first runs the [Ruff
+checks](local-development.md#check-python-formatting). If one fails, the run
+stops before it plans any build. The pull request checks run Ruff separately.
 
 A merge never stops a run that is already working. When another merge to
 `develop` is still running, yours waits for it and then starts. When several
@@ -219,9 +242,12 @@ the ones it replaced. On your own branch, a newer push stops the running run
 and starts again, keeping the builds and results the stopped run published.
 
 Follow the run in the repository's Actions tab. Each build has its own compile
-job and benchmark jobs, grouped under the build's name. A successful compile
-does not by itself mean the benchmark succeeded, so check each build's
-benchmark jobs, then the model's page in the model browser.
+job and benchmark jobs, grouped under the build's name inside its batch,
+`Compile <k>/<n> (<first model> … <last model>)`, or
+`Benchmark <k>/<n> (<first model> … <last model>)` for a build the run reuses.
+Open the batch whose model range holds your model. A successful compile does
+not by itself mean the benchmark succeeded, so check each build's benchmark
+jobs, then the model's page in the model browser.
 
 When a stage fails:
 
@@ -231,10 +257,9 @@ When a stage fails:
 - A failed benchmark test still publishes its report, with test status
   `failed`, and then fails the run. Fix the script, or update `expected` in
   `tests/tests.yaml` when a reviewed change moved the value ([set up
-  `tests/tests.yaml`](adding-a-model.md#set-up-teststestsyaml)). When the new
-  value is more than 8% below the reference score, comment the profile out
-  instead ([comment out a variant far below its reference
-  score](adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)).
+  `tests/tests.yaml`](adding-a-model.md#set-up-teststestsyaml)). If a dataset's
+  primary accuracy metric fails the [reference check](adding-a-model.md#comment-out-a-variant-far-below-its-reference-score),
+  fix the profile or exclude it from release.
 - When the failure is not in your model's files, tell a maintainer.
 
 Each fix is a focused change to `model.yaml`, the recipe, or a script, with
@@ -280,23 +305,27 @@ afterwards. A pull request that must measure every model again sets
 
 `model-registry validate-models` checks the file. It accepts only the keys
 `scope` and `models`, and it rejects a repeated model ID, an unknown one, and a
-model with `build-on-demand: true`. It also fails when more than 256 compile
-invocations build without a request, because CI compiles each invocation in
-its own job and GitHub Actions runs at most 256 jobs of one matrix.
+model with `build-on-demand: true`. It also fails when more compile
+invocations build without a request than one CI run can carry. Tell a
+maintainer when your change reaches that limit.
 
 ## Review and merge expectations
 
 A model is ready to merge when the local qualification evidence is complete,
 the pull request checks pass, and reviewers accept the contract, licensing,
-ownership, test plan, and remaining gaps. A merge is not a release. CI still
-compiles and measures the merged revision, and
-[promotion](model-promotion.md) of a build-on-demand model is a separate
-reviewed step.
+ownership, test plan, and remaining gaps. A merge into `develop` is not a
+release. CI first builds and measures the merged revision and publishes it in
+the `develop` catalog. Customers see the `main` catalog, which takes those
+builds and results when a maintainer merges `develop` into `main`.
+[Promotion](model-promotion.md) of a build-on-demand model is a separate
+reviewed step for each catalog.
 
 Reviewers also check that:
 
 - a change to a model's scripts, inputs, or outputs updates that model's
   tests, `tests/tests.yaml`, README, and hero in the same pull request
+- the description links each changed expectation to its published DevKit
+  report and explains each skipped test with a tracking issue
 - the description states which stages the change reruns, following [what a
   change reruns](adding-a-model.md#9-know-what-a-change-reruns)
 - model-specific code is under `models/<model-id>/scripts/`, and shared code
@@ -306,8 +335,8 @@ If CI exposes a model-specific failure after the merge, update the recipe or
 `model.yaml` with reproducible evidence and tests. To withhold a build profile
 that does not work, comment it out in `model.yaml`, so that CI neither
 compiles nor benchmarks it. Do that only after the profile is proven unusable,
-not as a shortcut around an unresolved failure. A profile whose accuracy is
-more than 8% below its reference score counts as unusable, as [comment out a
+not as a shortcut around an unresolved failure. A profile whose primary accuracy metric is
+more than 8% worse than its reference score counts as unusable, as [comment out a
 variant far below its reference
 score](adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)
 describes.

@@ -7,9 +7,10 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from model_registry.conversion import conversion_fingerprint, conversion_outputs
+from model_registry.conversion import CONVERT_TOOLING, ONNX_GRAPH_TOOLING, conversion_fingerprint
 from model_registry.fingerprints import COMPILE_TOOLING, compile_fingerprint
-from model_registry.model import load_model
+from model_registry.model import conversion_outputs, load_model
+from model_utils.onnx_graph import validate_export
 
 # The pinned processor_config.json's feature extractor, which a local feature extractor is built from.
 FEATURE_EXTRACTOR = {
@@ -99,7 +100,7 @@ def test_conversion_publishes_only_complete_checked_outputs(tmp_path, model_dir,
             raise AssertionError("frontend mismatch")
 
     monkeypatch.setattr(convert, "prepare_model", export)
-    monkeypatch.setattr(convert, "check_upstream", upstream)
+    monkeypatch.setattr(convert, "compare_outputs", upstream)
     monkeypatch.setattr(convert, "write_application_files", application_files)
 
     if failure:
@@ -148,14 +149,16 @@ def test_reference_check_ignores_padding_and_advances_the_decoder_cache(load_scr
         return np.array(logits, np.float32), np.full((1, 1, 1, 1), 3), np.full((1, 1, 1, 1), 4)
 
     sessions = {"model": SimpleNamespace(run=lambda *_: [states]), "decoder": SimpleNamespace(run=decode)}
-    monkeypatch.setattr(surgery, "_session", sessions.__getitem__)
+    convert = load_script("convert")
+    helper = load_script("utils.convert_helpers")
+    monkeypatch.setattr(helper, "_session", sessions.__getitem__)
     paths = {"model": "model", "decoder": "decoder"}
 
     if mismatch:
         with pytest.raises(AssertionError, match="Not equal to tolerance"):
-            surgery.compare_with_reference(paths, reference, clip, steps)
+            convert.compare_with_reference(paths, reference, clip, steps, atol=convert.ATOL, rtol=convert.RTOL)
     else:
-        errors = surgery.compare_with_reference(paths, reference, clip, steps)
+        errors = convert.compare_with_reference(paths, reference, clip, steps, atol=convert.ATOL, rtol=convert.RTOL)
 
         assert errors == (0.0, 0.0)
         assert decoded == [0, 1]
@@ -203,8 +206,8 @@ def test_converted_graphs_and_runtime_files_match_the_pinned_checkpoint(
 
     assert converted.name == encoder_graph
     assert all(converted.with_name(name).is_file() for name in runtime_files)
-    surgery.validate_graph(converted, clip.input_shapes, {surgery.OUTPUT: clip.output_shape})
-    surgery.validate_graph(
+    validate_export(converted, clip.input_shapes, {surgery.OUTPUT: clip.output_shape})
+    surgery.validate_decoder(
         converted.with_name(decoder_graph),
         {name: shapes[name] for name in surgery.DECODER_INPUTS},
         {name: shapes[name] for name in surgery.DECODER_OUTPUTS},
@@ -230,6 +233,10 @@ def test_converted_graphs_and_runtime_files_match_the_pinned_checkpoint(
     [
         ("surgery.py", True, True),
         ("compile.py", False, True),
+        ("quantize.py", False, True),
+        ("utils/compile_helpers.py", False, True),
+        ("utils/convert_helpers.py", True, False),
+        ("inference.py", False, False),
         ("performance.py", False, False),
         ("accuracy.py", False, False),
     ],
@@ -240,7 +247,7 @@ def test_only_surgery_changes_both_graphs_and_the_build(tmp_path, model_dir, cha
         shutil.copytree(root / name, tmp_path / name)
     target = tmp_path / "models" / model_dir.name
     shutil.copytree(model_dir, target)
-    for name in COMPILE_TOOLING:
+    for name in (*COMPILE_TOOLING, CONVERT_TOOLING, ONNX_GRAPH_TOOLING):
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(root / name, tmp_path / name)
     model = load_model(target)

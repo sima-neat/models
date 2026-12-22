@@ -1,13 +1,4 @@
-"""Rebuild NetVLAD for the MLA from Patch-NetVLAD's checkpoint and export it.
-
-The rebuilt network keeps Patch-NetVLAD's VGG16 conv5_3 encoder, NetVLAD pooling and WPCA projection, and makes two
-exact rewrites the Model Compiler needs: it aggregates the soft-assigned residuals with one MatMul instead of a loop
-over the 64 clusters, and it scales the WPCA bias by the VLAD's norm instead of normalizing all 32768 values.
-
-convert.py calls prepare_model on the fetched checkpoint and checks the exported graph against Patch-NetVLAD's
-forward. compile.py compiles the published graph and imports the interface constants and the precision marks from
-here.
-"""
+"""Rebuild NetVLAD with MatMul pooling and scaled WPCA bias for the MLA and export ONNX for convert.py."""
 
 from __future__ import annotations
 
@@ -15,8 +6,8 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import onnx
-from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
+from model_registry.dependencies import onnx_opset_version
+from model_utils.onnx_graph import fold_constants
 
 IMAGE_HEIGHT, IMAGE_WIDTH = 480, 640
 FEATURE_DIM = 512
@@ -31,42 +22,26 @@ ENCODER_SCOPE = "/encoder/"
 NORM_EPS = 1e-12
 
 
-def validate_export(path: Path) -> None:
-    model = onnx.load(path, load_external_data=False)
-    onnx.checker.check_model(model)
-    require_onnx_opset_version(model)
-    values = [*model.graph.input, *model.graph.output]
-    if [value.name for value in values] != list(INTERFACE):
-        raise ValueError("Expected input image and output descriptor")
-    for value in values:
-        tensor = value.type.tensor_type
-        shape = [d.dim_value for d in tensor.shape.dim]
-        if tensor.elem_type != onnx.TensorProto.FLOAT or shape != INTERFACE[value.name]:
-            raise ValueError(f"Unexpected dtype or shape for {value.name}")
-    if any(tensor.data_location == onnx.TensorProto.EXTERNAL for tensor in model.graph.initializer):
-        raise ValueError("NetVLAD compiles from one self-contained ONNX file")
-    unfolded = sorted({node.op_type for node in model.graph.node} & {"Constant", "Shape"})
-    if unfolded:
-        raise ValueError(f"The export still computes static values with {unfolded}; fold it with onnxsim")
+def prepare_model(checkpoint: Path, output_dir: Path) -> Path:
+    import torch
 
-
-def fold_constants(path: Path) -> None:
-    """Fold the static values torch exports."""
-    from onnxsim import simplify
-
-    model, valid = simplify(
-        onnx.load(path),
-        perform_optimization=False,
-        overwrite_input_shapes={"image": INTERFACE["image"]},
-        dynamic_input_shape=False,
+    output = output_dir / "model.onnx"
+    encoder, pooling = load_netvlad(checkpoint)
+    torch.onnx.export(
+        build_netvlad(encoder, pooling),
+        (torch.zeros(INTERFACE["image"]),),
+        str(output),
+        input_names=["image"],
+        output_names=["descriptor"],
+        opset_version=onnx_opset_version(),
+        dynamo=False,
     )
-    if not valid:
-        raise RuntimeError("onnxsim could not validate the folded NetVLAD export")
-    onnx.save(model, path)
+    fold_constants(output, {"image": INTERFACE["image"]})
+
+    return output
 
 
 def build_encoder() -> Any:
-    """VGG16's features up to conv5_3, laid out as torchvision's so the checkpoint's encoder.N names load."""
     import torch
 
     layers = []
@@ -82,11 +57,10 @@ def build_encoder() -> Any:
 
 
 def load_netvlad(checkpoint: Path) -> tuple[Any, dict[str, np.ndarray]]:
-    """The checkpoint's encoder as a module, and its NetVLAD and WPCA tensors as float32 arrays."""
     import torch
 
     state = torch.load(checkpoint, map_location="cpu", weights_only=True)["state_dict"]
-    # The checkpoint stores WPCA in float64; upstream's float32 modules cast it when they load it, as this does.
+    # The checkpoint stores WPCA in float64. Upstream's float32 modules cast it when they load it, as this does.
     state = {name: value.float().contiguous() for name, value in state.items()}
     encoder = build_encoder()
     encoder.load_state_dict(
@@ -97,7 +71,6 @@ def load_netvlad(checkpoint: Path) -> tuple[Any, dict[str, np.ndarray]]:
 
 
 def build_netvlad(encoder: Any, pooling: dict[str, np.ndarray]) -> Any:
-    """Patch-NetVLAD's network with the residuals aggregated by one MatMul and the final normalization folded."""
     import torch
     import torch.nn.functional as F
 
@@ -134,61 +107,3 @@ def build_netvlad(encoder: Any, pooling: dict[str, np.ndarray]) -> Any:
             return normalize(projected, dim=1)
 
     return NetVLAD().eval()
-
-
-def annotate_int8_encoder(path: Path) -> dict[str, int]:
-    """Mark the VGG16 encoder's operations int8, except conv5_3, which returns to bfloat16.
-
-    AFE gives an AnnotatePrecision's precision to the operation producing its input, and each later operation takes
-    the precision its inputs share. So the per-cell normalization that reads conv5_3 inherits BF16 unmarked: a mark
-    on its ReduceL2 would split the ReduceL2, Clip and Div that AFE fuses into one L2Norm, and leave a Clip the MLA
-    compiler rejects. Returns the number of operations marked with each precision.
-    """
-    from onnx import helper
-
-    model = onnx.load(path)
-    encoder = [node for node in model.graph.node if node.name.startswith(ENCODER_SCOPE)]
-    marks = {node.name: "int8" for node in encoder[:-1]}
-    marks[encoder[-1].name] = "bfloat16"
-    nodes = []
-    for node in model.graph.node:
-        nodes.append(node)
-        if node.name in marks:
-            value = node.output[0]
-            node.output[0] = f"{value}/unannotated"
-            nodes.append(
-                helper.make_node(
-                    "AnnotatePrecision",
-                    [node.output[0]],
-                    [value],
-                    name=f"{node.name}/AnnotatePrecision",
-                    domain="ai.sima",
-                    precision=marks[node.name],
-                )
-            )
-    del model.graph.node[:]
-    model.graph.node.extend(nodes)
-    model.opset_import.append(helper.make_opsetid("ai.sima", 1))
-    onnx.checker.check_model(model)
-    onnx.save(model, path)
-    return {precision: list(marks.values()).count(precision) for precision in ("int8", "bfloat16")}
-
-
-def prepare_model(checkpoint: Path, output_dir: Path) -> Path:
-    """Export the rebuilt network as output_dir/model.onnx with its static values folded; return its path."""
-    import torch
-
-    output = output_dir / "model.onnx"
-    encoder, pooling = load_netvlad(checkpoint)
-    torch.onnx.export(
-        build_netvlad(encoder, pooling),
-        (torch.zeros(INTERFACE["image"]),),
-        str(output),
-        input_names=["image"],
-        output_names=["descriptor"],
-        opset_version=onnx_opset_version(),
-        dynamo=False,
-    )
-    fold_constants(output)
-    validate_export(output)
-    return output
