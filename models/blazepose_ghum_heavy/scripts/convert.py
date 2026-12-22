@@ -1,5 +1,5 @@
-"""Convert MediaPipe's BlazePose GHUM Heavy TFLite to ONNX with tf2onnx, check it against TFLite, and cut it to its
-landmark outputs with surgery.py."""
+"""Convert MediaPipe's BlazePose GHUM Heavy TFLite to ONNX with tf2onnx, check it against TFLite, and
+replace its channel Pads with surgery.py."""
 
 import shutil
 import subprocess
@@ -13,12 +13,11 @@ from model_registry.dependencies import onnx_opset_version
 from model_registry.model import conversion_outputs
 from model_utils.convert import fetch_source, parse_arguments
 from model_utils.onnx_graph import validate_export
-from surgery import INPUT, INPUT_SHAPE, SOURCE_OUTPUT_SHAPES, prepare_model
+from surgery import INPUT, INPUT_SHAPE, OUTPUT_SHAPES, OUTPUTS, prepare_model
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
 TFLITE = "pose_landmark_heavy.tflite"
-EXPORT_OUTPUTS = list(SOURCE_OUTPUT_SHAPES)
 # Largest ONNX-against-TFLite difference per output, at least three times what seeds 123-132 measured at the
 # manifest's opset: 0.012 px, 3e-8, 0.015, 0.002 and 2.7e-5 m.
 TOLERANCE = {"Identity": 0.04, "Identity_1": 1e-5, "Identity_2": 0.07, "Identity_3": 0.01, "Identity_4": 1e-4}
@@ -53,7 +52,7 @@ def name_constants(path):
 def compare_outputs(expected, actual):
     """Return each output's largest ONNX-against-TFLite difference, raising beyond its tolerance."""
     errors = {}
-    for name in EXPORT_OUTPUTS:
+    for name in OUTPUTS:
         if name not in expected or name not in actual:
             raise ValueError(f"Missing output {name}")
         np.testing.assert_allclose(actual[name], expected[name], rtol=0, atol=TOLERANCE[name], err_msg=name)
@@ -66,7 +65,7 @@ def export_tflite(source, export):
     converter = [sys.executable, "-m", "tf2onnx.convert", "--opset", str(onnx_opset_version())]
     subprocess.run([*converter, "--tflite", str(source), "--output", str(export)], check=True)
     name_constants(export)
-    validate_export(export, {INPUT: INPUT_SHAPE}, SOURCE_OUTPUT_SHAPES)
+    validate_export(export, {INPUT: INPUT_SHAPE}, OUTPUT_SHAPES)
 
 
 def compare_with_tflite(source, export):
@@ -78,13 +77,13 @@ def compare_with_tflite(source, export):
     interpreter.allocate_tensors()
     (image,) = interpreter.get_input_details()
     session = ort.InferenceSession(str(export), providers=["CPUExecutionProvider"])
-    errors = dict.fromkeys(EXPORT_OUTPUTS, 0.0)
+    errors = dict.fromkeys(OUTPUTS, 0.0)
     for seed in SEEDS:
         sample = np.random.RandomState(seed).uniform(0, 1, INPUT_SHAPE).astype(np.float32)
         interpreter.set_tensor(image["index"], sample)
         interpreter.invoke()
         expected = {item["name"]: interpreter.get_tensor(item["index"]) for item in interpreter.get_output_details()}
-        actual = dict(zip(EXPORT_OUTPUTS, session.run(EXPORT_OUTPUTS, {INPUT: sample}), strict=True))
+        actual = dict(zip(OUTPUTS, session.run(OUTPUTS, {INPUT: sample}), strict=True))
         for name, error in compare_outputs(expected, actual).items():
             errors[name] = max(errors[name], error)
     return errors
@@ -98,12 +97,12 @@ def convert(source, output_dir):
         export = Path(temporary) / "export.onnx"
         export_tflite(source, export)
         errors = compare_with_tflite(source, export)
-        # prepare_model checks the cut graph against this export, which matched the TFLite above.
-        cut_graph = prepare_model(export, Path(temporary) / "graphs")
-        shutil.move(cut_graph, output)
+        # prepare_model checks the rewritten graph against this export, which matched the TFLite above.
+        prepared = prepare_model(export, Path(temporary) / "graphs")
+        shutil.move(prepared, output)
     print(
         f"TFLite/ONNX check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}, largest errors {errors}, "
-        f"and the cut graph with the CPU sigmoid matched the export: {output}"
+        f"and the rewritten graph matched the export: {output}"
     )
     return output
 

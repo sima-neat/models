@@ -4,21 +4,11 @@ compile:
   run_tests: true
 accuracy:
   run_tests: true
-  expected:
-    w16a16:
-      coco-2017-val:
-        coco_keypoint_map: 0.2229
-        coco_keypoint_ap50: 0.4786
-        coco_keypoint_ap75: 0.1820
-        coco_keypoint_ap_medium: 0.2067
-        coco_keypoint_ap_large: 0.2526
-        coco_keypoint_ar: 0.3168
-        coco_keypoint_ar50: 0.5617
-        coco_keypoint_ar75: 0.3186
-        coco_keypoint_ar_medium: 0.2781
-        coco_keypoint_ar_large: 0.3700
+  expected: {}
+  pending:
+    w16a16: "Waiting for the first DevKit measurement with all five outputs. See #133."
 performance:
   run_tests: true
-  expected:
-    w16a16:
-      throughput_fps: 416.0
+  expected: {}
+  pending:
+    w16a16: "Waiting for the first DevKit measurement with all five outputs. See #133."

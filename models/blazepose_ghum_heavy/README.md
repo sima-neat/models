@@ -6,9 +6,9 @@
 
 BlazePose GHUM Heavy 3D finds 33 body landmarks in a crop of one person.
 Use it for fitness feedback, gesture analysis or markerless motion capture.
-It returns a pose score, landmark positions and visibility in the crop, and
-3D coordinates in meters relative to the hips. Your application must locate
-and crop each person first.
+It returns a pose score, landmark positions and visibility in the crop, 3D
+coordinates in meters relative to the hips, and a person mask. Your
+application must crop each person first.
 
 ## Inputs
 
@@ -26,15 +26,18 @@ Preprocessing:
 | Output | Size | Holds |
 |---|---|---|
 | `Identity` | 195 | 39 records of x, y, z, a visibility logit, and a landmark presence logit |
-| `pose_presence_logit` | 1 | the raw score for a person in the crop, before sigmoid |
+| `Identity_1` | 1 | the probability of a person in the crop |
+| `Identity_2` | 256×256×1 | a mask logit per input pixel |
+| `Identity_3` | 64×64×39 | a logit heatmap per record |
 | `Identity_4` | 117 | 39 records of x, y, and z in meters from the hip midpoint |
 
 Postprocessing:
 
-1. Apply sigmoid to `pose_presence_logit` on the CPU in float32. Keep the crop when the resulting probability is above 0.5.
-2. Keep the first 33 records of `Identity` and `Identity_4`, and drop records 33 to 38.
-3. Apply a sigmoid to each landmark's visibility and landmark presence logits.
-4. Map each landmark to the image: x to left + x × s / 256, y to top + y × s / 256, and z to z × s / 256. Before it, x and y are input pixels. z is depth from the hip midpoint, on about x's scale, smaller nearer the camera.
+1. Keep the crop when `Identity_1` is above 0.5.
+2. Keep the first 33 records of `Identity`, `Identity_3` and `Identity_4`.
+3. Apply a sigmoid to the visibility, landmark presence, mask and heatmap logits.
+4. Take the 7×7 heatmap cells around each landmark's (x / 4, y / 4). If one reaches 0.5, set x and y to 4 times their weighted mean position.
+5. Map each landmark to the image: x to left + x × s / 256, y to top + y × s / 256, and z to z × s / 256. Before it, x and y are input pixels. z is depth from the hip midpoint, on about x's scale, smaller nearer the camera.
 
 Landmarks, the person's left side first in each pair:
 

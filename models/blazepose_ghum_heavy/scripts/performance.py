@@ -22,8 +22,8 @@ IMAGES = "val2017"
 
 
 def load_inputs(dataset: Path) -> tuple[Path, np.ndarray]:
-    """One val2017 image with a labelled person, as accuracy scores, chosen with a fixed seed so every run measures
-    the same input, letterboxed into a 720p RGB frame."""
+    """One val2017 image with a labelled person, chosen with a fixed seed so every run measures the same input,
+    letterboxed into a 720p RGB frame."""
     coco = json.loads((dataset / ANNOTATIONS).read_text(encoding="utf-8"))
     labelled = sorted({annotation["image_id"] for annotation in coco["annotations"] if annotation["num_keypoints"]})
     if not labelled:
@@ -47,8 +47,8 @@ def benchmark(model: BlazeposeGhumHeavy, inputs: list[pyneat.Tensor], image_name
         workload=(
             f"{image_name} in a {FRAME_WIDTH}x{FRAME_HEIGHT} RGB frame, Neat preprocessing stretched to the "
             f"{model.INPUT_SIZE}x{model.INPUT_SIZE} model input and pixels / 255 (the whole frame, not a person crop), "
-            "raw landmark, pose logit and world landmark outputs (no Neat decoder handles them). Not timed: CPU image "
-            "decoding and 720p letterboxing, copying the outputs to NumPy, validating and decoding them."
+            "the five raw outputs (no Neat decoder handles them). Not timed: CPU image decoding and 720p letterboxing, "
+            "copying the outputs to NumPy, validating them, refining the landmarks with the heatmap and decoding."
         ),
     )
 

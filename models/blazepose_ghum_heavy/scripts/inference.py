@@ -37,6 +37,8 @@ class Pose:
     world_landmarks: np.ndarray
     # The probability that the image holds a person.
     score: float
+    # [256, 256] probabilities that each pixel of the resized image belongs to the person.
+    segmentation: np.ndarray
 
 
 class BlazeposeGhumHeavy:
@@ -46,10 +48,16 @@ class BlazeposeGhumHeavy:
     # Neat resizes images up to this wide and tall.
     MAX_SOURCE_SIDE = 4096
     # Identity holds 39 records of x, y, z, visibility logit and presence logit, and records 0 to 32 are the
-    # landmarks. The second output is the pose logit, and Identity_4 holds 39 world x, y, z records.
+    # landmarks. Then come the pose probability, the segmentation logits, one heatmap of logits per record, and 39
+    # world x, y, z records.
     RECORDS = 39
     LANDMARKS = 33
-    OUTPUT_SIZES = (RECORDS * 5, 1, RECORDS * 3)
+    HEATMAP_SIZE = 64
+    OUTPUT_SIZES = (RECORDS * 5, 1, INPUT_SIZE**2, HEATMAP_SIZE**2 * RECORDS, RECORDS * 3)
+    # MediaPipe's landmark refinement (tensors_to_pose_landmarks_and_segmentation.pbtxt): a 7x7 window, used when its
+    # highest probability reaches 0.5.
+    REFINE_WINDOW = 7
+    REFINE_CONFIDENCE = 0.5
     INFERENCE_TIMEOUT_MS = 120_000
 
     def __init__(
@@ -122,24 +130,46 @@ class BlazeposeGhumHeavy:
 
     @classmethod
     def pose(cls, outputs: Sequence[np.ndarray], width: int, height: int) -> Pose:
-        """Decode the three outputs for an image of width x height pixels."""
+        """Decode the five outputs for an image of width x height pixels, as MediaPipe does."""
         if tuple(output.size for output in outputs) != cls.OUTPUT_SIZES:
             raise RuntimeError(f"unexpected model outputs: {[output.shape for output in outputs]}")
         if not all(np.isfinite(output).all() for output in outputs):
             raise RuntimeError("model output contains non-finite values")
 
-        records = outputs[0].reshape(cls.RECORDS, 5)[: cls.LANDMARKS].astype(np.float64)
+        landmarks, score, segmentation, heatmap, world = outputs
+        records = landmarks.reshape(cls.RECORDS, 5)[: cls.LANDMARKS].astype(np.float64)
+        cls._refine(records, heatmap.reshape(cls.HEATMAP_SIZE, cls.HEATMAP_SIZE, cls.RECORDS))
         scale = np.array([width, height, width]) / cls.INPUT_SIZE
-        world = outputs[2].reshape(cls.RECORDS, 3)[: cls.LANDMARKS].astype(np.float64)
 
         return Pose(
             landmarks=records[:, :3] * scale,
             visibility=_sigmoid(records[:, 3]),
             presence=_sigmoid(records[:, 4]),
-            world_landmarks=world,
-            # Applied in FP32 on the CPU, so BF16 rounding near 1 does not tie the scores that rank people.
-            score=_sigmoid(np.asarray(outputs[1], dtype=np.float32)).item(),
+            world_landmarks=world.reshape(cls.RECORDS, 3)[: cls.LANDMARKS].astype(np.float64),
+            score=score.item(),
+            segmentation=_sigmoid(segmentation.reshape(cls.INPUT_SIZE, cls.INPUT_SIZE)),
         )
+
+    @classmethod
+    def _refine(cls, records: np.ndarray, heatmap: np.ndarray) -> None:
+        """Move each landmark's x and y to the probability-weighted mean of its heatmap around them."""
+        stride = cls.INPUT_SIZE / cls.HEATMAP_SIZE
+        reach = cls.REFINE_WINDOW // 2
+
+        for index, record in enumerate(records):
+            column, row = int(record[0] / stride), int(record[1] / stride)
+            # A landmark outside the image keeps its position.
+            if not (0 <= column < cls.HEATMAP_SIZE and 0 <= row < cls.HEATMAP_SIZE):
+                continue
+
+            top, left = max(0, row - reach), max(0, column - reach)
+            weights = _sigmoid(heatmap[top : row + reach + 1, left : column + reach + 1, index])
+            if weights.max() < cls.REFINE_CONFIDENCE:
+                continue
+
+            rows, columns = np.indices(weights.shape)
+            record[0] = (left + np.average(columns, weights=weights)) * stride
+            record[1] = (top + np.average(rows, weights=weights)) * stride
 
     @staticmethod
     def _find_mpk(model_package_dir: Path) -> Path:

@@ -69,13 +69,12 @@ numerical_fidelity:
   # cropped as accuracy.py crops, and the limits in tests/build/test_compile.py apply to them. Identity.visibility and
   # Identity.landmark_presence are the sigmoid of Identity's two logits for its 33 landmarks (compile.py).
   selection: {method: seeded_random_without_replacement, seed: 42, offset: 0, samples: 5}
-  # Compare the raw pose logit and the probability after the same FP32 sigmoid as in accuracy.py.
-  outputs: [Identity, pose_presence_logit, Identity_4, pose_presence_logit.probability, Identity.visibility, Identity.landmark_presence]
+  outputs: [Identity, Identity_1, Identity_2, Identity_3, Identity_4, Identity.visibility, Identity.landmark_presence]
 
 accuracy:
-  # MediaPipe scores its own single-person Yoga, Dance and HIIT validation sets. Each labelled COCO person is cropped
-  # from its box, not from MediaPipe's detector-placed, rotated square, and the package leaves out the heatmap
-  # refinement.
+  # MediaPipe scores its own Yoga, Dance and HIIT sets, with one person per image, 2 to 4 m from the camera. This scores
+  # the val2017 images that annotate exactly one person, at any distance, cropped from its box and not from MediaPipe's
+  # detector-placed, rotated square.
   datasets:
   - {id: coco-2017, variant: val, sha256: a40de1caf42b47c5a8976eb97efe3c83f3a41337c4d16d318eb15d65c293f2da, size_bytes: 898368520}
 
@@ -85,5 +84,5 @@ reference_metrics:
 - origin: baseline
   script: scripts/baseline_accuracy.py
   dataset: {id: coco-2017, split: val}
-  conditions: FP32 ONNX Runtime CPU, 2346 samples, each of the 6352 labelled non-crowd val2017 people cropped from its ground-truth box as a square 1.65 times its longer side, edge pixels repeated, resized to 256x256 in [0, 1]; scored by pose presence
-  metrics: {coco_keypoint_map: 0.2234, coco_keypoint_ap50: 0.4812, coco_keypoint_ap75: 0.1844, coco_keypoint_ar: 0.3199}
+  conditions: FP32 ONNX Runtime CPU, 921 samples, images that annotate exactly one person, cropped from its ground-truth box as a square 1.65 times its longer side, edge pixels repeated, resized to 256x256 in [0, 1]; landmarks refined with the heatmap; scored by pose presence
+  metrics: {coco_keypoint_map: 0.3601, coco_keypoint_ap50: 0.6416, coco_keypoint_ap75: 0.3568, coco_keypoint_ap_medium: 0.3855, coco_keypoint_ap_large: 0.3543, coco_keypoint_ar: 0.4659}

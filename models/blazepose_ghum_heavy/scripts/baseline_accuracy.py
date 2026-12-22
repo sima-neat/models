@@ -21,32 +21,32 @@ from model_report.accuracy import prefetched
 from surgery import INPUT, OUTPUTS
 
 CONDITIONS = (
-    f"each labelled non-crowd person cropped from its ground-truth box as a square {ROI_SCALE} times its longer "
-    f"side, edge pixels repeated, resized to {INPUT_SIZE}x{INPUT_SIZE} in [0, 1]; scored by pose presence"
+    f"images that annotate exactly one person, cropped from its ground-truth box as a square {ROI_SCALE} times its "
+    f"longer side, edge pixels repeated, resized to {INPUT_SIZE}x{INPUT_SIZE} in [0, 1]; landmarks refined with the "
+    "heatmap; scored by pose presence"
 )
 
 
 def predict(
     session: ort.InferenceSession, dataset: Path, ground_truth: accuracy.COCO, image_ids: list[int]
 ) -> list[dict]:
-    """Each scored person's COCO result, as accuracy.predict returns them for the MPK."""
+    """Each image's COCO result, as accuracy.predict returns them for the MPK."""
     coco = ground_truth.dataset
-    persons = accuracy.people(coco["annotations"], image_ids)
+    persons = accuracy.single_people(coco["annotations"])
     files = {record["id"]: record["file_name"] for record in coco["images"]}
     category_id = accuracy.person_category(ground_truth)
 
-    def load_crops(image_id: int) -> list[accuracy.Crop]:
-        return accuracy.read_crops(dataset / accuracy.IMAGES / files[image_id], persons[image_id])
+    def load_crop(image_id: int) -> accuracy.Crop:
+        return accuracy.read_crop(dataset / accuracy.IMAGES / files[image_id], persons[image_id])
 
     detections = []
-    with closing(prefetched(load_crops, image_ids)) as crops:
-        for image_id, squares in zip(image_ids, crops, strict=True):
-            for left, top, side, pixels in squares:
-                # The ONNX takes the crop channels-last, as the MPK does, with a batch axis.
-                image = pixels.astype(np.float32)[None] / np.float32(255)
-                pose = BlazeposeGhumHeavy.pose(session.run(OUTPUTS, {INPUT: image}), INPUT_SIZE, INPUT_SIZE)
-                detections.append(accuracy.detection(image_id, category_id, pose, left, top, side))
-    log(f"{len(image_ids)} images, {len(detections)} people")
+    with closing(prefetched(load_crop, image_ids)) as crops:
+        for image_id, (left, top, side, pixels) in zip(image_ids, crops, strict=True):
+            # The ONNX takes the crop channels-last, as the MPK does, with a batch axis.
+            image = pixels.astype(np.float32)[None] / np.float32(255)
+            pose = BlazeposeGhumHeavy.pose(session.run(OUTPUTS, {INPUT: image}), INPUT_SIZE, INPUT_SIZE)
+            detections.append(accuracy.detection(image_id, category_id, pose, left, top, side))
+    log(f"{len(image_ids)} images")
     return detections
 
 

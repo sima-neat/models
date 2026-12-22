@@ -81,7 +81,7 @@ def _keypoint_annotations(dataset: Path) -> dict:
 
 
 def labelled_people(dataset: Path) -> list[dict]:
-    """The cal2017 people accuracy.py would score, non-crowd with labelled keypoints, in annotation order."""
+    """The non-crowd cal2017 people with labelled keypoints, in annotation order."""
     coco = _keypoint_annotations(dataset)
     files = {image["id"]: image["file_name"] for image in coco["images"]}
     return [

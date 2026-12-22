@@ -28,15 +28,14 @@ from model_utils.compile import (
 )
 from model_utils.fidelity import write_fidelity_report
 from quantize import quantization_config
-from scores import pose_probability
 from sima_utils.data.data_generator import DataGenerator
-from surgery import INPUT, INPUT_SHAPE, OUTPUT_SHAPES, OUTPUTS, POSE_LOGIT
+from surgery import INPUT, INPUT_SHAPE, OUTPUT_SHAPES, OUTPUTS
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = "blazepose_ghum_heavy"
 COMPONENT_ID = "model"
 # What numerical fidelity compares the quantized graph with.
-REFERENCE = "Converted ONNX, cut to its landmark outputs by surgery.py (ONNX Runtime)"
+REFERENCE = "Converted ONNX, its channel Pads replaced by surgery.py (ONNX Runtime)"
 # Identity holds 39 records of x, y, z, visibility logit and landmark presence logit, and records 0 to 32 are the
 # landmarks. x and y rule Identity's cosine, which stays above 0.99 when every logit is negated, so fidelity also
 # compares the sigmoid of each logit channel of the landmarks on its own.
@@ -119,8 +118,6 @@ def fidelity_pairs(source: Path, quantized: Any, samples: np.ndarray) -> list[di
             name: (value, output.reshape(value.shape))
             for name, value, output in zip(OUTPUTS, expected, actual, strict=True)
         }
-        # Keep the error limit in probability units alongside the raw logit comparison.
-        pairs[f"{POSE_LOGIT}.probability"] = tuple(pose_probability(value) for value in pairs[POSE_LOGIT])
         scores = [landmark_scores(value) for value in pairs["Identity"]]
         compared.append(pairs | {name: (scores[0][name], scores[1][name]) for name in LANDMARK_SCORES})
     return compared

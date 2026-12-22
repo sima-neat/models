@@ -2,12 +2,12 @@
 
 See docs/getting-started.md for DevKit setup and commands.
 
-- Population: every non-crowd val2017 person with labelled keypoints, in the 2,346 images that hold one. --limit
-  draws images.
+- Population: the 921 val2017 images that annotate exactly one person, with labelled keypoints. BlazePose returns one
+  pose, and its model card puts several people in an image out of scope. --limit draws images.
 - Transform: on the CPU, each person is cropped from its ground-truth box as a square 1.65 times the box's longer
   side, edge pixels repeated, and resized bilinearly to 256x256 RGB (calibration.crop_square, crop_pixels). Neat
-  scales the crop's pixels to [0, 1]. The score leaves out person detection, the crop's rotation and the heatmap
-  refinement.
+  scales the crop's pixels to [0, 1]. The score leaves out person detection and the crop's rotation.
+- Decoding: inference.py's, with MediaPipe's heatmap refinement of the landmarks.
 - Metrics: COCOeval_faster keypoint AP and AR, with yolo26n_pose's settings, of the 17 COCO keypoints. They are the
   BlazePose landmarks in COCO_LANDMARKS (PoseLandmark in mediapipe/python/solutions/pose.py), mapped from the crop
   back to the image, each with its visibility probability, which COCO's keypoint similarity does not score. Each
@@ -49,8 +49,8 @@ except ModuleNotFoundError as error:
 
 ANNOTATIONS = "annotations/person_keypoints_val2017.json"
 IMAGES = "val2017"
-# Ultralytics' COCO-pose validation set: the val2017 images with at least one person whose keypoints are labelled.
-SCORED_IMAGES = 2346
+# The val2017 images that annotate exactly one person, with labelled keypoints.
+SCORED_IMAGES = 921
 # BlazePose's nose, left and right eye, ear, shoulder, elbow, wrist, hip, knee and ankle, in COCO's keypoint order.
 COCO_LANDMARKS = [0, 2, 5, 7, 8, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28]
 # Metric name in model.yaml -> COCOeval_faster stats_as_dict label. Keypoint scoring keeps the 20 highest-scoring
@@ -83,27 +83,32 @@ def load_dataset(dataset: Path, limit: int | None) -> tuple[COCO, list[int], int
 
 
 def scored_image_ids(ground_truth: COCO) -> list[int]:
-    """Return the images with at least one person whose keypoints are labelled."""
-    annotations = ground_truth.dataset["annotations"]
-    labelled = {annotation["image_id"] for annotation in annotations if annotation["num_keypoints"]}
-    if len(labelled) != SCORED_IMAGES:
-        raise SystemExit(f"expected {SCORED_IMAGES} images with labelled keypoints, found {len(labelled)}")
-    return sorted(labelled)
+    """Return the images that annotate exactly one person, with labelled keypoints."""
+    image_ids = sorted(single_people(ground_truth.dataset["annotations"]))
+    if len(image_ids) != SCORED_IMAGES:
+        raise SystemExit(f"expected {SCORED_IMAGES} images of one labelled person, found {len(image_ids)}")
+    return image_ids
 
 
-def people(annotations: list[dict], image_ids: list[int]) -> dict[int, list[dict]]:
-    """The scored people of each image: non-crowd person annotations with labelled keypoints."""
-    scored: dict[int, list[dict]] = {image_id: [] for image_id in image_ids}
+def single_people(annotations: list[dict]) -> dict[int, dict]:
+    """The one person of each image that annotates exactly one, with labelled keypoints, by image ID.
+
+    BlazePose returns one pose, and its model card puts several people in an image out of scope.
+    """
+    by_image: dict[int, list[dict]] = {}
     for annotation in annotations:
-        if annotation["image_id"] in scored and annotation["num_keypoints"] and not annotation["iscrowd"]:
-            scored[annotation["image_id"]].append(annotation)
-    return scored
+        by_image.setdefault(annotation["image_id"], []).append(annotation)
+    return {
+        image_id: persons[0]
+        for image_id, persons in by_image.items()
+        if len(persons) == 1 and persons[0]["num_keypoints"] and not persons[0]["iscrowd"]
+    }
 
 
-def read_crops(path: Path, persons: list[dict]) -> list[Crop]:
-    """Each person's square and its 256x256 uint8 crop, from one image read as RGB without EXIF rotation, as COCO is."""
-    image = decode_image(path.read_bytes())
-    return [(*square, crop_pixels(image, *square)) for square in (crop_square(person["bbox"]) for person in persons)]
+def read_crop(path: Path, person: dict) -> Crop:
+    """The person's square and its 256x256 uint8 crop, from an image read as RGB without EXIF rotation, as COCO is."""
+    square = crop_square(person["bbox"])
+    return *square, crop_pixels(decode_image(path.read_bytes()), *square)
 
 
 def detection(image_id: int, category_id: int, pose: Pose, left: float, top: float, side: float) -> dict[str, Any]:
@@ -128,23 +133,22 @@ def person_category(ground_truth: COCO) -> int:
 def predict(
     model: BlazeposeGhumHeavy, dataset: Path, ground_truth: COCO, image_ids: Sequence[int]
 ) -> tuple[list[dict[str, Any]], float]:
-    """Each scored person's COCO result, in image and annotation order, and the seconds the predictions took."""
+    """Each image's COCO result, in image order, and the seconds the predictions took."""
     coco = ground_truth.dataset
-    persons = people(coco["annotations"], list(image_ids))
+    persons = single_people(coco["annotations"])
     files = {record["id"]: record["file_name"] for record in coco["images"]}
     category_id = person_category(ground_truth)
-    total = sum(len(persons[image_id]) for image_id in image_ids)
 
-    def load_inputs(image_id: int) -> list[tuple[tuple[int, float, float, float], pyneat.Tensor]]:
-        crops = read_crops(dataset / IMAGES / files[image_id], persons[image_id])
-        return [((image_id, left, top, side), model.image_tensor(pixels)) for left, top, side, pixels in crops]
+    def load_input(image_id: int) -> tuple[tuple[int, float, float, float], pyneat.Tensor]:
+        left, top, side, pixels = read_crop(dataset / IMAGES / files[image_id], persons[image_id])
+        return (image_id, left, top, side), model.image_tensor(pixels)
 
     def collect() -> None:
         (image_id, left, top, side), sample = queue.pull()
         outputs = [output.to_numpy(copy=True) for output in sample.tensors]
         pose = model.pose(outputs, INPUT_SIZE, INPUT_SIZE)
         detections.append(detection(image_id, category_id, pose, left, top, side))
-        log_progress(len(detections), total, started, every=1000, unit="crops")
+        log_progress(len(detections), len(image_ids), started)
 
     detections: list[dict[str, Any]] = []
     options = pyneat.RunOptions()
@@ -152,19 +156,18 @@ def predict(
 
     started = time.monotonic()
     with RunnerQueue(model.model, options, timeout_ms=model.INFERENCE_TIMEOUT_MS) as queue:
-        with closing(prefetched(load_inputs, list(image_ids))) as inputs:
-            for crops in inputs:
-                for item, tensor in crops:
-                    if queue.full:
-                        collect()
-                    queue.push(tensor, item)
+        with closing(prefetched(load_input, list(image_ids))) as inputs:
+            for item, tensor in inputs:
+                if queue.full:
+                    collect()
+                queue.push(tensor, item)
 
         queue.close_input()
         while queue.in_flight:
             collect()
 
-    if len(detections) != total:
-        raise RuntimeError(f"scored {len(detections)} of {total} people")
+    if len(detections) != len(image_ids):
+        raise RuntimeError(f"scored {len(detections)} of {len(image_ids)} images")
 
     return detections, time.monotonic() - started
 
@@ -210,7 +213,6 @@ def main(argv: list[str] | None = None) -> int:
         evaluated_samples=len(image_ids),
         available_samples=available,
         details={
-            "people": len(detections),
             "inference_seconds": round(inference_seconds, 1),
             "distinct_pose_scores": len(set(scores)),
             "pose_scores_at_one": scores.count(1.0),

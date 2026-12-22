@@ -21,9 +21,7 @@ def converter(load_script: Callable[[str], ModuleType]) -> ModuleType:
 @pytest.mark.parametrize("case", ["valid", "missing", "shape", "nan", "world_landmarks"])
 def test_output_agreement(case, converter: ModuleType):
     rng = np.random.RandomState(0)
-    expected = {
-        name: rng.uniform(-1, 1, shape).astype(np.float32) for name, shape in converter.SOURCE_OUTPUT_SHAPES.items()
-    }
+    expected = {name: rng.uniform(-1, 1, shape).astype(np.float32) for name, shape in converter.OUTPUT_SHAPES.items()}
     actual = {name: value + 1e-6 for name, value in expected.items()}
     if case == "missing":
         del actual["Identity_4"]
@@ -44,7 +42,7 @@ def test_output_agreement(case, converter: ModuleType):
 @pytest.mark.parametrize("case", ["valid", "opset", "order", "dtype", "shape"])
 def test_fixed_onnx_interface(tmp_path, case, converter: ModuleType):
     helper = onnx.helper
-    inputs, outputs = {converter.INPUT: converter.INPUT_SHAPE}, converter.SOURCE_OUTPUT_SHAPES
+    inputs, outputs = {converter.INPUT: converter.INPUT_SHAPE}, converter.OUTPUT_SHAPES
     values = [
         helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape)
         for name, shape in {**inputs, **outputs}.items()
@@ -132,7 +130,7 @@ def test_conversion_uses_the_declared_graph_name(
     assert output.is_file()
 
 
-def test_converted_graph_is_cut_to_the_three_landmark_outputs(
+def test_converted_graph_keeps_the_five_outputs_without_channel_pads(
     converted: Path, load_script: Callable[[str], ModuleType]
 ):
     surgery = load_script("surgery")
