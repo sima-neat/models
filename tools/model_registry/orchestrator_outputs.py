@@ -50,15 +50,16 @@ def plan_outputs(plan: dict[str, Any]) -> tuple[str, dict[str, str], list[str]]:
             if entry.get("target") == BENCHMARK_TARGET
         ]
     }
-    candidates = sorted(
-        {
-            (entry["build_profile_id"], entry["model_id"])
-            for entry in compile_matrix["include"]
-            if entry.get("build_on_demand") and entry.get("runner_script") != LLIMA_RUNNER_SCRIPT
-        }
-    )
+    candidates: dict[tuple[str, str], list[str]] = {}
+    for entry in compile_matrix["include"]:
+        if entry.get("build_on_demand") and entry.get("runner_script") != LLIMA_RUNNER_SCRIPT:
+            key = (entry["model_id"], entry["build_profile_id"])
+            candidates.setdefault(key, []).append(entry["compile_invocation_id"])
     candidate_matrix = {
-        "include": [{"model_id": model_id, "build_profile_id": profile_id} for profile_id, model_id in candidates]
+        "include": [
+            {"model_id": model_id, "build_profile_id": profile_id, "invocations": invocations}
+            for (model_id, profile_id), invocations in sorted(candidates.items())
+        ]
     }
     compile_count = len(compile_matrix["include"])
     benchmark_count = len(benchmark_matrix["include"])

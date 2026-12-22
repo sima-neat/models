@@ -118,9 +118,25 @@ def test_every_push_runs_so_every_branch_revision_gets_a_catalog() -> None:
     assert "push" in on and not on["push"]
 
 
-def test_build_environment_is_owned_by_vulcan_env() -> None:
+# A push has no inputs, so it always runs in the repository's VULCAN_ENV.
+ENVIRONMENT = "${{ inputs.environment != 'default' && inputs.environment || vars.VULCAN_ENV }}"
+
+
+@pytest.mark.parametrize(
+    ("choice", "expected"),
+    [("", "production"), ("default", "production"), ("staging", "staging"), ("production", "production")],
+)
+def test_only_a_dispatch_choice_overrides_vulcan_env(choice, expected) -> None:
+    environment = load(WORKFLOW)["on"]["workflow_dispatch"]["inputs"]["environment"]
+    assert environment["default"] == "default"
+    assert environment["options"] == ["default", "staging", "production"]
+    values = {"inputs.environment": choice, "vars.VULCAN_ENV": "production"}
+    assert evaluate(ENVIRONMENT[3:-3], values) == expected
+
+
+def test_dispatch_inputs() -> None:
     inputs = load(WORKFLOW)["on"]["workflow_dispatch"]["inputs"]
-    assert set(inputs) == {"models", "profiles", "components", "base_branch", "force_rebuild_all"}
+    assert set(inputs) == {"environment", "models", "profiles", "components", "base_branch", "force_rebuild_all"}
     assert inputs["force_rebuild_all"]["type"] == "boolean"
 
 
@@ -128,9 +144,9 @@ def test_build_environment_is_owned_by_vulcan_env() -> None:
 def test_environment_selection_and_runner_mapping(tmp_path, environment) -> None:
     workflow = load(WORKFLOW)
     resolve = step(workflow["jobs"]["select"], "Resolve Vulcan environment")
-    assert resolve["env"]["REQUESTED_ENVIRONMENT"] == "${{ vars.VULCAN_ENV }}"
-    assert "${{ vars.VULCAN_ENV }}" in workflow["run-name"]
-    assert "${{ vars.VULCAN_ENV }}" in workflow["concurrency"]["group"]
+    assert resolve["env"]["REQUESTED_ENVIRONMENT"] == ENVIRONMENT
+    assert ENVIRONMENT in workflow["run-name"]
+    assert ENVIRONMENT in workflow["concurrency"]["group"]
     output = tmp_path / "outputs"
     result = subprocess.run(
         ["bash", "-c", resolve["run"]],
@@ -932,10 +948,13 @@ def test_native_candidates_are_not_published_again_by_the_multi_invocation_job()
         "build_on_demand": True,
         "runner_script": "scripts/run_model_compilation.sh",
     }
-    compile_matrix = {"include": [native, generic, generic, {**generic, "build_on_demand": False}]}
+    entries = [{**generic, "compile_invocation_id": name} for name in ("encoder", "decoder")]
+    compile_matrix = {"include": [native, *entries, {**generic, "build_on_demand": False}]}
     _, outputs, _ = plan_outputs({"conversion_sources": {}, "compile": compile_matrix, "benchmark": {"include": []}})
 
-    assert json.loads(outputs["candidate_matrix"]) == {"include": [{"model_id": "vision", "build_profile_id": "w8a8"}]}
+    assert json.loads(outputs["candidate_matrix"]) == {
+        "include": [{"model_id": "vision", "build_profile_id": "w8a8", "invocations": ["encoder", "decoder"]}]
+    }
     assert outputs["candidate_count"] == "1"
 
 
@@ -1505,7 +1524,7 @@ def test_self_hosted_compile_holds_no_publication_credentials() -> None:
 
     assert compile_job["permissions"] == {"contents": "read", "id-token": "write"}
     credentials = step(compile_job, "Configure read-only conversion registry credentials")
-    assert credentials["if"] == "${{ inputs.vulcan_environment == 'production' && inputs.conversion_sources != '{}' }}"
+    assert credentials["if"] == "${{ inputs.conversion_sources != '{}' }}"
     assert credentials["with"]["output-env-credentials"] == "false"
     assert credentials["with"]["output-credentials"] == "true"
     compile_env = step(compile_job, "Compile the invocation with its model's compile script")["env"]
@@ -1522,9 +1541,7 @@ def test_self_hosted_compile_holds_no_publication_credentials() -> None:
             "Resource": "arn:aws:execute-api:${{ inputs.aws_region }}:*:*/*/GET/v1/runs/*/artifacts/onnx",
         }
     ]
-    assert compile_job["env"]["MODEL_REGISTRY_IAM_READ_API_URL"] == (
-        "${{ inputs.vulcan_environment == 'production' && vars.VULCAN_ARTIFACT_REGISTRY_API_URL || '' }}"
-    )
+    assert compile_job["env"]["MODEL_REGISTRY_IAM_READ_API_URL"] == ("${{ vars.VULCAN_ARTIFACT_REGISTRY_API_URL }}")
     assert "${{ secrets." not in text
     for item in compile_job["steps"]:
         run = item.get("run", "")
@@ -1546,7 +1563,9 @@ def test_conversion_fetch_steps_receive_isolated_reader_credentials() -> None:
         }
         assert step(compile_job, name).get("env", {}) == expected
     # Dataset downloads must keep the runner's default AWS credential chain.
-    for env in [compile_job["env"], *(item.get("env", {}) for item in compile_job["steps"])]:
+    upload = step(compile_job, "Upload compiler output privately")
+    assert upload["env"]["AWS_SESSION_TOKEN"] == "${{ steps.transfer.outputs.aws-session-token }}"
+    for env in [compile_job["env"], *(item.get("env", {}) for item in compile_job["steps"] if item != upload)]:
         assert not {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"} & env.keys()
 
 
@@ -1594,7 +1613,7 @@ def test_compile_script_runs_in_activated_model_compiler_shell() -> None:
             "Compile the invocation with its model's compile script",
             "Verify every MPK and record its provenance",
             "Test the build with its model's compile tests",
-            "Retain the complete compiler output",
+            "Upload compiler output privately",
         )
     ]
     assert order == sorted(order)
@@ -1606,9 +1625,10 @@ def test_compile_tests_check_the_build_before_its_publication() -> None:
     script = step(compile_job, "Test the build with its model's compile tests")["run"]
 
     assert step_index(compile_job, "Test the build with its model's compile tests") < step_index(
-        compile_job, "Retain the complete compiler output"
+        compile_job, "Upload compiler output privately"
     )
-    assert "if" not in step(compile_job, "Retain the complete compiler output")
+    assert not any(item.get("uses", "").startswith("actions/upload-artifact") for item in compile_job["steps"])
+    assert "if" not in step(compile_job, "Upload compiler output privately")
     assert workflow["jobs"]["publish"]["needs"] == "compile"
     # pytest is installed before compiling, and only the test step puts it on PYTHONPATH.
     install = step(compile_job, "Install pytest for the model's compile tests")["run"]
@@ -1686,7 +1706,7 @@ def test_every_component_mpk_records_runner_and_input_provenance() -> None:
 def test_build_publication_runner_and_steps(runner_script: str, runner_environment: str) -> None:
     jobs = load(BUILD_WORKFLOW)["jobs"]
     compile_job, publish = jobs["compile"], jobs["publish"]
-    upload = step(compile_job, "Retain the complete compiler output")
+    upload = step(compile_job, "Upload compiler output privately")
     download = step(publish, "Download this compiler output")
 
     assert publish["needs"] == "compile"
@@ -1708,21 +1728,25 @@ def test_build_publication_runner_and_steps(runner_script: str, runner_environme
     )
     assert publish["permissions"] == {"actions": "write", "contents": "read", "id-token": "write"}
     assert publish["outputs"] == {"package_count": "${{ steps.packages.outputs.count }}"}
-    assert upload["with"]["name"].startswith("compiler-output-")
-    assert download["with"]["name"] == upload["with"]["name"]
+    assert "compiler_transfer upload" in upload["run"]
+    assert "compiler_transfer download" in download["run"]
+    assert "if" not in download
     assert "continue-on-error" not in download
     verify = step(publish, "Verify the complete component set")["run"]
     assert "validate-compile-outputs" in verify
     assert "compile-result.json" in verify
     credentials = step(publish, "Configure artifact-registry publisher credentials")
-    assert credentials["with"]["role-to-assume"] == "${{ vars.VULCAN_ARTIFACT_REGISTRY_PUBLISHER_ROLE_ARN }}"
+    assert credentials["with"]["role-to-assume"] == (
+        "${{ github.ref == 'refs/heads/develop' && vars.VULCAN_ARTIFACT_REGISTRY_DEVELOP_PUBLISHER_ROLE_ARN "
+        "|| vars.VULCAN_ARTIFACT_REGISTRY_PUBLISHER_ROLE_ARN }}"
+    )
     assert "model-registry publish" in step(publish, "Publish the complete component set")["run"]
     order = [
         step_index(publish, name)
         for name in (
+            "Configure artifact-registry publisher credentials",
             "Download this compiler output",
             "Verify the complete component set",
-            "Configure artifact-registry publisher credentials",
             "Publish the complete component set",
             "Assemble the packages this build completes",
             "Publish the finalized packages",
@@ -1854,9 +1878,11 @@ def test_candidates_join_every_invocation_and_never_promote_catalog() -> None:
     assert job["runs-on"] == "ubuntu-latest"
     assert job["environment"] == "${{ needs.select.outputs.vulcan_environment }}"
     steps = job["steps"]
-    download = next(item for item in steps if item.get("uses") == "actions/download-artifact@v7")
-    assert download["with"]["pattern"].endswith("-${{ matrix.build_profile_id }}-*")
-    assert not download["with"].get("merge-multiple", False)
+    collect = step(job, "Collect compiler invocations privately")
+    assert "compiler_transfer collect" in collect["run"]
+    assert "if" not in collect
+    assert collect["env"]["INVOCATIONS"] == "${{ toJSON(matrix.invocations) }}"
+    assert "compiler-output-" not in yaml.safe_dump(steps)
     text = "\n".join(item.get("run", "") for item in steps)
     assert "model-registry publish-candidate" in text
     assert "model-registry publish-branch-deployment" in text

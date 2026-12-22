@@ -119,6 +119,7 @@ def test_builds_author_wheel_and_vulcan_payload(tmp_path: Path) -> None:
             "promotions",
             "neat_core",
             "catalog_selection",
+            "compiler_transfer",
             "orchestrator_outputs",
         )
         for ci_module in ci_modules:
