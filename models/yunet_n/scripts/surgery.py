@@ -1,18 +1,17 @@
-"""Expose YuNet's 12 raw head maps: cut each output before upstream's flattening Transpose and Reshape.
-
-Upstream ends every head with Conv -> Transpose(0, 2, 3, 1) -> Reshape([1, -1, C]), and the cls and obj heads with a
-Sigmoid after that. The cut graph ends each head at its Conv (bbox, kps) or at a Sigmoid of it (cls, obj), in NCHW.
-The MLA returns these maps channels-last, so reshaping a returned map to [1, H*W, C] gives back the upstream output
-exactly: the Sigmoid is elementwise, and the Transpose and Reshape only move values.
-"""
+"""Expose YuNet's 12 raw head maps: cut each output before upstream's flattening Transpose and Reshape."""
 
 from pathlib import Path
 
 import onnx
-from calibration import HEADS, IMAGE_SIZE, OUTPUTS, STRIDES
 from onnx import helper
 
 INPUT = "input"
+IMAGE_SIZE = 640
+# The 12 head maps, in output order: each head at strides 8, 16 and 32 with its channels (face and object scores, box
+# offsets, five landmarks as (x, y) offsets).
+STRIDES = (8, 16, 32)
+HEADS = {"cls": 1, "obj": 1, "bbox": 4, "kps": 10}
+OUTPUTS = [f"{head}_{stride}" for head in HEADS for stride in STRIDES]
 INPUT_SHAPE = [1, 3, IMAGE_SIZE, IMAGE_SIZE]
 SOURCE_OUTPUT_SHAPES = {
     f"{head}_{stride}": [1, (IMAGE_SIZE // stride) ** 2, channels]
@@ -55,6 +54,10 @@ def prepare_model(source: Path, output_dir: Path) -> Path:
     _require(_shapes(graph.output) == SOURCE_OUTPUT_SHAPES, f"outputs {_shapes(graph.output)}")
     producers = {name: node for node in graph.node for name in node.output}
     removed, sigmoids = set(), []
+    # Upstream ends every head with Conv -> Transpose(0, 2, 3, 1) -> Reshape([1, -1, C]), cls and obj with a Sigmoid
+    # after that. Each cut head ends at its Conv, or a Sigmoid of it, in NCHW. The MLA returns it channels-last, so a
+    # reshape to [1, H*W, C] gives back the upstream output exactly: the Sigmoid is elementwise, and the Transpose and
+    # Reshape only move values.
     for name in OUTPUTS:
         chain, conv = _tail(producers, name)
         scored = name.split("_")[0] in ("cls", "obj")

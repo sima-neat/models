@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-import argparse
-import json
+from collections import deque
 from collections.abc import Callable
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -12,166 +11,319 @@ import pytest
 from model_registry.model_tests import measured_shortfalls
 
 
-def test_decode_places_a_cell_as_facedetectoryn_does(
-    load_script: Callable[[str], ModuleType], yunet_empty_maps: Callable[[ModuleType], dict[str, np.ndarray]]
-) -> None:
-    accuracy = load_script("accuracy")
-    maps = yunet_empty_maps(accuracy)
-    # Stride 16, row 3, column 5: cell 3 * 40 + 5.
-    cell = 3 * 40 + 5
-    maps["cls_16"][cell], maps["obj_16"][cell] = 0.81, 0.64
-    maps["bbox_16"][cell] = [0.5, 0.25, np.log(2.0), np.log(3.0)]
-    maps["kps_16"][cell] = [0.5, 0.5, 1, 1, 2, 2, 3, 3, -1, -1]
+def _wider_face_truth() -> list:
+    """Two WIDER FACE images: three faces the hard subset scores (one also easy), and one image without faces."""
+    faces = np.array([[10, 10, 40, 40], [100, 100, 20, 20], [200, 50, 30, 30]], float)
+    keep = {"easy": np.array([1]), "medium": np.array([1, 2]), "hard": np.array([1, 2, 3])}
+    empty = {setting: np.zeros(0, int) for setting in ("easy", "medium", "hard")}
+    return [("0--Parade", "a", faces, keep), ("0--Parade", "b", np.zeros((0, 4)), empty)]
 
-    boxes, scores, landmarks = accuracy.decode(maps)
 
-    index = 6400 + cell
+def _heads(model: Any, faces: dict[tuple[int, int], tuple[float, list[float]]] | None = None) -> list[np.ndarray]:
+    """The 12 channels-last head maps with a face of the given score and box offsets at each (stride, cell)."""
+    maps = {
+        (head, stride): np.zeros((1, model.INPUT_SIZE // stride, model.INPUT_SIZE // stride, channels), np.float32)
+        for head, channels in model.HEADS.items()
+        for stride in model.STRIDES
+    }
+    for (stride, cell), (score, box) in (faces or {}).items():
+        grid = model.INPUT_SIZE // stride
+        row, column = divmod(cell, grid)
+        maps["cls", stride][0, row, column] = maps["obj", stride][0, row, column] = score
+        maps["bbox", stride][0, row, column] = box
+    return [maps[head, stride] for head in model.HEADS for stride in model.STRIDES]
+
+
+class _Tensor:
+    def __init__(self, array: np.ndarray) -> None:
+        self.array = array
+
+    def to_numpy(self, copy: bool) -> np.ndarray:
+        return self.array.copy()
+
+
+class _Enum:
+    def __getattr__(self, member: str) -> str:
+        return member
+
+
+def _pyneat(heads_for: Callable[[np.ndarray], list[np.ndarray]]) -> SimpleNamespace:
+    """PyNeat with a runner that answers each frame with heads_for(frame), synchronously or through push and pull."""
+
+    class Runner:
+        def __init__(self) -> None:
+            self.pending: deque[np.ndarray] = deque()
+
+        def run(self, tensors: list[np.ndarray], timeout_ms: int) -> list[_Tensor]:
+            return [_Tensor(head) for head in heads_for(tensors[0])]
+
+        def push(self, tensors: list[np.ndarray]) -> bool:
+            self.pending.append(tensors[0])
+            return True
+
+        def pull(self, timeout_ms: int) -> SimpleNamespace:
+            return SimpleNamespace(tensors=self.run([self.pending.popleft()], timeout_ms))
+
+        def close_input(self) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    class Model:
+        def __init__(self, path: str, options: Any) -> None:
+            self.options = options
+
+        def build(self, tensors: list[np.ndarray], run_options: Any = None) -> Runner:
+            return Runner()
+
+    def options() -> SimpleNamespace:
+        steps = {name: SimpleNamespace() for name in ("resize", "color_convert", "normalize")}
+        return SimpleNamespace(preprocess=SimpleNamespace(**steps))
+
+    return SimpleNamespace(
+        Model=Model,
+        ModelOptions=options,
+        RunOptions=SimpleNamespace,
+        Tensor=SimpleNamespace(from_numpy=lambda array, **options: array.copy()),
+        **{name: _Enum() for name in ("AutoFlag", "InputKind", "PixelFormat", "PreprocessColorFormat", "ResizeMode")},
+    )
+
+
+def _write_image(path: Path, width: int, height: int) -> Path:
+    import cv2
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    assert cv2.imwrite(str(path), np.full((height, width, 3), 100, np.uint8))
+    return path
+
+
+def _package(tmp_path: Path) -> Path:
+    package = tmp_path / "package"
+    package.mkdir()
+    (package / "yunet_n_w8a8_mpk.tar.gz").touch()
+    return package
+
+
+def test_decode_places_a_cell_as_facedetectoryn_does(load_script: Callable[[str], ModuleType]) -> None:
+    model = load_script("inference").YunetN
+    # Stride 16, row 3, column 5.
+    heads = _heads(model, {(16, 3 * 40 + 5): (0.0, [0.5, 0.25, np.log(2.0), np.log(3.0)])})
+    heads[1][0, 3, 5], heads[4][0, 3, 5] = 0.81, 0.64
+    heads[10][0, 3, 5] = [0.5, 0.5, 1, 1, 2, 2, 3, 3, -1, -1]
+
+    faces = model.decode(heads)
+
     # Centre (5.5, 3.25) cells, size 2 x 3 cells, at 16 pixels per cell.
-    np.testing.assert_allclose(boxes[index], [5.5 * 16 - 16, 3.25 * 16 - 24, 32, 48], rtol=1e-6)
-    assert scores[index] == pytest.approx(np.sqrt(0.81 * 0.64))
-    np.testing.assert_allclose(landmarks[index], [[88, 56], [96, 64], [112, 80], [128, 96], [64, 32]])
-    assert scores.shape == (6400 + 1600 + 400,) and np.count_nonzero(scores) == 1
+    np.testing.assert_allclose(faces.boxes, [[5.5 * 16 - 16, 3.25 * 16 - 24, 32, 48]], rtol=1e-6)
+    np.testing.assert_allclose(faces.scores, [np.sqrt(0.81 * 0.64)], rtol=1e-6)
+    np.testing.assert_allclose(faces.landmarks, [[[88, 56], [96, 64], [112, 80], [128, 96], [64, 32]]])
 
 
-def test_detections_return_to_image_pixels_through_the_letterbox(
-    load_script: Callable[[str], ModuleType], yunet_empty_maps: Callable[[ModuleType], dict[str, np.ndarray]]
+def test_decode_keeps_the_best_of_overlapping_faces_and_drops_low_scores(
+    load_script: Callable[[str], ModuleType],
 ) -> None:
-    accuracy = load_script("accuracy")
-    maps = yunet_empty_maps(accuracy)
-    cell = 20 * 80 + 40
-    maps["cls_8"][cell] = maps["obj_8"][cell] = 0.9
-    maps["bbox_8"][cell] = [0.0, 0.0, np.log(4.0), np.log(4.0)]
+    model = load_script("inference").YunetN
+    box = [0.0, 0.0, np.log(4.0), np.log(4.0)]
+    # Two neighbouring cells find the same 32-pixel face, and a third, far away, scores under the threshold.
+    heads = _heads(model, {(8, 20 * 80 + 40): (0.6, box), (8, 20 * 80 + 41): (0.9, box), (8, 0): (0.2, box)})
 
-    # A 1024x768 image fits the input at gain 0.625 with 80 rows of padding above it.
-    (row,) = accuracy.detect(maps, 1024, 768)
+    faces = model.decode(heads)
 
-    np.testing.assert_allclose(row, [(320 - 16) / 0.625, (160 - 16 - 80) / 0.625, 51.2, 51.2, 0.9], atol=1e-9)
+    np.testing.assert_allclose(faces.scores, [0.9])
+    np.testing.assert_allclose(faces.boxes, [[41 * 8 - 16, 20 * 8 - 16, 32, 32]])
 
 
-def test_head_maps_reject_an_output_of_the_wrong_size(load_script: Callable[[str], ModuleType]) -> None:
-    accuracy = load_script("accuracy")
-    outputs = [
-        np.zeros(
-            (
-                1,
-                accuracy.GRIDS[int(name.split("_")[1])],
-                accuracy.GRIDS[int(name.split("_")[1])],
-                accuracy.HEADS[name.split("_")[0]],
-            ),
-            np.float32,
-        )
-        for name in accuracy.OUTPUTS
+def test_decode_rejects_a_head_map_of_the_wrong_size_or_with_non_finite_values(
+    load_script: Callable[[str], ModuleType],
+) -> None:
+    model = load_script("inference").YunetN
+    heads = _heads(model)
+
+    assert len(model.decode(heads).scores) == 0
+    with pytest.raises(RuntimeError, match="unexpected kps_32 shape"):
+        model.decode([*heads[:-1], heads[-1][..., :8]])
+    heads[0][0, 0, 0] = np.nan
+    with pytest.raises(RuntimeError, match="cls_8 contains non-finite values"):
+        model.decode(heads)
+
+
+def test_customer_command_prints_each_face_in_image_pixels(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    load_script: Callable[[str], ModuleType],
+) -> None:
+    inference = load_script("inference")
+    image = _write_image(tmp_path / "faces.jpg", 1024, 768)
+    heads = _heads(inference.YunetN, {(8, 20 * 80 + 40): (0.9, [0.0, 0.0, np.log(4.0), np.log(4.0)])})
+    monkeypatch.setattr(inference, "pyneat", _pyneat(lambda frame: heads))
+
+    inference.main(["--model-package-dir", str(_package(tmp_path)), "--input", str(image)])
+
+    # Neat fits the 1024x768 image at gain 0.625 with 80 rows of padding above it.
+    assert capsys.readouterr().out.splitlines() == [
+        "score=0.900 box=[486.4, 102.4, 51.2, 51.2] landmarks=[[512.0, 128.0], [512.0, 128.0], [512.0, 128.0], "
+        "[512.0, 128.0], [512.0, 128.0]]",
+        "1 face(s)",
     ]
 
-    assert accuracy.head_maps(outputs)["kps_32"].shape == (400, 10)
-    outputs[-1] = outputs[-1][..., :8]
-    with pytest.raises(RuntimeError, match="unexpected kps_32 shape"):
-        accuracy.head_maps(outputs)
+
+# Neat rounds the shorter side up: 297x401 fits at 474.01 pixels wide, so 475, with 82 columns of padding on the left
+# where rounding to nearest would leave 83.
+@pytest.mark.parametrize(("width", "height", "left", "top"), [(1024, 768, 0, 80), (297, 401, 82, 0)])
+def test_faces_return_to_frame_pixels_through_neats_letterbox(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    load_script: Callable[[str], ModuleType],
+    width: int,
+    height: int,
+    left: int,
+    top: int,
+) -> None:
+    inference = load_script("inference")
+    heads = _heads(inference.YunetN, {(8, 20 * 80 + 40): (0.9, [0.0, 0.0, np.log(4.0), np.log(4.0)])})
+    monkeypatch.setattr(inference, "pyneat", _pyneat(lambda frame: heads))
+    model = inference.YunetN(_package(tmp_path))
+    gain = 640 / max(width, height)
+
+    faces = model.faces([_Tensor(head) for head in heads], width, height)
+
+    np.testing.assert_allclose(faces.boxes, [[(304 - left) / gain, (144 - top) / gain, 32 / gain, 32 / gain]])
+    np.testing.assert_allclose(faces.landmarks, [[[(320 - left) / gain, (160 - top) / gain]] * 5])
+
+
+def test_queued_predictions_match_synchronous_infer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    accuracy, inference = load_script("accuracy"), load_script("inference")
+    root = tmp_path / "wider-face-val"
+    # Six images, more than the queue holds, each with a face whose place depends on the image's width.
+    items = [("0--Parade", f"image_{index}") for index in range(6)]
+    widths = [320 + 64 * index for index in range(6)]
+    for (event, name), width in zip(items, widths, strict=True):
+        _write_image(root / accuracy.IMAGES / event / f"{name}.jpg", width, 480)
+
+    def heads_for(frame: np.ndarray) -> list[np.ndarray]:
+        cell = 20 * 80 + frame.shape[1] // 16
+        return _heads(inference.YunetN, {(8, cell): (0.9, [0.0, 0.0, np.log(4.0), np.log(4.0)])})
+
+    monkeypatch.setattr(inference, "pyneat", _pyneat(heads_for))
+    monkeypatch.setattr(accuracy, "pyneat", inference.pyneat)
+    model = inference.YunetN(_package(tmp_path), max_frame_width=4096, max_frame_height=4096)
+
+    queued, _ = accuracy.predict(model, root, items)
+
+    assert list(queued) == items
+    for item, rows in queued.items():
+        expected = accuracy.widerface_rows(model.infer(accuracy.read_rgb(root, *item)))
+        np.testing.assert_array_equal(rows, expected)
+    assert len({float(rows[0, 0]) for rows in queued.values()}) == len(items)
 
 
 def test_dataset_is_the_extracted_folder_or_the_directory_holding_it(
-    tmp_path: Path, load_script: Callable[[str], ModuleType]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
 ) -> None:
     accuracy = load_script("accuracy")
     root = tmp_path / "wider-face-val"
     for required in (accuracy.IMAGES, accuracy.GROUND_TRUTH):
         (root / required).mkdir(parents=True)
-    parser = argparse.ArgumentParser()
+    monkeypatch.setattr(accuracy, "load_ground_truth", lambda directory: _wider_face_truth())
 
-    assert accuracy.parse_dataset(parser, f"wider-face-val={tmp_path}") == root
-    assert accuracy.parse_dataset(parser, f"wider-face-val={root}") == root
-    with pytest.raises(SystemExit):
-        accuracy.parse_dataset(parser, f"wider-face-val={tmp_path / 'missing'}")
+    for directory in (tmp_path, root):
+        found, ground_truth, available = accuracy.load_dataset(directory, None)
+        assert (found, [entry[:2] for entry in ground_truth], available) == (
+            root,
+            [("0--Parade", "a"), ("0--Parade", "b")],
+            2,
+        )
+    _, sampled, available = accuracy.load_dataset(root, 1)
+    assert (len(sampled), available) == (1, 2)
+    with pytest.raises(SystemExit, match="has no WIDER_val/images/"):
+        accuracy.load_dataset(tmp_path / "missing", None)
 
 
-def test_wider_face_ap_rewards_found_faces_and_ignores_unscored_ones(
-    load_script: Callable[[str], ModuleType], wider_face_truth: list
-) -> None:
+def test_wider_face_ap_rewards_found_faces_and_ignores_unscored_ones(load_script: Callable[[str], ModuleType]) -> None:
     accuracy = load_script("accuracy")
-    truth = wider_face_truth
+    truth = _wider_face_truth()
     perfect = {("0--Parade", "a"): np.array([[10, 10, 40, 40, 0.9], [100, 100, 20, 20, 0.8], [200, 50, 30, 30, 0.7]])}
     missing = {("0--Parade", "a"): np.array([[10, 10, 40, 40, 0.9], [100, 100, 20, 20, 0.8]])}
 
-    assert accuracy.evaluate(perfect, truth) == pytest.approx({"easy": 1.0, "medium": 1.0, "hard": 1.0})
+    assert accuracy.evaluate(perfect, truth) == pytest.approx(
+        {"widerface_ap_easy": 1.0, "widerface_ap_medium": 1.0, "widerface_ap_hard": 1.0}
+    )
     found = accuracy.evaluate(missing, truth)
     # The missed third face caps the hard subset's recall at 2 of 3; the other subsets never score it.
-    assert (found["easy"], found["medium"]) == pytest.approx((1.0, 1.0))
-    assert found["hard"] == pytest.approx(2 / 3)
+    assert (found["widerface_ap_easy"], found["widerface_ap_medium"]) == pytest.approx((1.0, 1.0))
+    assert found["widerface_ap_hard"] == pytest.approx(2 / 3)
 
 
-def test_wider_face_ap_scores_detections_when_every_score_is_equal(
-    load_script: Callable[[str], ModuleType], wider_face_truth: list
-) -> None:
+def test_wider_face_ap_scores_detections_when_every_score_is_equal(load_script: Callable[[str], ModuleType]) -> None:
     accuracy = load_script("accuracy")
-    truth = wider_face_truth
+    truth = _wider_face_truth()
     single = {("0--Parade", "a"): np.array([[10, 10, 40, 40, 0.9]])}
 
     # A lone detection must score, not fall to AP 0; with no detections only placeholders remain and AP is 0.
-    assert accuracy.evaluate(single, truth[:1]) == pytest.approx({"easy": 1.0, "medium": 0.5, "hard": 1 / 3})
-    assert accuracy.evaluate({}, truth) == pytest.approx({"easy": 0.0, "medium": 0.0, "hard": 0.0})
+    assert accuracy.evaluate(single, truth[:1]) == pytest.approx(
+        {"widerface_ap_easy": 1.0, "widerface_ap_medium": 0.5, "widerface_ap_hard": 1 / 3}
+    )
+    assert accuracy.evaluate({}, truth) == pytest.approx(
+        {"widerface_ap_easy": 0.0, "widerface_ap_medium": 0.0, "widerface_ap_hard": 0.0}
+    )
 
 
-def test_wider_face_ap_rejects_images_without_a_scored_face(
-    load_script: Callable[[str], ModuleType], wider_face_truth: list
-) -> None:
+def test_wider_face_ap_rejects_images_without_a_scored_face(load_script: Callable[[str], ModuleType]) -> None:
     accuracy = load_script("accuracy")
 
     with pytest.raises(ValueError, match="no easy faces"):
-        accuracy.evaluate({}, wider_face_truth[1:])
+        accuracy.evaluate({}, _wider_face_truth()[1:])
 
 
-def test_fp32_baseline_feeds_the_onnx_the_letterboxed_nchw_image(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    load_script: Callable[[str], ModuleType],
-    yunet_empty_maps: Callable[[ModuleType], dict[str, np.ndarray]],
+def test_baseline_feeds_the_converted_graph_the_host_letterbox_and_maps_faces_back(
+    tmp_path: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
-    pytest.importorskip("onnxruntime")
-    baseline = load_script("baseline_accuracy")
+    baseline, calibration = load_script("baseline_accuracy"), load_script("calibration")
+    model = load_script("inference").YunetN
+    root = tmp_path / "wider-face-val"
+    _write_image(root / baseline.accuracy.IMAGES / "0--Parade" / "a.jpg", 1024, 768)
     received = []
+    heads = _heads(model, {(8, 20 * 80 + 40): (0.9, [0.0, 0.0, np.log(4.0), np.log(4.0)])})
 
     class Session:
-        def __init__(self, path, providers):
-            pass
+        def run(self, outputs: list[str], feeds: dict[str, np.ndarray]) -> list[np.ndarray]:
+            received.append(feeds[baseline.INPUT])
+            # The converted graph returns NCHW maps.
+            return [head.transpose(0, 3, 1, 2) for head in heads]
 
-        def get_inputs(self):
-            return [type("Value", (), {"name": "input"})]
+    ((item, rows),) = baseline.predict(Session(), root, [("0--Parade", "a")])
 
-        def get_outputs(self):
-            return [type("Value", (), {"name": name}) for name in baseline.accuracy.OUTPUTS]
-
-        def run(self, names, feeds):
-            received.append(feeds["input"])
-            return [np.zeros((1, *head.shape), np.float32) for head in yunet_empty_maps(baseline.accuracy).values()]
-
-    monkeypatch.setattr("onnxruntime.InferenceSession", Session)
-    image = np.full((640, 640, 3), 7.0, np.float32)
-    monkeypatch.setattr(baseline.accuracy, "load_image", lambda root, item: (image, 1024, 768))
-
-    (detections,) = baseline.onnx_detections(tmp_path / "model.onnx", tmp_path, [("0--Parade", "a")])
-
+    image = calibration.letterbox(np.full((768, 1024, 3), 100, np.uint8)).astype(np.float32)
     np.testing.assert_array_equal(received[0], image.transpose(2, 0, 1)[None])
-    assert detections.shape == (0, 5)
+    assert item == ("0--Parade", "a")
+    np.testing.assert_allclose(rows, [[486.4, 102.4, 51.2, 51.2, 0.9]], rtol=1e-6)
 
 
-def test_fp32_baseline_scores_with_the_accuracy_evaluation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType], wider_face_truth: list
+def test_baseline_scores_with_the_accuracy_evaluation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
 ) -> None:
     baseline = load_script("baseline_accuracy")
-    truth = wider_face_truth
+    truth = _wider_face_truth()
     rows = [np.array([[10, 10, 40, 40, 0.9], [100, 100, 20, 20, 0.8]]), np.zeros((0, 5))]
-    monkeypatch.setattr(baseline.accuracy, "parse_dataset", lambda parser, value: tmp_path)
-    monkeypatch.setattr(baseline.accuracy, "load_ground_truth", lambda root: truth)
-    monkeypatch.setattr(baseline, "onnx_detections", lambda onnx, root, items: iter(rows))
-    output = tmp_path / "fp32-baseline.json"
+    saved = []
+    monkeypatch.setattr(baseline.accuracy, "load_dataset", lambda directory, limit: (directory, truth, 2))
+    monkeypatch.setattr(baseline.onnx_baseline, "open_session", lambda graph: "session")
+    monkeypatch.setattr(
+        baseline, "predict", lambda session, root, items: (pair for pair in zip(items, rows, strict=True))
+    )
+    monkeypatch.setattr(baseline.onnx_baseline, "save", lambda *arguments: saved.append(arguments))
+    arguments = ["--model-dir", str(tmp_path), "--dataset", f"wider-face-val={tmp_path}", "--output", str(tmp_path)]
 
-    baseline.main(["--onnx", "model.onnx", "--dataset", "wider-face-val=/data", "--output", str(output)])
+    assert baseline.main(arguments) == 0
 
-    assert json.loads(output.read_text()) == {
-        "dataset": "wider-face-val",
-        "images": 2,
-        "metrics": {"widerface_ap_easy": 1.0, "widerface_ap_medium": 1.0, "widerface_ap_hard": 0.6667},
-    }
+    ((_, graphs, names, available, metrics, conditions),) = saved
+    assert (graphs, names, available) == ({tmp_path / "model.onnx": "session"}, ["0--Parade/a", "0--Parade/b"], 2)
+    assert metrics == pytest.approx({"widerface_ap_easy": 1.0, "widerface_ap_medium": 1.0, "widerface_ap_hard": 2 / 3})
+    assert conditions == baseline.CONDITIONS
 
 
 def test_accuracy_meets_its_expected_values(accuracy: dict[str, Any], model_dir: Path, build_profile: str) -> None:

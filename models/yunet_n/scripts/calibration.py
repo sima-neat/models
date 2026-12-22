@@ -3,19 +3,14 @@
 from __future__ import annotations
 
 import random
-from collections.abc import Iterator, Sequence
+from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 import numpy as np
 from model_inputs.images import image_names, read_images
+from surgery import IMAGE_SIZE
 
-IMAGE_SIZE = 640
-# The MPK's 12 head maps, in output order: each head at strides 8, 16 and 32 with its channels (face and object
-# scores, box offsets, five landmarks as (x, y) offsets). surgery.py cuts the graph to these outputs and accuracy.py
-# reads them back by name, so both take them from here.
-STRIDES = (8, 16, 32)
-HEADS = {"cls": 1, "obj": 1, "bbox": 4, "kps": 10}
-OUTPUTS = [f"{head}_{stride}" for head in HEADS for stride in STRIDES]
 # YuNet takes raw BGR pixel values; OpenCV's FaceDetectorYN pads its input with zeros.
 FILL = 0
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".webp")
@@ -59,13 +54,12 @@ def preprocess_image(content: bytes) -> np.ndarray:
     return letterbox(decode_image(content)).astype(np.float32)
 
 
-def shuffled_training_images(dataset: Path, seed: int) -> list[str]:
-    """The archive's training images in a seeded random order."""
-    names = [name for name in image_names(dataset, IMAGE_SUFFIXES) if CALIBRATION_SPLIT in PurePosixPath(name).parts]
-    if not names:
-        raise ValueError(f"{dataset} has no {CALIBRATION_SPLIT} images")
-    random.Random(seed).shuffle(names)
-    return names
+def prepare_calibration_data(dataset: Path, sample_count: int) -> np.ndarray:
+    """Return the selected calibration images as one NHWC float32 batch (channels-last for the compiler)."""
+    names = calibration_names(dataset, sample_count)
+    images = read_images(dataset, names)
+
+    return np.stack([preprocess_image(images[name]) for name in names])
 
 
 def calibration_names(dataset: Path, count: int) -> list[str]:
@@ -76,6 +70,14 @@ def calibration_names(dataset: Path, count: int) -> list[str]:
     return names[:count]
 
 
+def fidelity_samples(dataset: Path, selection: Mapping[str, Any]) -> list[np.ndarray]:
+    """The training images model.yaml's numerical_fidelity selection declares, preprocessed to HWC float32."""
+    names = fidelity_names(dataset, int(selection["seed"]), int(selection["offset"]), int(selection["samples"]))
+    images = read_images(dataset, names)
+
+    return [preprocess_image(images[name]) for name in names]
+
+
 def fidelity_names(dataset: Path, seed: int, offset: int, samples: int) -> list[str]:
     """Training images for the fidelity comparison, selected as model.yaml declares."""
     names = shuffled_training_images(dataset, seed)
@@ -84,12 +86,10 @@ def fidelity_names(dataset: Path, seed: int, offset: int, samples: int) -> list[
     return names[offset : offset + samples]
 
 
-def _in_order(dataset: Path, names: Sequence[str]) -> Iterator[bytes]:
-    images = read_images(dataset, names)
-    for name in names:
-        yield images[name]
-
-
-def calibration_images(dataset: Path, count: int) -> np.ndarray:
-    """Return the selected calibration images as one NHWC float32 batch."""
-    return np.stack([preprocess_image(content) for content in _in_order(dataset, calibration_names(dataset, count))])
+def shuffled_training_images(dataset: Path, seed: int) -> list[str]:
+    """The archive's training images in a seeded random order."""
+    names = [name for name in image_names(dataset, IMAGE_SUFFIXES) if CALIBRATION_SPLIT in PurePosixPath(name).parts]
+    if not names:
+        raise ValueError(f"{dataset} has no {CALIBRATION_SPLIT} images")
+    random.Random(seed).shuffle(names)
+    return names

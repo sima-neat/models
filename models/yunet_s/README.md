@@ -16,8 +16,8 @@ One 640×640×3 (height, width, channel) BGR image with values from 0 to 255.
 
 Preprocessing:
 
-1. Resize with bilinear resampling so the longer side is 640.
-2. Center it on a 640×640 black (0, 0, 0) frame.
+1. Resize with bilinear resampling so the longer side is 640, rounding the shorter side up to whole pixels.
+2. Center it on a 640×640 black (0, 0, 0) frame, with any odd padding pixel on the right or bottom.
 3. Keep the blue, green, red channel order and the 0 to 255 values.
 
 ## Outputs
@@ -35,7 +35,7 @@ Postprocessing:
 2. The box center is ((dx + c) × s, (dy + r) × s), and its width and height are exp(log width) × s and exp(log height) × s.
 3. The box corners are the center minus and plus half the width and height.
 4. Landmark k is at ((dx_k + c) × s, (dy_k + r) × s).
-5. Keep the faces whose score passes your threshold.
+5. Keep the 5,000 highest-scoring faces whose score is above 0.3.
 6. Remove each box that overlaps a higher-scoring box by more than 0.45.
 7. Subtract the padding from every x and y, then divide all coordinates and sizes by the resize scale.
 

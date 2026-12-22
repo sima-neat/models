@@ -1,56 +1,74 @@
-"""Measure the FP32 baseline: the upstream ONNX on a host, scored exactly as accuracy.py scores the MPK.
+"""Score YuNet-s's converted FP32 ONNX graph on the WIDER FACE validation split's easy, medium and hard subsets.
 
-The baseline is the accuracy the package would reach without compilation or quantization, on the same WIDER FACE
-validation images, letterbox, decode, NMS and scoring. Run it on a host with onnxruntime, OpenCV, SciPy and
-tools/model_report on PYTHONPATH, on the pinned upstream ONNX:
-
-    PYTHONPATH=tools python models/yunet_s/scripts/baseline_accuracy.py \\
-        --onnx face_detection_yunet_2023mar.onnx --dataset wider-face-val=<directory> --output fp32-baseline.json
+See docs/local-accuracy-development.md for host setup. Shares accuracy.py's image selection, image reader, row
+rounding and WIDER FACE evaluation, and the inference class's decoder and NMS settings. In place of Neat's letterbox it
+letterboxes on the host as calibration.py does: OpenCV bilinear, centered and zero-padded, with the resized shorter side
+rounded to nearest where Neat rounds it up, so a resized side and its padding can differ by one pixel.
 """
 
 from __future__ import annotations
 
-import argparse
-import json
-import random
-from collections.abc import Iterator, Sequence
+import contextlib
+from collections.abc import Iterator
 from pathlib import Path
 
 import accuracy
+import cv2
 import numpy as np
+import onnxruntime as ort
+from calibration import letterbox, letterbox_geometry
+from inference import YunetS
+from model_report import onnx_baseline
+from model_report.accuracy import prefetched
+from surgery import INPUT, OUTPUTS
+
+CONDITIONS = (
+    f"each image letterboxed to {YunetS.INPUT_SIZE}x{YunetS.INPUT_SIZE} on the host, centered and zero-padded, BGR "
+    f"pixel values; FaceDetectorYN decode; score threshold {YunetS.SCORE_THRESHOLD}, NMS IoU {YunetS.NMS_THRESHOLD}, "
+    f"top {YunetS.TOP_K}"
+)
 
 
-def onnx_detections(onnx: Path, root: Path, items: Sequence[tuple[str, str]]) -> Iterator[np.ndarray]:
-    """Run the upstream ONNX on the CPU; it reads the NCHW layout of the image the MPK reads as HWC."""
-    import onnxruntime
+def predict(
+    session: ort.InferenceSession, root: Path, items: list[tuple[str, str]]
+) -> Iterator[tuple[tuple[str, str], np.ndarray]]:
+    """Each image's detections in image pixels, as accuracy.py rounds them."""
 
-    session = onnxruntime.InferenceSession(str(onnx), providers=["CPUExecutionProvider"])
-    names = [value.name for value in session.get_outputs()]
-    (input_name,) = [value.name for value in session.get_inputs()]
-    for image, width, height in accuracy.prefetched(lambda item: accuracy.load_image(root, item), items):
-        outputs = dict(zip(names, session.run(None, {input_name: image.transpose(2, 0, 1)[None]}), strict=True))
-        # Upstream outputs are already [1, H*W, C] in row-major cell order, as the MPK's maps flatten.
-        maps = {name: outputs[name].reshape(-1, accuracy.HEADS[name.split("_")[0]]) for name in accuracy.OUTPUTS}
-        yield accuracy.detect(maps, width, height)
+    def load_image(item: tuple[str, str]) -> tuple[np.ndarray, int, int]:
+        bgr = cv2.cvtColor(accuracy.read_rgb(root, *item), cv2.COLOR_RGB2BGR)
+        height, width = bgr.shape[:2]
+        pixels = letterbox(bgr).astype(np.float32).transpose(2, 0, 1)
+        return np.ascontiguousarray(pixels[None]), width, height
+
+    with contextlib.closing(prefetched(load_image, items)) as images:
+        for item, (pixels, width, height) in zip(items, images, strict=True):
+            # The converted graph returns NCHW head maps, the MPK channels-last.
+            heads = [head.transpose(0, 2, 3, 1) for head in session.run(OUTPUTS, {INPUT: pixels})]
+            gain, _, (left, top, _, _) = letterbox_geometry(width, height)
+            faces = YunetS.unletterbox(YunetS.decode(heads), gain, left, top)
+            yield item, accuracy.widerface_rows(faces)
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--onnx", type=Path, required=True, help="the pinned upstream ONNX")
-    parser.add_argument("--dataset", required=True, help=f"{accuracy.DATASET}=<extracted directory>")
-    parser.add_argument("--output", type=Path, required=True, help="JSON file for the metrics")
-    parser.add_argument("--limit", type=int, help="score a seeded sample of images, for a quick check")
-    args = parser.parse_args(argv)
-    root = accuracy.parse_dataset(parser, args.dataset)
-    ground_truth = accuracy.load_ground_truth(root)
-    available = [(event, name) for event, name, _, _ in ground_truth]
-    items = sorted(random.Random(0).sample(available, args.limit)) if args.limit else available
+    args = onnx_baseline.parse_args(__file__, __doc__, argv)
 
-    metrics, _, _ = accuracy.score(items, onnx_detections(args.onnx, root, items), ground_truth)
-    rounded = {name: round(value, 4) for name, value in metrics.items()}
-    output = {"dataset": accuracy.DATASET, "images": len(items), "metrics": rounded}
-    args.output.write_text(json.dumps(output, indent=2) + "\n", encoding="utf-8")
-    print(json.dumps(rounded))
+    root, ground_truth, available = accuracy.load_dataset(args.dataset_dir, args.limit)
+    selected = ground_truth[:1] if args.validate_only else ground_truth
+    items = [(event, name) for event, name, _, _ in selected]
+
+    graph = args.model_dir / "model.onnx"
+    session = onnx_baseline.open_session(graph)
+
+    with contextlib.closing(predict(session, root, items)) as predictions:
+        detections = dict(predictions)
+
+    if args.validate_only:
+        return 0
+
+    metrics = accuracy.evaluate(detections, ground_truth)
+    names = [f"{event}/{name}" for event, name in items]
+    onnx_baseline.save(args, {graph: session}, names, available, metrics, CONDITIONS)
+
     return 0
 
 

@@ -29,14 +29,17 @@ resources:
       size_bytes: 1542
     install_path: licenses/LICENSE
 
-compilation:
-  format: onnx
+conversion:
   source:
     # Not on Hugging Face, where OpenCV Zoo publishes only YuNet-s: libfacedetection.train's own ONNX at the revision
     # above.
     uri: https://raw.githubusercontent.com/ShiqiYu/libfacedetection.train/dca340aa082c71081a68d17db8e58b33a58a914b/onnx/yunet_n_640_640.onnx
     sha256: 25a606a145a5b6d7271ae138fbd00eba91dad8b83222ae3f2c7ecd0f4a7b0e31
     size_bytes: 317466
+
+compilation:
+  format: onnx
+  source: conversion
 
 calibrations:
 - id: wider-face-cal
@@ -54,7 +57,7 @@ build_profiles:
       model:
         parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
 
-# Scored against the upstream ONNX on WIDER FACE training images after the calibration draw, the calibration archive's
+# Scored against the converted ONNX on WIDER FACE training images after the calibration draw, the calibration archive's
 # split, so no fidelity image calibrates the model.
 numerical_fidelity:
   status: diagnostic
