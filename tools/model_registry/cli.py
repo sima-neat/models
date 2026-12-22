@@ -21,7 +21,6 @@ from .dependencies import resolve_benchmark_runtime, resolve_model_compiler
 from .documentation import example_apps, load_model_documentation
 from .errors import ModelRegistryError
 from .fetch import Fetcher, download_build, resolve_dataset, unpack_shared_dataset
-from .matrix_batches import JOB_OUTPUTS_BUDGET
 from .mla_stage_simulation import write_mla_stage_simulation
 from .model import (
     build_profile_for,
@@ -62,6 +61,8 @@ AUTHOR_COMMANDS = frozenset(
     }
 )
 
+# GitHub fails a job whose outputs exceed 1,048,576 bytes as UTF-16. Keep headroom below that cap.
+JOB_OUTPUTS_BUDGET = 1_000_000
 # The largest authorized entry, LLiMa's of 735 characters, with its comma and its share of the batch headers, as UTF-16.
 LARGEST_AUTHORIZED_ENTRY_BYTES = 1_475
 # validate-models fails above this many automatic invocations, so a run that builds them all fits one job's outputs.
@@ -827,10 +828,10 @@ def _plan_stages(args: argparse.Namespace) -> int:
     if args.compile_matrix is not None or args.github_output is not None or args.github_summary is not None:
         from .orchestrator_outputs import plan_outputs
 
-        compile_matrix, outputs, summary = plan_outputs(result)
+        planned = plan_outputs(result)
         if args.compile_matrix is not None:
-            args.compile_matrix.write_text(f"{compile_matrix}\n", encoding="utf-8")
-        _append_job_outputs(outputs, args.github_output, summary, args.github_summary)
+            args.compile_matrix.write_text(f"{planned.compile_matrix}\n", encoding="utf-8")
+        _append_job_outputs(planned.outputs, args.github_output, planned.summary, args.github_summary)
         return 0
     print(json.dumps(result, sort_keys=True, separators=(",", ":")))
     return 0

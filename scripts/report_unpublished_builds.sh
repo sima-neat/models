@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
-# List this run's model builds that did not publish in the step summary, and fail when there is one.
+# List this run's unpublished model builds in the step summary, and fail if any failed or never started.
 #
 # Usage: report_unpublished_builds.sh <selected-build-count>
 #
-# <selected-build-count> is how many builds the compile job starts. A build that did not publish is one whose
-# Compile or Publish job failed or was cancelled, or one that never started. Needs GH_TOKEN with actions: read.
-# Run in GitHub Actions, which sets GITHUB_REPOSITORY, GITHUB_RUN_ID, RUNNER_TEMP, and GITHUB_STEP_SUMMARY.
+# Needs GH_TOKEN with actions: read. Run in GitHub Actions (GITHUB_REPOSITORY, GITHUB_RUN_ID,
+# RUNNER_TEMP, and GITHUB_STEP_SUMMARY).
 
 set -euo pipefail
 
@@ -16,10 +15,8 @@ fi
 build_count="$1"
 
 jobs="$RUNNER_TEMP/run-jobs.json"
-failed="$RUNNER_TEMP/failed-model-jobs.json"
-# GitHub answers HTTP 502 for 100 jobs per page on a run with about 100 jobs; 50 succeeds.
-# filter=latest lists this attempt's jobs. Re-run failed jobs copies each job it does not rerun into the new
-# attempt with its conclusion, so every build appears once, and an earlier attempt's failure is not listed.
+# GitHub answers HTTP 502 for 100 jobs per page on a run with about 100 jobs, so request 50.
+# filter=latest returns only this attempt's jobs (including jobs copied forward by Re-run failed jobs).
 for attempt in 1 2 3; do
   if gh api --paginate --slurp \
     "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=50&filter=latest" > "$jobs"; then
@@ -31,31 +28,39 @@ for attempt in 1 2 3; do
   fi
   sleep $(( attempt * 15 ))
 done
-# A build's own jobs end in / Compile or / Publish; its nested benchmark jobs report their own failures.
-# Compile is never legitimately skipped; Publish skips when Compile fails or for non-LLiMa on-demand builds.
-jq '[.[].jobs[] | select(
+
+# Compile is never legitimately skipped. Publish skips when Compile fails or for non-LLiMa on-demand builds.
+failed_lines="$(jq -r '.[].jobs[] | select(
       ((.name | test(" / Compile$")) and .conclusion != "success") or
       ((.name | test(" / Publish$")) and .conclusion != "success" and .conclusion != "skipped")
-    ) | {name, conclusion, html_url}]' "$jobs" > "$failed"
-count="$(jq 'length' "$failed")"
+    ) | "- [\(.name)](\(.html_url)) — \(.conclusion)"' "$jobs")"
+if [[ -n "$failed_lines" ]]; then
+  count="$(wc -l <<< "$failed_lines" | tr -d ' ')"
+else
+  count=0
+fi
+
 # A compile batch that fails before its builds start lists no job, only a run annotation.
 started="$(jq '[.[].jobs[] | select(.name | test(" / Compile$"))] | length' "$jobs")"
 missing=$(( build_count - started ))
+
 if (( count == 0 && missing <= 0 )); then
   echo "All selected model builds published." >> "$GITHUB_STEP_SUMMARY"
   exit 0
 fi
+
 {
   echo "## Partial model publication"
   echo
   if (( count > 0 )); then
     echo "Every other build published on its own. These jobs failed or were cancelled; their catalog entries stay pending:"
-    jq -r '.[] | "- [\(.name)](\(.html_url)) — \(.conclusion)"' "$failed"
+    printf '%s\n' "$failed_lines"
   fi
   if (( missing > 0 )); then
     echo "$missing build(s) never started; see the run's annotations."
   fi
 } >> "$GITHUB_STEP_SUMMARY"
+
 if (( count > 0 )); then
   echo "::error::$count model build job(s) did not publish."
 fi

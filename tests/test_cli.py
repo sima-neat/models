@@ -14,8 +14,8 @@ from model_registry import cli
 from model_registry.cli import main
 from model_registry.compile_matrix import build_matrix
 from model_registry.fetch import BuildFile, StagedBuildFiles
-from model_registry.matrix_batches import compact_json, split_matrix
 from model_registry.model import load_and_validate_model, load_models
+from model_registry.orchestrator_outputs import authorization_outputs
 from model_registry.runner_approval import authorize_runner_matrix
 
 from tests.test_stage_plan import repository_without_w16a16_accuracy
@@ -85,27 +85,14 @@ def test_author_cli_rejects_ci_only_commands(command: str, capsys: pytest.Captur
     assert "invalid choice" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("option", ["--github-output", "--github-summary"])
-def test_author_cli_rejects_ci_output_options_on_authorize_runner_matrix(
-    option: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    with pytest.raises(SystemExit) as error:
-        cli.author_main(
-            [
-                "authorize-runner-matrix",
-                "--matrix",
-                str(tmp_path / "matrix.json"),
-                "--vulcan-spec",
-                str(tmp_path / "spec.json"),
-                "--repository-name",
-                "sima-neat/models",
-                option,
-                str(tmp_path / "out"),
-            ]
-        )
-
-    assert error.value.code == 2
-    assert "unrecognized arguments" in capsys.readouterr().err
+def test_author_cli_omits_ci_output_options_on_authorize_runner_matrix() -> None:
+    subcommands = next(
+        action for action in cli._parser(author_safe=True)._actions if isinstance(action, argparse._SubParsersAction)
+    )
+    options = {
+        option for action in subcommands.choices["authorize-runner-matrix"]._actions for option in action.option_strings
+    }
+    assert {"--github-output", "--github-summary"}.isdisjoint(options)
 
 
 def test_repository_cli_retains_ci_only_commands() -> None:
@@ -115,7 +102,7 @@ def test_repository_cli_retains_ci_only_commands() -> None:
     assert {"publish", "model-component-mpks", "check-report", "publish-report", "publish-catalog"} <= set(
         subcommands.choices
     )
-    assert {"package", "fetch-previous", "plan-outputs", "authorization-outputs"}.isdisjoint(subcommands.choices)
+    assert {"package", "fetch-previous"}.isdisjoint(subcommands.choices)
 
 
 def test_promoted_benchmark_planning_command_reads_the_selected_catalog(monkeypatch, capsys):
@@ -348,10 +335,10 @@ def test_the_automatic_invocation_cap_is_above_256_and_fits_the_largest_authoriz
         approvals,
         repository="sima-neat/models",
     )["include"]
-    largest = max(authorized, key=lambda entry: len(compact_json(entry)))
+    largest = max(authorized, key=lambda entry: len(json.dumps(entry, separators=(",", ":"), ensure_ascii=False)))
 
     assert cli.MAX_AUTOMATIC_INVOCATIONS > 256
-    assert split_matrix({"include": [largest] * cli.MAX_AUTOMATIC_INVOCATIONS})
+    assert authorization_outputs({"include": [largest] * cli.MAX_AUTOMATIC_INVOCATIONS})
 
 
 def test_validate_models_rejects_more_automatic_invocations_than_one_jobs_outputs_carry(
@@ -364,32 +351,22 @@ def test_validate_models_rejects_more_automatic_invocations_than_one_jobs_output
     assert "3 compile invocations build automatically" in capsys.readouterr().err
 
 
-def plan_with_conversions(size: int) -> dict:
-    """A plan whose conversion_sources, as MODEL_REGISTRY_CONVERSIONS=<value> and a NUL, take ``size`` bytes."""
+def test_plan_stages_rejects_conversion_sources_above_the_environment_variable_limit(monkeypatch, capsys) -> None:
     overhead = len('MODEL_REGISTRY_CONVERSIONS={"model_a":{"s3_key":""}}') + 1
-    return {
-        "compile": {"include": []},
-        "benchmark": {"include": []},
-        "catalog_found": False,
-        "conversion_sources": {"model_a": {"s3_key": "k" * (size - overhead)}},
-    }
+    args = ["plan-stages", "--repository", str(ROOT), "--compiler-version", "test", "--branch", "develop", "--offline"]
 
+    def run_with_size(size: int) -> int:
+        plan = {
+            "compile": {"include": []},
+            "benchmark": {"include": []},
+            "catalog_found": False,
+            "conversion_sources": {"model_a": {"s3_key": "k" * (size - overhead)}},
+        }
+        monkeypatch.setattr("model_registry.cli.plan_stages", lambda *_, **__: plan)
+        return main(args)
 
-def run_plan_stages(plan: dict, monkeypatch) -> int:
-    monkeypatch.setattr("model_registry.cli.plan_stages", lambda *args, **kwargs: plan)
-    return main(
-        ["plan-stages", "--repository", str(ROOT), "--compiler-version", "test", "--branch", "develop", "--offline"]
-    )
-
-
-def test_plan_passes_conversions_that_fill_one_environment_variable_exactly(monkeypatch) -> None:
-    assert run_plan_stages(plan_with_conversions(cli.ENVIRONMENT_VARIABLE_LIMIT), monkeypatch) == 0
-
-
-def test_plan_fails_before_any_compile_when_conversions_outgrow_one_environment_variable(monkeypatch, capsys) -> None:
-    result = run_plan_stages(plan_with_conversions(cli.ENVIRONMENT_VARIABLE_LIMIT + 1), monkeypatch)
-
-    assert result == 2
+    assert run_with_size(cli.ENVIRONMENT_VARIABLE_LIMIT) == 0
+    assert run_with_size(cli.ENVIRONMENT_VARIABLE_LIMIT + 1) == 2
     assert "1 conversion-backed models put 131,073 bytes in MODEL_REGISTRY_CONVERSIONS" in capsys.readouterr().err
 
 

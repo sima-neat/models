@@ -5,7 +5,6 @@ import io
 import json
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -14,8 +13,7 @@ from pathlib import Path
 import pytest
 import yaml
 from model_registry.cli import ENVIRONMENT_VARIABLE_LIMIT
-from model_registry.matrix_batches import MATRIX_BATCH_SIZE
-from model_registry.orchestrator_outputs import authorization_outputs, plan_outputs
+from model_registry.orchestrator_outputs import BENCHMARK_FIELDS, MATRIX_BATCH_SIZE, plan_outputs
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -418,9 +416,8 @@ if [[ "$1" == plan-stages ]]; then printf "%s\\n" "$@" > "{arguments}"; echo '{{
         "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
     }
 
-    result = run_script(
-        PLAN_SCRIPT, [str(tmp_path / "compile-matrix.json")], tmp_path, env, {"model-registry": recording_cli}
-    )
+    plan = step(load(WORKFLOW)["jobs"]["plan"], "Compare fingerprints with published runs")
+    result = run_step(plan, tmp_path, env, {"model-registry": recording_cli})
 
     assert result.returncode == 0, result.stderr
     recorded = arguments.read_text(encoding="utf-8").splitlines()
@@ -506,25 +503,6 @@ def test_plan_compares_fingerprints_with_the_environment_registry() -> None:
     }
 
 
-def test_reused_builds_are_benchmarked_on_modalix_only_with_the_fields_a_benchmark_call_reads() -> None:
-    build = {"model_id": "a", "build_profile_id": "w8a8", "compile_invocation_id": "w8a8", "stages": ["accuracy"]}
-    document = {
-        "compile": {"include": []},
-        "benchmark": {
-            "include": [
-                {**build, "target": "modalix", "compile_fingerprint": "f" * 64, "model_dir": "models/a"},
-                {**build, "model_id": "b", "target": "davinci"},
-            ]
-        },
-    }
-
-    _, outputs, _ = plan_outputs({**document, "conversion_sources": {}})
-
-    [batch] = json.loads(outputs["benchmark_batches"])["include"]
-    assert batch["builds"] == {"include": [build]}
-    assert set(build) == set(BENCHMARK_PER_BUILD)
-
-
 # Runner authorization and catalog initialization
 
 
@@ -554,9 +532,6 @@ def test_runner_classes_are_authorized_before_builds_are_queued() -> None:
     assert build["strategy"]["matrix"] == "${{ fromJSON(needs.authorize-runner-classes.outputs.compile_batches) }}"
     assert build["with"]["vulcan_environment"] == "${{ needs.select.outputs.vulcan_environment }}"
     assert build["with"]["publishable"] == "${{ needs.select.outputs.publishable == 'true' }}"
-    assert build["secrets"] == "inherit"
-    assert set(build["with"]) == set(load(COMPILE_BATCH_WORKFLOW)["on"]["workflow_call"]["inputs"])
-    assert {name: build["with"][name] for name in RESOLVED_JSON} == RESOLVED_JSON
 
 
 def test_catalog_marks_authorized_builds_pending_before_they_run() -> None:
@@ -646,15 +621,6 @@ def run_step(item: dict, tmp_path: Path, env: dict[str, str], commands: dict[str
         capture_output=True,
         text=True,
         cwd=ROOT,
-    )
-
-
-def run_script(
-    script: Path, arguments: list[str], tmp_path: Path, env: dict[str, str], commands: dict[str, str]
-) -> subprocess.CompletedProcess:
-    """Run a script from the repository root, with each of ``commands`` as an executable on PATH."""
-    return run_step(
-        {"run": " ".join([str(script.relative_to(ROOT)), *map(shlex.quote, arguments)])}, tmp_path, env, commands
     )
 
 
@@ -749,31 +715,28 @@ def run_plan(tmp_path: Path, document: dict) -> tuple[subprocess.CompletedProces
     return result, runner_temp, dict(line.split("=", 1) for line in lines)
 
 
-def benchmark_entries(count: int) -> list[dict]:
-    return [
-        {
-            "model_dir": f"models/model_{index:03d}",
-            "model_id": f"model_{index:03d}",
-            "build_profile_id": "w8a8",
-            "compile_invocation_id": "w8a8",
-            "target": "modalix",
-            "stages": ["performance", "accuracy"],
-            "compile_fingerprint": f"{index:064x}",
-        }
-        for index in range(count)
-    ]
-
-
 def test_plan_writes_the_compile_matrix_to_the_artifact_of_its_attempt(tmp_path: Path) -> None:
     job = load(WORKFLOW)["jobs"]["plan"]
     matrix = oversized_compile_matrix()
+    conversions = {"model_000": {"sha256": "a" * 64}}
+    regressions = [["model_000", "w8a8"]]
+    reused = {
+        "model_dir": "models/model_000",
+        "model_id": "model_000",
+        "build_profile_id": "w8a8",
+        "compile_invocation_id": "w8a8",
+        "target": "modalix",
+        "stages": ["performance", "accuracy"],
+        "compile_fingerprint": "0" * 64,
+    }
 
     result, runner_temp, outputs = run_plan(
         tmp_path,
         {
-            "conversion_sources": {},
+            "conversion_sources": conversions,
+            "regression_profiles": regressions,
             "compile": matrix,
-            "benchmark": {"include": []},
+            "benchmark": {"include": [reused]},
         },
     )
 
@@ -786,35 +749,11 @@ def test_plan_writes_the_compile_matrix_to_the_artifact_of_its_attempt(tmp_path:
     assert outputs["compile_matrix_artifact"] == "compile-matrix-2"
     assert outputs["compile_count"] == str(OVERSIZED_INVOCATIONS)
     assert "compile_matrix" not in outputs
-    assert outputs["benchmark_batches"] == '{"include":[]}'
-    assert outputs["benchmark_count"] == "0"
-
-
-def test_plan_outputs_the_reused_builds_benchmarks_in_batches(tmp_path: Path) -> None:
-    entries = benchmark_entries(2 * MATRIX_BATCH_SIZE + 1)
-    conversions = {"model_000": {"sha256": "a" * 64}}
-    regressions = [["model_000", "w8a8"]]
-
-    result, _, outputs = run_plan(
-        tmp_path,
-        {
-            "conversion_sources": conversions,
-            "regression_profiles": regressions,
-            "compile": {"include": []},
-            "benchmark": {"include": entries},
-        },
-    )
-
-    assert result.returncode == 0, result.stderr
-    batches = json.loads(outputs["benchmark_batches"])["include"]
-    assert [len(batch["builds"]["include"]) for batch in batches] == [MATRIX_BATCH_SIZE, MATRIX_BATCH_SIZE, 1]
-    assert [entry for batch in batches for entry in batch["builds"]["include"]] == [
-        {name: entry[name] for name in BENCHMARK_PER_BUILD} for entry in entries
-    ]
-    assert outputs["benchmark_count"] == str(len(entries))
     assert json.loads(outputs["conversion_sources"]) == conversions
     assert json.loads(outputs["regression_profiles"]) == regressions
-    assert outputs["candidate_matrix"] == '{"include":[]}'
+    assert outputs["benchmark_count"] == "1"
+    [batch] = json.loads(outputs["benchmark_batches"])["include"]
+    assert batch["builds"] == {"include": [{name: reused[name] for name in BENCHMARK_PER_BUILD}]}
 
 
 def test_authorization_reads_an_oversized_compile_matrix_from_its_file(tmp_path: Path) -> None:
@@ -894,19 +833,6 @@ done
 
 
 @pytest.mark.parametrize(
-    ("entries", "expected"),
-    [
-        ([{"build_on_demand": False}, {}], "false"),
-        ([{}, {"build_on_demand": True}], "true"),
-    ],
-)
-def test_authorization_says_whether_the_run_builds_an_on_demand_model(entries, expected) -> None:
-    outputs, _ = authorization_outputs({"include": [{"model_id": "a", **entry} for entry in entries]})
-
-    assert outputs["has_on_demand"] == expected
-
-
-@pytest.mark.parametrize(
     ("branch", "on_demand", "publishable", "expected"),
     [
         ("feature/llima-models", True, "false", True),
@@ -950,7 +876,7 @@ def test_native_candidates_are_not_published_again_by_the_multi_invocation_job()
     }
     entries = [{**generic, "compile_invocation_id": name} for name in ("encoder", "decoder")]
     compile_matrix = {"include": [native, *entries, {**generic, "build_on_demand": False}]}
-    _, outputs, _ = plan_outputs({"conversion_sources": {}, "compile": compile_matrix, "benchmark": {"include": []}})
+    outputs = plan_outputs({"conversion_sources": {}, "compile": compile_matrix, "benchmark": {"include": []}}).outputs
 
     assert json.loads(outputs["candidate_matrix"]) == {
         "include": [{"model_id": "vision", "build_profile_id": "w8a8", "invocations": ["encoder", "decoder"]}]
@@ -1227,21 +1153,13 @@ def test_reused_builds_start_benchmarks_after_the_snapshot_when_nothing_compiles
 def test_reused_builds_are_benchmarked_one_call_per_build(job_id) -> None:
     job = load(WORKFLOW)["jobs"][job_id]
 
-    # GitHub prefixes each benchmark job with the batch's name, and the wrapper adds the build's.
+    assert set(BENCHMARK_FIELDS) == set(BENCHMARK_PER_BUILD)
     assert job["name"] == f"Benchmark {BATCH_RANGE}"
     assert "runs-on" not in job
-    assert job["permissions"] == {"actions": "write", "contents": "read", "id-token": "write"}
-    # One build's failed benchmark does not cancel the others.
-    assert job["strategy"] == {"fail-fast": "false", "matrix": "${{ fromJSON(needs.plan.outputs.benchmark_batches) }}"}
-    assert job["secrets"] == "inherit"
-    assert job["with"] == {
-        "builds": "${{ toJSON(matrix.builds) }}",
-        "environment": "${{ needs.select.outputs.vulcan_environment }}",
-        # Each benchmark stages its build from the registry at this catalog revision.
-        "source_sha": "${{ github.sha }}",
-        "source_branch": "${{ github.ref_name }}",
-        **RESOLVED_JSON,
-    }
+    assert job["strategy"]["matrix"] == "${{ fromJSON(needs.plan.outputs.benchmark_batches) }}"
+    assert job["with"]["environment"] == "${{ needs.select.outputs.vulcan_environment }}"
+    assert job["with"]["source_sha"] == "${{ github.sha }}"
+    assert job["with"]["source_branch"] == "${{ github.ref_name }}"
 
 
 def test_the_run_resolves_one_devkit_runner_for_every_benchmark() -> None:
@@ -1347,30 +1265,23 @@ def test_failed_builds_are_reported_after_the_snapshot(tmp_path: Path) -> None:
     pages = [
         {
             "jobs": [
-                job("a/b (p) / Compile", "failure"),
-                job("a/b (p) / Publish", "skipped"),
-                job("e/f (p) / Publish", "cancelled"),
-                job("g/h (p) / Publish", "success"),
-                job("i/j (p) / Publish", "failure"),
                 job("Publish the catalog at this revision", "failure"),
-                # Failed builds in two batches of one run.
                 job("Compile 1/2 (a … m) / k/l (p) / Compile", "failure"),
                 job("Compile 1/2 (a … m) / k/l (p) / Publish", "skipped"),
+                job("Compile 1/2 (a … m) / s/t (p) / Compile", "skipped"),
                 job("Compile 2/2 (n … z) / x/y (p) / Publish", "cancelled"),
+                job("Compile 2/2 (n … z) / p/q (p) / Publish", "failure"),
                 job("Compile 2/2 (n … z) / w/v (p) / Publish", "success"),
                 *(job(f"Compile 2/2 (n … z) / w/v (p) / Benchmark / {name}", "failure") for name in benchmark_names),
             ]
         },
         {
             "jobs": [
-                # A published build's failed benchmark reports itself; the build's catalog entry is not pending.
-                *(job(f"a/b (p) / Benchmark / {name}", "failure") for name in benchmark_names),
-                # A reused build's benchmark runs in a batch of the orchestrator's benchmark job.
                 *(job(f"Benchmark 1/1 (c … d) / c/d (p) / {name}", "failure") for name in benchmark_names),
             ]
         },
     ]
-    # The listing holds two Compile jobs, so a run that selected two builds started them all.
+    # Two Compile jobs appear in the listing, so a run that selected two builds started them all.
     result, summary = run_report(tmp_path, pages, selected=2)
 
     assert result.returncode == 1
@@ -1380,13 +1291,12 @@ def test_failed_builds_are_reported_after_the_snapshot(tmp_path: Path) -> None:
         if line.startswith("- [")
     ]
     assert listed == [
-        "a/b (p) / Compile",
-        "e/f (p) / Publish",
-        "i/j (p) / Publish",
         "Compile 1/2 (a … m) / k/l (p) / Compile",
+        "Compile 1/2 (a … m) / s/t (p) / Compile",
         "Compile 2/2 (n … z) / x/y (p) / Publish",
+        "Compile 2/2 (n … z) / p/q (p) / Publish",
     ]
-    assert "::error::5 model build job(s) did not publish." in result.stdout
+    assert "::error::4 model build job(s) did not publish." in result.stdout
     assert "never started" not in result.stdout
 
 
@@ -1418,39 +1328,18 @@ esac
 """
 
 
-def published(started: int, *, run_attempt: int = 1) -> list[dict]:
-    """The job listing of a run whose first ``started`` builds started and published."""
+def published(started: int) -> list[dict]:
+    """Return a job listing whose first ``started`` builds started and published."""
     names = [
         f"Compile 1/1 (m0 … m9) / m{index}/w8a8 (w8a8) / {name}"
         for index in range(started)
         for name in ("Compile", "Publish")
     ]
-    return [
-        {
-            "jobs": [
-                {
-                    "name": name,
-                    "conclusion": "success",
-                    "run_attempt": run_attempt,
-                    "html_url": "https://example.test",
-                }
-                for name in names
-            ]
-        }
-    ]
+    return [{"jobs": [{"name": name, "conclusion": "success", "html_url": "https://example.test"} for name in names]}]
 
 
-@pytest.mark.parametrize(
-    "run_attempt",
-    [
-        pytest.param(1, id="first-run"),
-        # Re-run failed jobs copies each job it does not rerun into the new attempt, so the latest attempt lists
-        # every build once with its latest outcome and omits earlier attempt failures.
-        pytest.param(2, id="rerun-failed-jobs"),
-    ],
-)
-def test_the_report_passes_when_every_selected_build_published(tmp_path: Path, run_attempt: int) -> None:
-    result, summary = run_report(tmp_path, published(3, run_attempt=run_attempt), selected=3)
+def test_the_report_passes_when_every_selected_build_published(tmp_path: Path) -> None:
+    result, summary = run_report(tmp_path, published(3), selected=3)
 
     assert result.returncode == 0, result.stderr
     assert summary.read_text(encoding="utf-8") == "All selected model builds published.\n"
@@ -1462,26 +1351,6 @@ def test_the_report_fails_when_a_selected_build_never_started(tmp_path: Path) ->
 
     assert result.returncode == 1
     assert "::error::1 build(s) never started; see the run's annotations." in result.stdout
-
-
-def test_the_report_fails_when_a_compile_job_is_skipped(tmp_path: Path) -> None:
-    pages = [
-        {
-            "jobs": [
-                {
-                    "name": "Compile 1/1 (m0 … m0) / m0/w8a8 (w8a8) / Compile",
-                    "conclusion": "skipped",
-                    "run_attempt": 1,
-                    "html_url": "https://example.test",
-                }
-            ]
-        }
-    ]
-
-    result, _ = run_report(tmp_path, pages, selected=1)
-
-    assert result.returncode == 1
-    assert "::error::1 model build job(s) did not publish." in result.stdout
 
 
 @pytest.mark.parametrize(

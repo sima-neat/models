@@ -279,7 +279,6 @@ jobs:
           REQUESTED_COMPONENTS: ${{ inputs.components }}
           FORCE_REBUILD_ALL: ${{ inputs.force_rebuild_all }}
           MANUAL_BUILD: ${{ github.event_name == 'workflow_dispatch' }}
-          VULCAN_ENVIRONMENT: ${{ needs.select.outputs.vulcan_environment }}
         run: scripts/plan_stages.sh "$RUNNER_TEMP/compile-matrix.json"
 
       # Linux allows one environment variable 128 KiB, which the compile matrix can outgrow, so later jobs read
