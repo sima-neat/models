@@ -131,6 +131,18 @@ def interface_violations(scripts_dir: Path) -> list[str]:
             missing = REQUIRED[relative] - names
             if missing:
                 violations.append(f"{relative}: missing {sorted(missing)}")
+
+        all_imported = _imported_roots(list(ast.walk(tree)))
+        if relative in {"performance.py", "accuracy.py"} and "inference" not in all_imported:
+            violations.append(
+                f"{relative}: must import inference so benchmarks reuse the exact same PyNeat graph topology "
+                "(see agents/skills/models-write-scripts/)"
+            )
+        if relative == "convert.py" and (scripts_dir / "surgery.py").is_file() and "surgery" not in all_imported:
+            violations.append(
+                f"{relative}: must import surgery when surgery.py exists so convert.py stays the conversion entry "
+                "point (see agents/skills/models-write-scripts/)"
+            )
     return violations
 
 
@@ -217,6 +229,24 @@ def test_onnx_script_entry_points() -> None:
             "keep compiler calls (.compile())",
             id="compiler-compile-in-surgery",
         ),
+        pytest.param(
+            {"performance.py": "def main():\n    pass\n"},
+            "must import inference",
+            id="performance-missing-inference-import",
+        ),
+        pytest.param(
+            {"accuracy.py": "def main():\n    pass\n"},
+            "must import inference",
+            id="accuracy-missing-inference-import",
+        ),
+        pytest.param(
+            {
+                "convert.py": "def validate_source():\n    pass\n\ndef convert():\n    pass\n\ndef main():\n    pass\n",
+                "surgery.py": "def prepare_model():\n    pass\n",
+            },
+            "must import surgery",
+            id="convert-missing-surgery-import",
+        ),
     ],
 )
 def test_interface_checks_reject_contract_violations(
@@ -247,6 +277,15 @@ def test_interface_checks_allow_regex_compile_and_deferred_quantize_imports(tmp_
             "def quantization_config():\n"
             "    from afe.core.configs import QuantizationConfigs\n"
             "    return QuantizationConfigs()\n"
+        ),
+        "performance.py": "from inference import main as _run\n\ndef main():\n    return _run()\n",
+        "accuracy.py": "import inference\n\ndef main():\n    return inference.main()\n",
+        "surgery.py": "def prepare_model():\n    pass\n",
+        "convert.py": (
+            "from surgery import prepare_model\n\n"
+            "def validate_source():\n    pass\n\n"
+            "def convert():\n    return prepare_model()\n\n"
+            "def main():\n    pass\n"
         ),
     }
     for relative, text in files.items():
