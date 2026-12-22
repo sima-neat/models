@@ -74,8 +74,6 @@ def canonical_sha256(value: Any) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
-
-
 @dataclass(frozen=True)
 class S3Object:
     key: str
@@ -98,10 +96,20 @@ class S3ArtifactStore:
             self.receipt_dir.mkdir(parents=True, exist_ok=True)
             path = self.receipt_dir / f"{canonical_sha256([self.bucket, stored.key])}.json"
             temporary = path.with_suffix(".tmp")
-            temporary.write_text(json.dumps({
-                "s3_bucket": self.bucket, "s3_key": stored.key, "s3_version_id": stored.version_id,
-                "sha256": stored.sha256, "size_bytes": stored.size_bytes,
-            }, sort_keys=True) + "\n", encoding="utf-8")
+            temporary.write_text(
+                json.dumps(
+                    {
+                        "s3_bucket": self.bucket,
+                        "s3_key": stored.key,
+                        "s3_version_id": stored.version_id,
+                        "sha256": stored.sha256,
+                        "size_bytes": stored.size_bytes,
+                    },
+                    sort_keys=True,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
             temporary.replace(path)
         return stored
 
@@ -293,12 +301,22 @@ def _publish_deployment_files(
             media_type="application/octet-stream",
         )
         for item in items:
-            client.request("PUT", f"/v1/runs/{run_id}/artifacts/{item['artifact']}", {
-                "artifact_type": "model-file", "s3_bucket": bucket, "s3_key": stored.key,
-                "s3_version_id": stored.version_id, "sha256": stored.sha256, "size_bytes": stored.size_bytes,
-                "media_type": "application/octet-stream", "retention_class": retention_class,
-                "metadata": {**metadata, "path": item["path"], "storage_backend": "s3"},
-            }, "file-" + canonical_sha256([stable_key, item["artifact"]]))
+            client.request(
+                "PUT",
+                f"/v1/runs/{run_id}/artifacts/{item['artifact']}",
+                {
+                    "artifact_type": "model-file",
+                    "s3_bucket": bucket,
+                    "s3_key": stored.key,
+                    "s3_version_id": stored.version_id,
+                    "sha256": stored.sha256,
+                    "size_bytes": stored.size_bytes,
+                    "media_type": "application/octet-stream",
+                    "retention_class": retention_class,
+                    "metadata": {**metadata, "path": item["path"], "storage_backend": "s3"},
+                },
+                "file-" + canonical_sha256([stable_key, item["artifact"]]),
+            )
 
     payloads: dict[tuple[str, str], list[JsonObject]] = {}
     for item in files:
@@ -362,9 +380,14 @@ def _selected_invocation_keys(selected_matrix: Path | None) -> set[tuple[str, st
     for index, entry in enumerate(include):
         if not isinstance(entry, dict):
             raise ValidationError(f"{selected_matrix}: selected build matrix entry {index} must be an object")
-        key = tuple(str(entry.get(field, "")) for field in (
-            "model_id", "build_profile_id", "compile_invocation_id",
-        ))
+        key = tuple(
+            str(entry.get(field, ""))
+            for field in (
+                "model_id",
+                "build_profile_id",
+                "compile_invocation_id",
+            )
+        )
         if not all(key):
             raise ValidationError(
                 f"{selected_matrix}: selected build matrix entry {index} must identify a compile invocation"
@@ -380,8 +403,11 @@ def _catalog_models(models: dict[str, Any]) -> dict[str, Any]:
     from .conversion import selections
 
     selected = selections()
-    return {key: model for key, model in models.items()
-            if model["components"][0]["source"]["type"] != "conversion" or key in selected}
+    return {
+        key: model
+        for key, model in models.items()
+        if model["components"][0]["source"]["type"] != "conversion" or key in selected
+    }
 
 
 def _catalog_license(model: JsonObject, licenses: JsonObject) -> JsonObject:
@@ -395,7 +421,10 @@ def _head_matrix(root: Path, models: dict[str, Any]) -> list[JsonObject]:
     models = _catalog_models(models)
     compiler_version = resolve_model_compiler(root)["identity"]
     return build_matrix(
-        models, sorted(models), repository=root, compiler_version=compiler_version,
+        models,
+        sorted(models),
+        repository=root,
+        compiler_version=compiler_version,
     )["include"]
 
 
@@ -407,29 +436,48 @@ def _catalog_outputs(model: JsonObject) -> tuple[list[JsonObject], list[JsonObje
     for profile_id, selection in selections.items():
         # The registry leaves requirements out of a branch selection. It keeps the selection only
         # while the profile's build_requirements equal them.
-        requirements = (selection["requirements"] if "requirements" in selection
-                        else model["build_requirements"][profile_id])
+        requirements = (
+            selection["requirements"] if "requirements" in selection else model["build_requirements"][profile_id]
+        )
         components = [item for item in selection["artifacts"] if item.get("component_id")]
         for component in components:
-            invocation = next(item for item in requirements["invocations"]
-                              if component["component_id"] in item["component_ids"])
-            builds.append({
-                **component, "build_profile_id": profile_id, "compile_invocation_id": profile_id,
-                "compile_fingerprint": invocation["compile_fingerprint"],
-            })
+            invocation = next(
+                item for item in requirements["invocations"] if component["component_id"] in item["component_ids"]
+            )
+            builds.append(
+                {
+                    **component,
+                    "build_profile_id": profile_id,
+                    "compile_invocation_id": profile_id,
+                    "compile_fingerprint": invocation["compile_fingerprint"],
+                }
+            )
         for package in (item for item in selection["artifacts"] if item.get("package_id")):
             requirement = next(item for item in requirements["packages"] if item["id"] == package["package_id"])
-            packages.append({
-                **package, "build_profile_id": profile_id,
-                "component_run_ids": {item["component_id"]: item["run_id"] for item in components
-                                      if item["component_id"] in requirement["component_ids"]},
-            })
+            packages.append(
+                {
+                    **package,
+                    "build_profile_id": profile_id,
+                    "component_run_ids": {
+                        item["component_id"]: item["run_id"]
+                        for item in components
+                        if item["component_id"] in requirement["component_ids"]
+                    },
+                }
+            )
     return builds, packages
 
 
 def _refresh_approved_benchmarks(
-    root: Path, document: JsonObject, source: JsonObject, read_api_url: str, read: ReadRequest,
-    *, model_id: str | None = None, profile_id: str | None = None, digests: dict[str, str] | None = None,
+    root: Path,
+    document: JsonObject,
+    source: JsonObject,
+    read_api_url: str,
+    read: ReadRequest,
+    *,
+    model_id: str | None = None,
+    profile_id: str | None = None,
+    digests: dict[str, str] | None = None,
 ) -> None:
     """Point at the approved producing runs, without changing approval-owned outputs or fingerprint formats.
 
@@ -452,13 +500,19 @@ def _refresh_approved_benchmarks(
                 continue
             # Raw builds may still describe an older automatic build of this profile.
             fingerprints.pop(selected_profile, None)
-            stages = [stage for stage in ("performance", "accuracy")
-                      if selected_profile in benchmarked_profiles(model, stage)]
+            stages = [
+                stage for stage in ("performance", "accuracy") if selected_profile in benchmarked_profiles(model, stage)
+            ]
             if not stages:
                 continue
-            builds = {build["component_id"]: build for build in _catalog_outputs({
-                "approved_deployments": {selected_profile: selection},
-            })[0]}
+            builds = {
+                build["component_id"]: build
+                for build in _catalog_outputs(
+                    {
+                        "approved_deployments": {selected_profile: selection},
+                    }
+                )[0]
+            }
             if set(builds) != {component["id"] for component in model["components"]}:
                 continue
             for component in model["components"]:
@@ -508,22 +562,18 @@ def build_catalog_snapshot(
     licenses = json.loads((root / LICENSES_RELATIVE_PATH).read_text(encoding="utf-8"))
     matrix = _head_matrix(root, models) if matrix is None else matrix
     receipts = _publication_receipts(Path(compiled_dir).expanduser().resolve() if compiled_dir else None)
-    package_receipts = _package_publication_receipts(
-        Path(package_dir).expanduser().resolve() if package_dir else None
-    )
+    package_receipts = _package_publication_receipts(Path(package_dir).expanduser().resolve() if package_dir else None)
     selected_invocations = _selected_invocation_keys(
         Path(selected_matrix).expanduser().resolve() if selected_matrix else None
     )
     known_invocations = {
-        (entry["model_id"], entry["build_profile_id"], entry["compile_invocation_id"])
-        for entry in matrix
+        (entry["model_id"], entry["build_profile_id"], entry["compile_invocation_id"]) for entry in matrix
     }
     unknown_invocations = sorted(selected_invocations - known_invocations)
     if unknown_invocations:
         model_id, profile_id, invocation_id = unknown_invocations[0]
         raise ValidationError(
-            "selected build matrix references unknown compile invocation "
-            f"{model_id}/{profile_id}/{invocation_id}"
+            f"selected build matrix references unknown compile invocation {model_id}/{profile_id}/{invocation_id}"
         )
     selected_profiles = {(model_id, profile_id) for model_id, profile_id, _ in selected_invocations}
     previous_builds: dict[tuple[str, str, str], JsonObject] = {}
@@ -583,8 +633,7 @@ def build_catalog_snapshot(
                 f"{invocation['compile_invocation_id']}"
             )
         requires_pending = not any(invocation_receipts) and any(
-            previous_builds.get(key, {}).get("compile_fingerprint") != invocation["compile_fingerprint"]
-            for key in keys
+            previous_builds.get(key, {}).get("compile_fingerprint") != invocation["compile_fingerprint"] for key in keys
         )
         if requires_pending:
             if not incremental:
@@ -614,9 +663,7 @@ def build_catalog_snapshot(
             receipt = receipts.get(key)
             prior = previous_builds.get(key)
             if receipt is not None and receipt.get("compile_fingerprint") != invocation["compile_fingerprint"]:
-                raise ValidationError(
-                    f"publication receipt fingerprint does not match {key[0]}/{key[1]}/{key[2]}"
-                )
+                raise ValidationError(f"publication receipt fingerprint does not match {key[0]}/{key[1]}/{key[2]}")
             run_id = receipt.get("run_id") if receipt is not None else None
             artifact_sha256 = receipt.get("artifact_sha256") if receipt is not None else None
             if (
@@ -632,9 +679,7 @@ def build_catalog_snapshot(
                     f"fingerprint {invocation['compile_fingerprint']}"
                 )
             if not isinstance(artifact_sha256, str) or len(artifact_sha256) != 64:
-                raise ValidationError(
-                    f"no immutable MPK checksum matches {key[0]}/{key[1]}/{key[2]}"
-                )
+                raise ValidationError(f"no immutable MPK checksum matches {key[0]}/{key[1]}/{key[2]}")
             invocation_builds.append(
                 {
                     "build_profile_id": key[1],
@@ -693,15 +738,17 @@ def build_catalog_snapshot(
                     raise ValidationError(
                         f"package receipt does not link every component for {model_id}/{profile_id}/{declaration['id']}"
                     )
-                packages_by_model[model_id].append({
-                    "package_id": declaration["id"],
-                    "build_profile_id": profile_id,
-                    "run_id": package["run_id"],
-                    "artifact_sha256": package["artifact_sha256"],
-                    "size_bytes": package["size_bytes"],
-                    "package_fingerprint": package["package_fingerprint"],
-                    "component_run_ids": component_runs,
-                })
+                packages_by_model[model_id].append(
+                    {
+                        "package_id": declaration["id"],
+                        "build_profile_id": profile_id,
+                        "run_id": package["run_id"],
+                        "artifact_sha256": package["artifact_sha256"],
+                        "size_bytes": package["size_bytes"],
+                        "package_fingerprint": package["package_fingerprint"],
+                        "component_run_ids": component_runs,
+                    }
+                )
 
     model_entries = []
     for model_id, model in sorted(models.items()):
@@ -734,17 +781,25 @@ def build_catalog_snapshot(
                     if profile["id"] not in package["build_profiles"]:
                         continue
                     native = components[package["components"][0]]["interface"]["format"] == "huggingface"
-                    packages.append({
-                        "id": package["id"], "component_ids": sorted(package["components"]),
-                        "layout": "directory" if native else "archive", "format": "llima" if native else "zip",
-                    })
+                    packages.append(
+                        {
+                            "id": package["id"],
+                            "component_ids": sorted(package["components"]),
+                            "layout": "directory" if native else "archive",
+                            "format": "llima" if native else "zip",
+                        }
+                    )
                 requirements[profile["id"]] = {
-                    "version": 1, "compiler_version": resolve_model_compiler(root)["version"],
+                    "version": 1,
+                    "compiler_version": resolve_model_compiler(root)["version"],
                     "invocations": [
-                        {"id": item["compile_invocation_id"], "component_ids": sorted(item["component_ids"]),
-                         "compile_fingerprint": item["compile_fingerprint"]}
-                        for item in matrix if item["model_id"] == model_id
-                        and item["build_profile_id"] == profile["id"]
+                        {
+                            "id": item["compile_invocation_id"],
+                            "component_ids": sorted(item["component_ids"]),
+                            "compile_fingerprint": item["compile_fingerprint"],
+                        }
+                        for item in matrix
+                        if item["model_id"] == model_id and item["build_profile_id"] == profile["id"]
                     ],
                     "packages": packages,
                 }
@@ -794,7 +849,12 @@ def build_catalog_snapshot(
 
 
 def _previous_documentation_object(
-    read: ReadRequest, read_api_url: str, run_id: str, bucket: str, content: JsonObject, branch_key: str,
+    read: ReadRequest,
+    read_api_url: str,
+    run_id: str,
+    bucket: str,
+    content: JsonObject,
+    branch_key: str,
 ) -> tuple[str, str] | None:
     artifact_name = content["artifact_name"]
     try:
@@ -809,8 +869,10 @@ def _previous_documentation_object(
     key, version = artifact.get("s3_key"), artifact.get("s3_version_id")
     if (
         artifact.get("s3_bucket") == bucket
-        and isinstance(key, str) and key.startswith(f"models/{branch_key}/")
-        and isinstance(version, str) and version
+        and isinstance(key, str)
+        and key.startswith(f"models/{branch_key}/")
+        and isinstance(version, str)
+        and version
         and artifact.get("sha256") == content["artifact_sha256"]
         and artifact.get("size_bytes") == content["size_bytes"]
     ):
@@ -819,14 +881,23 @@ def _previous_documentation_object(
 
 
 def _store_documentation_file(
-    store: S3ArtifactStore, path: Path, content: JsonObject, prior: JsonObject, branch_key: str,
-    model_id: str, publication_commit: str | None, resolve_previous: Callable[[JsonObject], tuple[str, str] | None],
+    store: S3ArtifactStore,
+    path: Path,
+    content: JsonObject,
+    prior: JsonObject,
+    branch_key: str,
+    model_id: str,
+    publication_commit: str | None,
+    resolve_previous: Callable[[JsonObject], tuple[str, str] | None],
 ) -> S3Object:
     digest = content["artifact_sha256"]
     key = f"models/{branch_key}/documentation/{model_id}/{digest}/{path.name}"
     options = {"media_type": content["media_type"]}
-    if (publication_commit and prior.get("artifact_sha256") == digest
-            and prior.get("size_bytes") == content["size_bytes"]):
+    if (
+        publication_commit
+        and prior.get("artifact_sha256") == digest
+        and prior.get("size_bytes") == content["size_bytes"]
+    ):
         previous_object = resolve_previous(content)
         if previous_object is None:
             # Older publishers keyed objects by the original publication commit.
@@ -872,8 +943,12 @@ def publish_model_documentation(
             # Incremental catalog updates must preserve the current revision's receipt verbatim.
             receipts[model_id] = prior
             continue
-        documentation = load_model_documentation(root / "models" / model_id, model["display_name"], repository=root,
-            is_genai=any(c["interface"]["format"] == "huggingface" for c in model["components"]))
+        documentation = load_model_documentation(
+            root / "models" / model_id,
+            model["display_name"],
+            repository=root,
+            is_genai=any(c["interface"]["format"] == "huggingface" for c in model["components"]),
+        )
         hero = documentation["hero"]
         hero_content = {
             "artifact_name": hero["artifact_name"],
@@ -897,8 +972,10 @@ def publish_model_documentation(
         original_commit = prior.get("publication_commit", prior.get("source_commit"))
         if not isinstance(original_commit, str) or not re.fullmatch(r"[0-9a-f]{40}", original_commit):
             original_commit = None
-        if original_commit and isinstance(prior.get("run_id"), str) and all(
-            prior.get(field) == value for field, value in content.items()
+        if (
+            original_commit
+            and isinstance(prior.get("run_id"), str)
+            and all(prior.get(field) == value for field, value in content.items())
         ):
             receipts[model_id] = {
                 **content,
@@ -912,21 +989,39 @@ def publish_model_documentation(
             import boto3
 
             store = S3ArtifactStore(bucket, kms_key_id=kms_key_id, s3_client=boto3.client("s3", region_name=aws_region))
+
         def previous_object(file_content: JsonObject) -> tuple[str, str] | None:
             if not read_api_url or not isinstance(prior.get("run_id"), str):
                 return None
             return _previous_documentation_object(
-                read, read_api_url, prior["run_id"], bucket, file_content, branch_key,
+                read,
+                read_api_url,
+                prior["run_id"],
+                bucket,
+                file_content,
+                branch_key,
             )
 
         stored = _store_documentation_file(
-            store, documentation["path"], content, prior, branch_key, model_id, original_commit,
+            store,
+            documentation["path"],
+            content,
+            prior,
+            branch_key,
+            model_id,
+            original_commit,
             previous_object,
         )
         prior_hero = prior.get("hero")
         stored_hero = _store_documentation_file(
-            store, hero["path"], hero_content, prior_hero if isinstance(prior_hero, dict) else {},
-            branch_key, model_id, original_commit, previous_object,
+            store,
+            hero["path"],
+            hero_content,
+            prior_hero if isinstance(prior_hero, dict) else {},
+            branch_key,
+            model_id,
+            original_commit,
+            previous_object,
         )
         parameters = {
             "schema_version": 2,
@@ -974,45 +1069,59 @@ def publish_model_documentation(
         }
         invocation_identity = canonical_sha256(create_body)[:16]
         stable_key = (
-            f"model-documentation-{branch_identity}-{git_sha}-{model_id}-"
-            f"{run_fingerprint[:16]}-{invocation_identity}"
+            f"model-documentation-{branch_identity}-{git_sha}-{model_id}-{run_fingerprint[:16]}-{invocation_identity}"
         )
         create = client.request("POST", "/v1/runs", create_body, f"{stable_key}-create")
         run_id = _require_text(create.get("run_id"), "run_id")
-        client.request("PUT", f"/v1/runs/{run_id}/parameters", {
-            "parameters": parameters,
-            "canonical_sha256": canonical_sha256(parameters),
-        }, f"{stable_key}-parameters")
-        client.request("PUT", f"/v1/runs/{run_id}/artifacts/readme", {
-            "artifact_type": "model-readme",
-            "s3_bucket": bucket,
-            "s3_key": stored.key,
-            "s3_version_id": stored.version_id,
-            "sha256": stored.sha256,
-            "size_bytes": stored.size_bytes,
-            "media_type": "text/markdown; charset=utf-8",
-            "retention_class": "branch",
-            "metadata": {
-                "model_id": model_id,
-                "source_path": documentation["source_path"],
-                "source_commit": git_sha,
+        client.request(
+            "PUT",
+            f"/v1/runs/{run_id}/parameters",
+            {
+                "parameters": parameters,
+                "canonical_sha256": canonical_sha256(parameters),
             },
-        }, f"{stable_key}-artifact")
-        client.request("PUT", f"/v1/runs/{run_id}/artifacts/{hero['artifact_name']}", {
-            "artifact_type": "model-readme-hero",
-            "s3_bucket": bucket,
-            "s3_key": stored_hero.key,
-            "s3_version_id": stored_hero.version_id,
-            "sha256": stored_hero.sha256,
-            "size_bytes": stored_hero.size_bytes,
-            "media_type": hero["media_type"],
-            "retention_class": "branch",
-            "metadata": {
-                "model_id": model_id,
-                "source_path": hero["source_path"],
-                "source_commit": git_sha,
+            f"{stable_key}-parameters",
+        )
+        client.request(
+            "PUT",
+            f"/v1/runs/{run_id}/artifacts/readme",
+            {
+                "artifact_type": "model-readme",
+                "s3_bucket": bucket,
+                "s3_key": stored.key,
+                "s3_version_id": stored.version_id,
+                "sha256": stored.sha256,
+                "size_bytes": stored.size_bytes,
+                "media_type": "text/markdown; charset=utf-8",
+                "retention_class": "branch",
+                "metadata": {
+                    "model_id": model_id,
+                    "source_path": documentation["source_path"],
+                    "source_commit": git_sha,
+                },
             },
-        }, f"{stable_key}-hero-artifact")
+            f"{stable_key}-artifact",
+        )
+        client.request(
+            "PUT",
+            f"/v1/runs/{run_id}/artifacts/{hero['artifact_name']}",
+            {
+                "artifact_type": "model-readme-hero",
+                "s3_bucket": bucket,
+                "s3_key": stored_hero.key,
+                "s3_version_id": stored_hero.version_id,
+                "sha256": stored_hero.sha256,
+                "size_bytes": stored_hero.size_bytes,
+                "media_type": hero["media_type"],
+                "retention_class": "branch",
+                "metadata": {
+                    "model_id": model_id,
+                    "source_path": hero["source_path"],
+                    "source_commit": git_sha,
+                },
+            },
+            f"{stable_key}-hero-artifact",
+        )
         client.request("POST", f"/v1/runs/{run_id}/finalize", {"status": "completed"}, f"{stable_key}-finalize")
         receipts[model_id] = {**content, "run_id": run_id, "source_commit": git_sha}
     return receipts
@@ -1041,6 +1150,7 @@ def _remaining_pending_builds(prior: JsonObject, document: JsonObject) -> list[J
         ]
         if not all(published):
             remaining.append(pending)
+
     def key(item):
         return item["model_id"], item["build_profile_id"], item["compile_fingerprint"]
 
@@ -1049,7 +1159,8 @@ def _remaining_pending_builds(prior: JsonObject, document: JsonObject) -> list[J
         if key(item) not in known:
             logging.warning(
                 "%s/%s is not pending in this catalog revision; publish its build from a new Git revision",
-                item["model_id"], item["build_profile_id"],
+                item["model_id"],
+                item["build_profile_id"],
             )
     return remaining
 
@@ -1063,11 +1174,54 @@ def _without_selections(model: JsonObject) -> JsonObject:
     profiles, which the registry rejects once the builds they name are gone."""
     selected = {profile_id for key in SERVER_OWNED_SELECTIONS for profile_id in model.get(key, {})}
     entry = {key: value for key, value in model.items() if key not in SERVER_OWNED_SELECTIONS}
-    fingerprints = {profile_id: value for profile_id, value in entry.pop("benchmark_fingerprints", {}).items()
-                    if profile_id not in selected}
+    fingerprints = {
+        profile_id: value
+        for profile_id, value in entry.pop("benchmark_fingerprints", {}).items()
+        if profile_id not in selected
+    }
     if fingerprints:
         entry["benchmark_fingerprints"] = fingerprints
     return entry
+
+
+# The develop catalog decides which models' weights are public, so an older revision must not replace it.
+PROTECTED_CATALOG_BRANCH = "develop"
+CATALOG_HEAD_REMOTE = "https://github.com/sima-neat/models"
+
+
+def remote_branch_head(branch: str) -> str:
+    """Return the branch tip on GitHub; a delayed run's own checkout cannot show that it is stale."""
+    try:
+        completed = subprocess.run(
+            ["git", "ls-remote", "--exit-code", CATALOG_HEAD_REMOTE, f"refs/heads/{branch}"],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValidationError(f"cannot read the {branch} head from {CATALOG_HEAD_REMOTE}: {exc}") from exc
+    fields = completed.stdout.split()
+    head = fields[0].lower() if fields else ""
+    if re.fullmatch(r"[0-9a-f]{40}", head) is None:
+        raise ValidationError(f"{CATALOG_HEAD_REMOTE} returned no {branch} head")
+    return head
+
+
+def require_catalog_head(branch: str, git_sha: str, branch_head: Callable[[str], str] | None = None) -> None:
+    """Refuse to initialize the protected catalog from any revision but the branch's current head.
+
+    A manual dispatch, a re-run or a late compile of an older revision would otherwise replace the current
+    revision's catalog and undo license corrections made since.
+    """
+    if branch != PROTECTED_CATALOG_BRANCH:
+        return
+    head = (branch_head or remote_branch_head)(branch)
+    if head != git_sha.lower():
+        raise ValidationError(
+            f"refusing to initialize the {branch} catalog at {git_sha.lower()}: {branch} is now at {head}, "
+            "whose own run publishes it"
+        )
 
 
 def publish_catalog(
@@ -1090,6 +1244,7 @@ def publish_catalog(
     request: Request | None = None,
     read_request: ReadRequest | None = None,
     artifact_store: S3ArtifactStore | None = None,
+    branch_head: Callable[[str], str] | None = None,
 ) -> JsonObject:
     client = SigV4RegistryClient(api_url, aws_region, request=request)
     read = read_request or _public_registry_json
@@ -1111,11 +1266,18 @@ def publish_catalog(
         }
         # A run that selected fewer models may have cataloged this revision. Its receipts then lack the
         # models this run adds, so the revision's receipts are reused only when they cover each of them.
-        if (record and record.get("catalog_revision") == git_sha.lower()
-                and len(previous_receipts) == len(catalog_models)
-                and set(models) - deferred_models <= set(previous_receipts)):
+        if (
+            record
+            and record.get("catalog_revision") == git_sha.lower()
+            and len(previous_receipts) == len(catalog_models)
+            and set(models) - deferred_models <= set(previous_receipts)
+        ):
             documentation_receipts = previous_receipts
         else:
+            # A run that cannot initialize the catalog must not upload documentation for it. The check runs again
+            # below, because the branch can move while the documentation uploads.
+            if not record or record.get("catalog_revision") != git_sha.lower():
+                require_catalog_head(branch, git_sha, branch_head)
             documentation_receipts = publish_model_documentation(
                 repository=repository,
                 api_url=api_url,
@@ -1141,13 +1303,17 @@ def publish_catalog(
         target_catalog, sources = read_catalog_sources(read, read_api_url, branch, base_branches)
         target_revision = target_catalog.get("catalog_revision") if isinstance(target_catalog, dict) else None
         continuing_revision = target_revision == git_sha.lower()
+        if not continuing_revision:
+            require_catalog_head(branch, git_sha, branch_head)
         if continuing_revision and documentation_receipts is not None and sources:
             # A concurrent publisher may have initialized this revision while we were preparing it.
-            documentation_receipts.update({
-                model["id"]: model["documentation"]
-                for model in sources[0].get("models", [])
-                if isinstance(model.get("documentation"), dict)
-            })
+            documentation_receipts.update(
+                {
+                    model["id"]: model["documentation"]
+                    for model in sources[0].get("models", [])
+                    if isinstance(model.get("documentation"), dict)
+                }
+            )
         if continuing_revision and force_rebuild_all:
             selected = _selected_invocation_keys(
                 Path(selected_matrix).expanduser().resolve() if selected_matrix else None
@@ -1172,9 +1338,14 @@ def publish_catalog(
         # when a base branch finishes rebuilding before this branch does.
         # Apply the same revision boundary when carrying deferred conversion entries.
         # The production branch's new revision takes the default branch's finished builds first.
-        sources = sources[:1] if continuing_revision else [
-            *read_default_branch_builds(read, read_api_url, branch, matrix), *sources,
-        ]
+        sources = (
+            sources[:1]
+            if continuing_revision
+            else [
+                *read_default_branch_builds(read, read_api_url, branch, matrix),
+                *sources,
+            ]
+        )
         previous = merge_catalog_sources(sources, matrix)
         deferred = set(deferred_models)
         if deferred:
@@ -1203,7 +1374,11 @@ def publish_catalog(
             matrix=matrix,
         )
         _refresh_approved_benchmarks(
-            root, document, target_catalog.get("document", {}) if target_catalog else {}, read_api_url, read,
+            root,
+            document,
+            target_catalog.get("document", {}) if target_catalog else {},
+            read_api_url,
+            read,
             digests=digests,
         )
         if continuing_revision and isinstance(target_catalog, dict) and "pending_builds" in target_catalog["document"]:
@@ -1257,12 +1432,11 @@ def stage_catalog_build(
     output = Path(output_dir).expanduser().resolve()
     read = read_request or _public_registry_json
     base_url = api_url.rstrip("/")
-    # Reject the signed-read API here, before a board is claimed: build-files.json gives the DevKit this URL, and the
-    # DevKit reads it without credentials.
+    # Keep staged metadata portable. Only the trusted workflow configures the IAM fallback.
     if base_url and base_url == iam_read_api_url():
         raise ValidationError(
             f"cannot stage from {base_url}: it is the registry API this job reads with credentials "
-            "(MODEL_REGISTRY_IAM_READ_API_URL), and the DevKit reads build-files.json's registry without them; "
+            "(MODEL_REGISTRY_IAM_READ_API_URL), and build-files.json requires a public base URL; "
             "stage from the public read URL (VULCAN_ARTIFACT_REGISTRY_PUBLIC_READ_URL)"
         )
     catalog_branch = deployment_branch or branch
@@ -1285,7 +1459,8 @@ def stage_catalog_build(
     model = load_and_validate_model(root / "models" / model_id, root / "schemas" / "model.schema.json")
     invocation = next(
         (
-            item for item in build_matrix({model_id: model}, [model_id], [build_profile_id])["include"]
+            item
+            for item in build_matrix({model_id: model}, [model_id], [build_profile_id])["include"]
             if item["compile_invocation_id"] == compile_invocation_id
         ),
         None,
@@ -1329,8 +1504,13 @@ def stage_catalog_build(
         digest = artifact.get("sha256")
         size_bytes = artifact.get("size_bytes")
         download_url = artifact.get("download_url")
-        if (not isinstance(digest, str) or len(digest) != 64 or type(size_bytes) is not int or size_bytes < 1
-                or not isinstance(download_url, str)):
+        if (
+            not isinstance(digest, str)
+            or len(digest) != 64
+            or type(size_bytes) is not int
+            or size_bytes < 1
+            or not isinstance(download_url, str)
+        ):
             raise ValidationError(f"artifact registry returned incomplete MPK metadata for {run_id}")
         if digest != build.get("artifact_sha256", digest):
             raise ValidationError(f"registry MPK checksum does not match the current catalog for {run_id}")
@@ -1348,19 +1528,33 @@ def stage_catalog_build(
             if not isinstance(manifest, dict) or manifest.get("format") != "llima":
                 raise ValidationError(f"invalid LLiMa deployment manifest for {run_id}")
             files.extend(
-                BuildFile(f"{component_id}/deployment/{item['path']}", run_id, item["artifact"], item["sha256"],
-                          item["size_bytes"])
+                BuildFile(
+                    f"{component_id}/deployment/{item['path']}",
+                    run_id,
+                    item["artifact"],
+                    item["sha256"],
+                    item["size_bytes"],
+                )
                 for item in deployment_files(manifest)
             )
         else:
             files.append(archive)
         (component_dir / "registry-publication.json").write_text(
-            json.dumps({"runs": [{
-                "model_id": model_id,
-                "build_profile_id": build_profile_id,
-                "component_id": component_id,
-                "run_id": run_id,
-            }]}, indent=2, sort_keys=True) + "\n",
+            json.dumps(
+                {
+                    "runs": [
+                        {
+                            "model_id": model_id,
+                            "build_profile_id": build_profile_id,
+                            "component_id": component_id,
+                            "run_id": run_id,
+                        }
+                    ]
+                },
+                indent=2,
+                sort_keys=True,
+            )
+            + "\n",
             encoding="utf-8",
         )
         staged_outputs.append(
@@ -1373,12 +1567,15 @@ def stage_catalog_build(
         )
     runtime_files = []
     runtime_package = None
-    package = next((
-        item for item in catalog_packages
-        if isinstance(item, dict) and (item.get("build_profile_id"), item.get("package_id")) == (
-            build_profile_id, "default"
-        )
-    ), None)
+    package = next(
+        (
+            item
+            for item in catalog_packages
+            if isinstance(item, dict)
+            and (item.get("build_profile_id"), item.get("package_id")) == (build_profile_id, "default")
+        ),
+        None,
+    )
     if package is not None:
         response = read(f"{base_url}/v1/runs/{package['run_id']}/artifacts/package")
         artifact = response.get("artifact")
@@ -1389,11 +1586,13 @@ def stage_catalog_build(
             raise ValidationError("artifact registry returned invalid package metadata")
         if "runtime_files" in metadata:
             component_runs = {item["component_id"]: item["run_id"] for item in staged_outputs}
-            if (artifact.get("sha256") != package.get("artifact_sha256", artifact.get("sha256"))
-                    or artifact.get("size_bytes") != package.get("size_bytes", artifact.get("size_bytes"))
-                    or not isinstance(artifact.get("download_url"), str)
-                    or metadata.get("component_run_ids") != component_runs
-                    or package.get("component_run_ids") != component_runs):
+            if (
+                artifact.get("sha256") != package.get("artifact_sha256", artifact.get("sha256"))
+                or artifact.get("size_bytes") != package.get("size_bytes", artifact.get("size_bytes"))
+                or not isinstance(artifact.get("download_url"), str)
+                or metadata.get("component_run_ids") != component_runs
+                or package.get("component_run_ids") != component_runs
+            ):
                 raise ValidationError("runtime-file package does not match the current catalog build")
             runtime_files = metadata["runtime_files"]
             # Reject an empty list here, before a board is claimed: publication records runtime_files only when the
@@ -1401,19 +1600,26 @@ def stage_catalog_build(
             if not isinstance(runtime_files, list) or not runtime_files:
                 raise ValidationError(f"package run {package['run_id']}: runtime_files must be a non-empty list")
             # The DevKit restores the runtime files from the package and then removes the archive.
-            runtime_package = BuildFile("packages/default/package.zip", package["run_id"], "package",
-                                        artifact["sha256"], artifact["size_bytes"])
+            runtime_package = BuildFile(
+                "packages/default/package.zip", package["run_id"], "package", artifact["sha256"], artifact["size_bytes"]
+            )
     # The same manifest a compile writes, so later stages read restored and fresh builds alike.
     (profile_dir / "compile-outputs.json").write_text(
-        json.dumps({
-            "model_id": model_id,
-            "build_profile_id": build_profile_id,
-            "compile_invocation_id": compile_invocation_id,
-            "outputs": [
-                {key: item[key] for key in ("component_id", *compile_output_fields(item))} for item in staged_outputs
-            ],
-            **({"runtime_files": runtime_files} if runtime_files else {}),
-        }, indent=2, sort_keys=True) + "\n",
+        json.dumps(
+            {
+                "model_id": model_id,
+                "build_profile_id": build_profile_id,
+                "compile_invocation_id": compile_invocation_id,
+                "outputs": [
+                    {key: item[key] for key in ("component_id", *compile_output_fields(item))}
+                    for item in staged_outputs
+                ],
+                **({"runtime_files": runtime_files} if runtime_files else {}),
+            },
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
         encoding="utf-8",
     )
     StagedBuildFiles(base_url, tuple(files), runtime_package).write(profile_dir)
@@ -1442,17 +1648,33 @@ def stage_benchmark_baseline(
         return {"count": 0}
     reference = load_and_validate_model(root / "models" / baseline["model_id"])
     profile = baseline["build_profile"]
-    invocation = build_matrix({reference["id"]: reference}, [reference["id"]], [profile],
-        repository=root, compiler_version=resolve_model_compiler(root)["identity"])["include"][0]
+    invocation = build_matrix(
+        {reference["id"]: reference},
+        [reference["id"]],
+        [profile],
+        repository=root,
+        compiler_version=resolve_model_compiler(root)["identity"],
+    )["include"][0]
     if reference["components"][0]["interface"]["format"] != "huggingface":
         raise ValidationError("a speculative benchmark baseline must be a native LLiMa deployment")
-    result = stage_catalog_build(repository=root, output_dir=output, model_id=reference["id"],
-        build_profile_id=profile, compile_invocation_id=invocation["compile_invocation_id"],
-        expected_compile_fingerprint=invocation["compile_fingerprint"], **registry_options)
+    result = stage_catalog_build(
+        repository=root,
+        output_dir=output,
+        model_id=reference["id"],
+        build_profile_id=profile,
+        compile_invocation_id=invocation["compile_invocation_id"],
+        expected_compile_fingerprint=invocation["compile_fingerprint"],
+        **registry_options,
+    )
     component = result["outputs"][0]
-    identity = {"model_id": reference["id"], "display_name": reference["display_name"], "build_profile_id": profile,
-                "deployment": f"{reference['id']}/{profile}/{component['component_id']}/deployment",
-                "compile_run_id": component["run_id"], "artifact_sha256": component["artifact_sha256"]}
+    identity = {
+        "model_id": reference["id"],
+        "display_name": reference["display_name"],
+        "build_profile_id": profile,
+        "deployment": f"{reference['id']}/{profile}/{component['component_id']}/deployment",
+        "compile_run_id": component["run_id"],
+        "artifact_sha256": component["artifact_sha256"],
+    }
     # The DevKit reads the subset to measure from this receipt, so the benchmark needs no model.yaml there.
     samples = model.get("performance", {}).get("samples")
     if samples:
@@ -1519,8 +1741,10 @@ def _fidelity_result(
     if sorted(names) != sorted(config["outputs"]):
         raise ValidationError(f"{path}: numerical fidelity metrics must cover exactly {config['outputs']}")
     for metric in report["metrics"]:
-        values = [metric[field] for field in ("cosine_similarity", "normalized_rmse", "mean_absolute_error",
-                                               "max_absolute_error")]
+        values = [
+            metric[field]
+            for field in ("cosine_similarity", "normalized_rmse", "mean_absolute_error", "max_absolute_error")
+        ]
         if not all(math.isfinite(value) for value in values):
             raise ValidationError(f"{path}: numerical fidelity {metric['name']} must be finite")
     return report
@@ -1942,9 +2166,11 @@ def publish_compilations(
         # A new attempt of the same workflow run resumes the same registry
         # transaction instead of creating a duplicate record per attempt.
         key_digest = hashlib.sha256(
-            (f"{github_run_id}:{environment}:{branch}:{git_sha}:{model_id}:"
-             f"{build_profile_id}:{component_id}:{run_fingerprint}"
-             + (f":{candidate['deployment_id']}" if candidate else "")).encode()
+            (
+                f"{github_run_id}:{environment}:{branch}:{git_sha}:{model_id}:"
+                f"{build_profile_id}:{component_id}:{run_fingerprint}"
+                + (f":{candidate['deployment_id']}" if candidate else "")
+            ).encode()
         ).hexdigest()
         stable_key = f"models-{key_digest}"
         create = client.request(
@@ -1980,15 +2206,19 @@ def publish_compilations(
         run_id = _require_text(create.get("run_id"), "run_id")
         if candidate is not None:
             deployment_path = f"/v1/repositories/sima-neat/models/deployments/{candidate['deployment_id']}"
-            client.request("PUT", f"{deployment_path}/runs/{run_id}",
-                           {"role": f"compile-{component_id}"}, f"{stable_key}-bind")
+            client.request(
+                "PUT", f"{deployment_path}/runs/{run_id}", {"role": f"compile-{component_id}"}, f"{stable_key}-bind"
+            )
         source = component["source"]
         source_metadata = {"model_id": model_id, "component_id": component_id, "source_type": source["type"]}
         if native:
-            source_metadata.update({
-                "revision": model["upstream"]["revision"], "entrypoint": source["entrypoint"],
-                "files": source["files"],
-            })
+            source_metadata.update(
+                {
+                    "revision": model["upstream"]["revision"],
+                    "entrypoint": source["entrypoint"],
+                    "files": source["files"],
+                }
+            )
         model_card = model.get("upstream", {}).get("model_card")
         if isinstance(model_card, str) and model_card:
             source_metadata["model_card"] = model_card
@@ -2021,27 +2251,41 @@ def publish_compilations(
         )
 
         artifact_metadata = {
-            "model_id": model_id, "build_profile_id": build_profile_id,
-            "component_id": component_id, "target": target,
+            "model_id": model_id,
+            "build_profile_id": build_profile_id,
+            "component_id": component_id,
+            "target": target,
             **({"build_on_demand": True} if on_demand else {}),
         }
         if native:
             _publish_deployment_files(
-                client, store, run_id=run_id, stable_key=stable_key, bucket=bucket,
-                deployment=archive.parent / "deployment", files=files,
-                metadata=artifact_metadata, retention_class=retention_class,
+                client,
+                store,
+                run_id=run_id,
+                stable_key=stable_key,
+                bucket=bucket,
+                deployment=archive.parent / "deployment",
+                files=files,
+                metadata=artifact_metadata,
+                retention_class=retention_class,
                 upload_prefix=candidate["upload_prefix"].rstrip("/") if candidate else None,
             )
-            artifact_metadata.update({
-                "layout": "directory", "storage_backend": "s3", "file_count": len(files),
-                "deployment_size_bytes": sum(item["size_bytes"] for item in files),
-            })
+            artifact_metadata.update(
+                {
+                    "layout": "directory",
+                    "storage_backend": "s3",
+                    "file_count": len(files),
+                    "deployment_size_bytes": sum(item["size_bytes"] for item in files),
+                }
+            )
         relative_archive = archive.relative_to(dist).as_posix()
         object_key = f"models/{branch_key}/{commit_tag}/{relative_archive}"
         if candidate is not None:
             object_key = f"{candidate['upload_prefix'].rstrip('/')}/{run_id}/{archive.name}"
         stored = store.ensure_native_sha256(
-            archive, object_key, artifact_sha,
+            archive,
+            object_key,
+            artifact_sha,
             media_type="application/json" if native else "application/gzip",
         )
         client.request(
@@ -2068,8 +2312,7 @@ def publish_compilations(
             f"/v1/runs/{run_id}/test-results/compile/{validation}",
             {
                 "status": "passed",
-                "summary": {"deployment_validated" if native else "archive_validated": True,
-                            "checksum_verified": True},
+                "summary": {"deployment_validated" if native else "archive_validated": True, "checksum_verified": True},
             },
             f"{stable_key}-validation",
         )
@@ -2156,8 +2399,11 @@ def publish_packages(
         if declaration is None or profile_id not in declaration["build_profiles"]:
             raise ValidationError(f"{result_path}: package is not declared for {model_id}/{profile_id}/{package_id}")
         native = result.get("layout") == "directory"
-        expected_native = any(item["interface"]["format"] == "huggingface" for item in model["components"]
-                              if item["id"] in declaration["components"])
+        expected_native = any(
+            item["interface"]["format"] == "huggingface"
+            for item in model["components"]
+            if item["id"] in declaration["components"]
+        )
         if native != expected_native:
             raise ValidationError(f"{result_path}: package layout does not match its component interfaces")
         on_demand = model.get("build-on-demand", False)
@@ -2168,12 +2414,13 @@ def publish_packages(
         archive = result_path.parent / archive_name
         media_type = "application/json" if native else _package_media_type(archive_name)
         expected = result_path.parent / "deployment/manifest.json" if native else result_path.parent / archive.name
-        if (archive != expected or archive.is_symlink() or not archive.is_file()
-                or media_type is None):
+        if archive != expected or archive.is_symlink() or not archive.is_file() or media_type is None:
             raise ValidationError(f"{result_path}: package artifact is missing or unsafe")
         files = deployment_files(manifest) if native else []
-        if native and (json.loads(archive.read_text(encoding="utf-8")) != manifest
-                       or verify_llima(archive.parent, allow_manifest=True) != files):
+        if native and (
+            json.loads(archive.read_text(encoding="utf-8")) != manifest
+            or verify_llima(archive.parent, allow_manifest=True) != files
+        ):
             raise ValidationError(f"{result_path}: deployment files do not match the package manifest")
         artifact_sha, artifact_size = sha256_file(archive)
         package_size = sum(item["size_bytes"] for item in files) if native else artifact_size
@@ -2189,9 +2436,7 @@ def publish_packages(
             raise ValidationError(f"{result_path}: package redistribution policy forbids publication")
         components = manifest.get("components")
         component_ids = (
-            {item.get("id") for item in components if isinstance(item, dict)}
-            if isinstance(components, list)
-            else set()
+            {item.get("id") for item in components if isinstance(item, dict)} if isinstance(components, list) else set()
         )
         if component_ids != set(declaration["components"]):
             raise ValidationError(f"{result_path}: package manifest does not include exactly the declared components")
@@ -2209,20 +2454,28 @@ def publish_packages(
         if fidelity_path.is_file() != ("numerical_fidelity" in model):
             expectation = "requires" if "numerical_fidelity" in model else "must not contain"
             raise ValidationError(f"{result_path.parent}: the package {expectation} {FIDELITY_FILE}")
-        fidelity = _fidelity_result(
-            fidelity_path,
-            root / "schemas" / "numerical-fidelity.schema.json",
-            model_id=model_id,
-            build_profile_id=profile_id,
-            config=model["numerical_fidelity"],
-        ) if fidelity_path.is_file() else None
+        fidelity = (
+            _fidelity_result(
+                fidelity_path,
+                root / "schemas" / "numerical-fidelity.schema.json",
+                model_id=model_id,
+                build_profile_id=profile_id,
+                config=model["numerical_fidelity"],
+            )
+            if fidelity_path.is_file()
+            else None
+        )
         simulation_path = result_path.parent / SIMULATION_FILE
-        simulation = _mla_stage_simulation_result(
-            simulation_path,
-            root / "schemas" / "mla-stage-simulation.schema.json",
-            model_id=model_id,
-            build_profile_id=profile_id,
-        ) if simulation_path.is_file() else None
+        simulation = (
+            _mla_stage_simulation_result(
+                simulation_path,
+                root / "schemas" / "mla-stage-simulation.schema.json",
+                model_id=model_id,
+                build_profile_id=profile_id,
+            )
+            if simulation_path.is_file()
+            else None
+        )
 
         manifest_sha = canonical_sha256(manifest)
         parameters = {
@@ -2238,48 +2491,83 @@ def publish_packages(
         parameters["provenance"] = manifest.get("provenance", {})
         environment_document = {
             "vulcan_environment": environment,
-            "target_platform": manifest.get("target"), "packager": "model-registry",
+            "target_platform": manifest.get("target"),
+            "packager": "model-registry",
         }
-        stable_key = "model-package-" + hashlib.sha256(
-            (f"{github_run_id}:{environment}:{branch}:{git_sha}:{model_id}:{profile_id}:{package_id}:{run_fingerprint}"
-             + (f":{candidate['deployment_id']}" if candidate else "")).encode()
-        ).hexdigest()
-        create = client.request("POST", "/v1/runs", {
-            "run_type": "model_package", "commit_sha": git_sha,
-            "git_ref": f"refs/heads/{branch}", "ci_provider": "github-actions", "ci_run_url": github_run_url,
-            "run_fingerprint": run_fingerprint,
-            "environment": {
-                "fingerprint": canonical_sha256(environment_document),
-                "toolchain_name": "sima-model-registry", "toolchain_version": "1",
-                "target_platform": manifest.get("target"),
-                "properties": {"vulcan_environment": environment},
+        stable_key = (
+            "model-package-"
+            + hashlib.sha256(
+                (
+                    f"{github_run_id}:{environment}:{branch}:{git_sha}:{model_id}:{profile_id}:{package_id}:{run_fingerprint}"
+                    + (f":{candidate['deployment_id']}" if candidate else "")
+                ).encode()
+            ).hexdigest()
+        )
+        create = client.request(
+            "POST",
+            "/v1/runs",
+            {
+                "run_type": "model_package",
+                "commit_sha": git_sha,
+                "git_ref": f"refs/heads/{branch}",
+                "ci_provider": "github-actions",
+                "ci_run_url": github_run_url,
+                "run_fingerprint": run_fingerprint,
+                "environment": {
+                    "fingerprint": canonical_sha256(environment_document),
+                    "toolchain_name": "sima-model-registry",
+                    "toolchain_version": "1",
+                    "target_platform": manifest.get("target"),
+                    "properties": {"vulcan_environment": environment},
+                },
+                "metadata": {
+                    "model_id": model_id,
+                    "build_profile_id": profile_id,
+                    "package_id": package_id,
+                    "artifact_kind": "full-package",
+                    "github_run_id": github_run_id,
+                    "license": manifest["license"],
+                    "component_run_ids": component_runs,
+                    **({"build_on_demand": True} if on_demand else {}),
+                },
             },
-            "metadata": {
-                "model_id": model_id, "build_profile_id": profile_id, "package_id": package_id,
-                "artifact_kind": "full-package", "github_run_id": github_run_id,
-                "license": manifest["license"], "component_run_ids": component_runs,
-                **({"build_on_demand": True} if on_demand else {}),
-            },
-        }, f"{stable_key}-create")
+            f"{stable_key}-create",
+        )
         run_id = _require_text(create.get("run_id"), "run_id")
         if candidate is not None:
             deployment_path = f"/v1/repositories/sima-neat/models/deployments/{candidate['deployment_id']}"
-            client.request("PUT", f"{deployment_path}/runs/{run_id}",
-                           {"role": f"package-{package_id}"}, f"{stable_key}-bind")
+            client.request(
+                "PUT", f"{deployment_path}/runs/{run_id}", {"role": f"package-{package_id}"}, f"{stable_key}-bind"
+            )
         for component_id, component_run_id in sorted(component_runs.items()):
-            client.request("PUT", f"/v1/runs/{run_id}/inputs/component-{component_id}", {
-                "input_type": "model-pack", "source_reference": f"registry-run:{component_run_id}",
-                "sha256": next(item["sha256"] for item in components if item["id"] == component_id),
-                "size_bytes": next(item["size_bytes"] for item in components if item["id"] == component_id),
-                "media_type": "application/json" if native else "application/gzip",
-                "metadata": {"component_id": component_id, "compile_run_id": component_run_id},
-            }, f"{stable_key}-component-{component_id}")
-        client.request("PUT", f"/v1/runs/{run_id}/parameters", {
-            "parameters": parameters, "canonical_sha256": canonical_sha256(parameters),
-        }, f"{stable_key}-parameters")
+            client.request(
+                "PUT",
+                f"/v1/runs/{run_id}/inputs/component-{component_id}",
+                {
+                    "input_type": "model-pack",
+                    "source_reference": f"registry-run:{component_run_id}",
+                    "sha256": next(item["sha256"] for item in components if item["id"] == component_id),
+                    "size_bytes": next(item["size_bytes"] for item in components if item["id"] == component_id),
+                    "media_type": "application/json" if native else "application/gzip",
+                    "metadata": {"component_id": component_id, "compile_run_id": component_run_id},
+                },
+                f"{stable_key}-component-{component_id}",
+            )
+        client.request(
+            "PUT",
+            f"/v1/runs/{run_id}/parameters",
+            {
+                "parameters": parameters,
+                "canonical_sha256": canonical_sha256(parameters),
+            },
+            f"{stable_key}-parameters",
+        )
         artifact_metadata = {
-            "model_id": model_id, "build_profile_id": profile_id, "package_id": package_id,
-            "manifest_sha256": manifest_sha, "component_run_ids": component_runs,
+            "model_id": model_id,
+            "build_profile_id": profile_id,
+            "package_id": package_id,
+            "manifest_sha256": manifest_sha,
+            "component_run_ids": component_runs,
             **({"build_on_demand": True} if on_demand else {}),
         }
         if not native:
@@ -2294,50 +2582,106 @@ def publish_packages(
                 artifact_metadata["runtime_files"] = runtime_files
         if native:
             _publish_deployment_files(
-                client, store, run_id=run_id, stable_key=stable_key, bucket=bucket,
-                deployment=archive.parent, files=files, metadata=artifact_metadata,
+                client,
+                store,
+                run_id=run_id,
+                stable_key=stable_key,
+                bucket=bucket,
+                deployment=archive.parent,
+                files=files,
+                metadata=artifact_metadata,
                 retention_class=retention_class,
                 upload_prefix=candidate["upload_prefix"].rstrip("/") if candidate else None,
             )
-            artifact_metadata.update({
-                "layout": "directory", "storage_backend": "s3", "file_count": len(files),
-                "deployment_size_bytes": package_size,
-            })
+            artifact_metadata.update(
+                {
+                    "layout": "directory",
+                    "storage_backend": "s3",
+                    "file_count": len(files),
+                    "deployment_size_bytes": package_size,
+                }
+            )
         stored = store.ensure_native_sha256(
             archive,
-            (f"{candidate['upload_prefix'].rstrip('/')}/{run_id}/{archive.name}" if candidate else
-             f"models/{branch_key}/{commit_tag}/{archive.relative_to(packages_root).as_posix()}"),
+            (
+                f"{candidate['upload_prefix'].rstrip('/')}/{run_id}/{archive.name}"
+                if candidate
+                else f"models/{branch_key}/{commit_tag}/{archive.relative_to(packages_root).as_posix()}"
+            ),
             artifact_sha,
             media_type=media_type,
         )
-        client.request("PUT", f"/v1/runs/{run_id}/artifacts/package", {
-            "artifact_type": "model-package", "s3_bucket": bucket, "s3_key": stored.key,
-            "s3_version_id": stored.version_id, "sha256": stored.sha256, "size_bytes": stored.size_bytes,
-            "media_type": media_type, "retention_class": retention_class,
-            "metadata": artifact_metadata,
-        }, f"{stable_key}-artifact")
+        client.request(
+            "PUT",
+            f"/v1/runs/{run_id}/artifacts/package",
+            {
+                "artifact_type": "model-package",
+                "s3_bucket": bucket,
+                "s3_key": stored.key,
+                "s3_version_id": stored.version_id,
+                "sha256": stored.sha256,
+                "size_bytes": stored.size_bytes,
+                "media_type": media_type,
+                "retention_class": retention_class,
+                "metadata": artifact_metadata,
+            },
+            f"{stable_key}-artifact",
+        )
         if fidelity is not None:
             _publish_fidelity(
-                client, store, fidelity_path, fidelity, run_id=run_id, stable_key=stable_key, bucket=bucket,
+                client,
+                store,
+                fidelity_path,
+                fidelity,
+                run_id=run_id,
+                stable_key=stable_key,
+                bucket=bucket,
                 retention_class=retention_class,
-                s3_key=(f"{candidate['upload_prefix'].rstrip('/')}/{run_id}/numerical-fidelity.json" if candidate else
-                        f"models/{branch_key}/{commit_tag}/{model_id}/{profile_id}/numerical-fidelity.json"),
+                s3_key=(
+                    f"{candidate['upload_prefix'].rstrip('/')}/{run_id}/numerical-fidelity.json"
+                    if candidate
+                    else f"models/{branch_key}/{commit_tag}/{model_id}/{profile_id}/numerical-fidelity.json"
+                ),
             )
         if simulation is not None:
             _publish_mla_stage_simulation(
-                client, store, simulation_path, simulation, run_id=run_id, stable_key=stable_key, bucket=bucket,
+                client,
+                store,
+                simulation_path,
+                simulation,
+                run_id=run_id,
+                stable_key=stable_key,
+                bucket=bucket,
                 retention_class=retention_class,
-                s3_key=(f"{candidate['upload_prefix'].rstrip('/')}/{run_id}/{SIMULATION_FILE}" if candidate else
-                        f"models/{branch_key}/{commit_tag}/{model_id}/{profile_id}/{SIMULATION_FILE}"),
+                s3_key=(
+                    f"{candidate['upload_prefix'].rstrip('/')}/{run_id}/{SIMULATION_FILE}"
+                    if candidate
+                    else f"models/{branch_key}/{commit_tag}/{model_id}/{profile_id}/{SIMULATION_FILE}"
+                ),
             )
         client.request("POST", f"/v1/runs/{run_id}/finalize", {"status": "completed"}, f"{stable_key}-finalize")
-        published.append({
-            "model_id": model_id, "build_profile_id": profile_id, "package_id": package_id, "run_id": run_id,
-            "artifact_sha256": artifact_sha, "size_bytes": package_size, "manifest_sha256": manifest_sha,
-            "package_fingerprint": manifest_sha, "component_run_ids": component_runs, "s3_key": stored.key,
-            **({key: artifact_metadata[key] for key in
-                ("layout", "storage_backend", "file_count", "deployment_size_bytes")} if native else {}),
-        })
+        published.append(
+            {
+                "model_id": model_id,
+                "build_profile_id": profile_id,
+                "package_id": package_id,
+                "run_id": run_id,
+                "artifact_sha256": artifact_sha,
+                "size_bytes": package_size,
+                "manifest_sha256": manifest_sha,
+                "package_fingerprint": manifest_sha,
+                "component_run_ids": component_runs,
+                "s3_key": stored.key,
+                **(
+                    {
+                        key: artifact_metadata[key]
+                        for key in ("layout", "storage_backend", "file_count", "deployment_size_bytes")
+                    }
+                    if native
+                    else {}
+                ),
+            }
+        )
     if not published:
         raise ValidationError("no assembled package results were found")
     return {"count": len(published), "packages": published}
