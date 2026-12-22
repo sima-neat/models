@@ -78,15 +78,19 @@ accuracy:
 
 performance: {}
 
-# The paper prints image AUROC for these weights and layers over all 15 MVTec AD categories, with images resized to
-# 256x256 and center-cropped to 224x224. This package stretches the whole image to 224x224, as the Apps example
-# does, and scores a seeded 5 of the categories, so the score is shown without gating the accuracy check.
+# The baseline scores the converted graph with the package's own protocol, and the accuracy check uses it. The paper
+# prints image AUROC for these weights and layers over all 15 MVTec AD categories, with images resized to 256x256 and
+# center-cropped to 224x224.
 reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset: {id: mvtec-ad, split: full}
+  conditions: FP32 ONNX Runtime, 5 samples, 224x224 OpenCV bilinear stretch; PatchCore with a 1% coreset and Eq. 7 over 9 neighbours; mean image AUROC of 5 whole categories drawn with the shared seed
+  metrics: {image_auroc: 0.9942}
 - source: https://arxiv.org/abs/2106.08265v2
   dataset: {id: mvtec-ad, split: test}
   conditions: Wide ResNet-50-2 layer2 and layer3, 3x3 patch neighbourhood, 1% greedy coreset, Eq. 7 image score; 256x256 resize, 224x224 center crop; mean over all 15 categories
   note: >-
     Table 1, PatchCore-1%. The package's accuracy stage stretches each image to 224x224 without a crop and scores
     a seeded 5 of the 15 categories, so this score is a guide, not the package's protocol.
-  accuracy_gate: false
   metrics: {image_auroc: 0.990}
