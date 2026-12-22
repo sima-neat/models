@@ -12,15 +12,15 @@ eight steps, with a CPU update after each, and a vocoder turns them into sound.
 
 ## Inputs
 
-A sentence, its language, and a voice. The package holds both components, `supertonic_runtime_data.npz`, and Supertone's text models and voices under `supertonic-3/`.
+A sentence, its language, and a voice. The package holds both components, `supertonic_runtime_data.npz`, and the text models and voices under `supertonic-3/`.
 
 Preprocessing:
 
 1. Normalize the text: NFKD, no emoji, plain quotes and dashes, single spaces, and a final period unless punctuation ends it.
-2. Wrap it in its language tag, such as `<en>Hello.</en>`.
-3. Map each character to a number with `supertonic-3/onnx/unicode_indexer.json`, up to 192. It has no precomposed letters such as `é`.
-4. Load a voice's `style_ttl` and `style_dp`, such as `F1`, from `supertonic-3/voice_styles/`.
-5. Run `supertonic-3/onnx/duration_predictor.onnx` on the numbers as `text_ids`, `style_dp`, and an all-ones `text_mask`. Divide its result, the length in seconds, by the speed.
+2. Split the text after `.`, `!`, or `?`, or between words, so each sentence fits 192 characters with its language tag, such as `<en>Hello.</en>`.
+3. Map each character to a number with `supertonic-3/onnx/unicode_indexer.json`, up to 192.
+4. Load `style_ttl` and `style_dp` for a voice (`F1`–`F5`, `M1`–`M5`) from `supertonic-3/voice_styles/`.
+5. Run `supertonic-3/onnx/duration_predictor.onnx` on `text_ids`, `style_dp`, and an all-ones `text_mask`. Divide its length in seconds by speed.
 6. Run `supertonic-3/onnx/text_encoder.onnx` on `text_ids`, `style_ttl`, and `text_mask` for the text embedding.
 
 ## Between the components
@@ -30,7 +30,7 @@ Preprocessing:
 3. Take rows (frames − 1) and (characters − 1) of `rope_sin_cos_by_length` in `supertonic_runtime_data.npz` as `rope_tables`.
 4. Repeat steps 5 to 7 for k = 0 to 7.
 5. Set `time_sinusoidal` to the sines, then cosines, of (k / 8) × 1000 × 10000^(−i/31), i = 0 to 31.
-6. Run the vector estimator on a batch of two. Slot 0 takes the text embedding as `text_emb`, `style_ttl`, and `conditional_style_key` as `style_key`. Slot 1 takes `unconditional_text`, `unconditional_style_value`, and `unconditional_style_key` instead. These four keys are runtime data. The other inputs are shared.
+6. Run the vector estimator with batch 2. Slot 0 takes `text_emb`, `style_ttl`, and the runtime data's `conditional_style_key` as `style_key`. Slot 1 takes the runtime data's `unconditional_text`, `unconditional_style_value`, and `unconditional_style_key`. Other inputs are shared.
 7. Add (4 × slot 0's `velocity` − 3 × slot 1's) / 8 to the frames, and multiply by `latent_mask`.
 8. Pass the frames to the vocoder as `latent`.
 
@@ -41,7 +41,7 @@ Preprocessing:
 Postprocessing:
 
 1. Read `wav_frames` in order as one waveform.
-2. Keep the first length × 44,100 samples.
+2. Keep the first length × 44,100 samples, and join the sentences in order.
 
 ## Building applications
 

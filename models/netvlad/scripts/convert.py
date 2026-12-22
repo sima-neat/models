@@ -1,17 +1,21 @@
-"""Publish Patch-NetVLAD's pitts_WPCA4096 checkpoint as the float32 weights.pth that surgery.py builds NetVLAD from.
+"""Export NetVLAD from Patch-NetVLAD's checkpoint with surgery.py and check it against Patch-NetVLAD's forward.
 
-Conversion only changes the file format: surgery.py rebuilds the network for the MLA at compile time.
+See docs/getting-started.md for conversion setup and commands.
 """
 
 from __future__ import annotations
 
-import argparse
+import shutil
+import tempfile
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from model_registry.conversion import conversion_outputs
-from model_registry.fetch import Fetcher
-from model_registry.model import load_model as load_metadata
+import numpy as np
+from model_utils.convert import fetch_source, parse_arguments
+from model_utils.onnx_graph import open_session, synthetic_input, validate_export
+from surgery import INTERFACE, load_netvlad, prepare_model
+from utils.convert_helpers import compare_descriptors, reference_descriptor, validate_state
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
@@ -19,13 +23,44 @@ CHECKPOINT = "pitts_WPCA4096.pth.tar"
 FEATURE_DIM = 512
 CLUSTERS = 64
 DESCRIPTOR_DIM = 4096
-# Checkpoint tensors besides VGG16's encoder; vladv1 has no assignment bias.
+# Checkpoint tensors besides VGG16's encoder. vladv1 has no assignment bias.
 STATE_SHAPES = {
     "pool.centroids": (CLUSTERS, FEATURE_DIM),
     "pool.conv.weight": (CLUSTERS, FEATURE_DIM, 1, 1),
     "WPCA.0.weight": (DESCRIPTOR_DIM, CLUSTERS * FEATURE_DIM, 1, 1),
     "WPCA.0.bias": (DESCRIPTOR_DIM,),
 }
+SEEDS = range(123, 128)
+# The export must match the reference, which runs the same float32 weights cluster by cluster in float64.
+MIN_COSINE = 0.9999
+ATOL = 1e-4
+
+
+def convert(checkpoint: Path, output_dir: Path) -> Path:
+    import torch
+
+    output_dir.mkdir(parents=True, exist_ok=False)
+    output_graph = output_dir / "model.onnx"
+    torch.set_num_threads(4)
+    reference = load_reference(checkpoint)
+
+    with tempfile.TemporaryDirectory(prefix="netvlad-") as temporary:
+        graph = prepare_model(checkpoint, Path(temporary))
+        validate_export(
+            graph,
+            {"image": INTERFACE["image"]},
+            {"descriptor": INTERFACE["descriptor"]},
+            forbidden_ops=("Constant", "Shape"),
+        )
+        min_cosine = compare_outputs(reference, graph)
+        shutil.move(graph, output_graph)
+
+    print(
+        f"NetVLAD reference check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}, "
+        f"lowest descriptor cosine similarity {min_cosine:.8f}: {output_graph}"
+    )
+
+    return output_graph
 
 
 def validate_source(source: dict[str, Any]) -> None:
@@ -34,39 +69,45 @@ def validate_source(source: dict[str, Any]) -> None:
         raise ValueError(f"Expected the checkpoint file {CHECKPOINT}, model.yaml declares {declared}")
 
 
-def validate_state(state: dict[str, Any]) -> None:
-    """Require the vladv1 NetVLAD and 4096-D WPCA tensors surgery.py rebuilds, and no others besides VGG16."""
-    shapes = {name: tuple(value.shape) for name, value in state.items() if not name.startswith("encoder.")}
-    if shapes != STATE_SHAPES:
-        raise ValueError(f"Unexpected NetVLAD checkpoint tensors: {shapes}")
-
-
-def convert(checkpoint: Path, output_dir: Path) -> Path:
+def load_reference(checkpoint: Path) -> Callable[[np.ndarray], np.ndarray]:
+    """Patch-NetVLAD's descriptor of an NCHW image, from the checked checkpoint: its encoder in PyTorch, then its
+    pooling in float64."""
     import torch
 
-    output_dir.mkdir(parents=True, exist_ok=False)
-    (weights,) = conversion_outputs(MODEL_DIR)
-    output = output_dir / weights
-    state = torch.load(checkpoint, map_location="cpu", weights_only=True)["state_dict"]
-    validate_state(state)
-    # The checkpoint stores WPCA in float64; upstream's float32 modules cast it when they load it, as this does.
-    torch.save({name: value.float().contiguous() for name, value in state.items()}, output)
-    print(f"Wrote {output}")
-    return output
+    encoder, pooling = load_netvlad(checkpoint)
+    validate_state(pooling, STATE_SHAPES)
+
+    def describe(image: np.ndarray) -> np.ndarray:
+        with torch.inference_mode():
+            features = encoder(torch.from_numpy(image))[0].numpy()
+
+        return reference_descriptor(
+            features,
+            pooling["pool.centroids"],
+            pooling["pool.conv.weight"],
+            pooling["WPCA.0.weight"],
+            pooling["WPCA.0.bias"],
+        )
+
+    return describe
+
+
+def compare_outputs(reference: Callable[[np.ndarray], np.ndarray], graph: Path) -> float:
+    session = open_session(graph)
+    cosines = []
+
+    for seed in SEEDS:
+        image = synthetic_input(seed, INTERFACE["image"])
+        actual = session.run(["descriptor"], {"image": image})[0]
+        cosines.append(compare_descriptors(reference(image), actual, min_cosine=MIN_COSINE, atol=ATOL))
+
+    return min(cosines)
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--conversion", default="default", help="conversion entry in model.yaml")
-    parser.add_argument("--output-dir", type=Path, required=True)
-    args = parser.parse_args()
-    conversions = load_metadata(MODEL_DIR).get("conversion", {})
-    if args.conversion not in conversions:
-        parser.error(f"unknown conversion {args.conversion!r}; model.yaml declares: {', '.join(sorted(conversions))}")
-    source = conversions[args.conversion]["source"]
+    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
     validate_source(source)
-    path, *_ = Fetcher().fetch_source(source)
-    convert(path, args.output_dir.resolve())
+    convert(fetch_source(source), output_dir)
 
 
 if __name__ == "__main__":

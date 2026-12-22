@@ -1,34 +1,34 @@
 {
   "repository": "sima-neat/model-compiler",
-  "commit": "661044476aafd629f3aa7cacb53ba2d4031e29b1",
+  "commit": "256d5f89ae1690f875eb6247175d52bb54f1dd0b",
   "note": "Each sha256 is the SHA-256 of its source file at this commit. SKILL.md, playbook.yml, the files under references/, scripts/onnx_static_simplify.py, and scripts/quantize_compile.py were edited after the copy. The other files under scripts/ and the file under data/ are byte-identical to their sources.",
   "files": {
     "SKILL.md": [
       {
         "source": "skills/model_surgery/SKILL.md",
-        "sha256": "9843d8fc0dd2cde98394390a3f509ae353cb1c951bd405527556c20f15314c99"
+        "sha256": "8c443298fd17a0dd594574fbe43b601d472ca01bdd84b48341d4ee98d093f207"
       },
       {
         "source": "skills/model_optimization/SKILL.md",
-        "sha256": "03bb4a79d7a46c6058b41e6365164ce8a9fd68e03b28095b3908575b65dde5c9"
+        "sha256": "8be5630d6537e063963732a2407067ee2f7435ceade36727774132a8d0f2ed7d"
       },
       {
         "source": "skills/quantize_compile/SKILL.md",
-        "sha256": "15f55c39b1d56417883346e50e0cc1c3a928f8b063640ab6467d879b633ca08a"
+        "sha256": "a7f80e18cc7d7d8bf0adf48e43296206318e1f779a8c7624705b5ba193446391"
       }
     ],
     "playbook.yml": [
       {
         "source": "skills/model_surgery/playbook.yml",
-        "sha256": "bcac0b47434c11cab568a902aca626a4963b19109593604f322e9d5a612141a0"
+        "sha256": "518cf79dfe0d1ec9cd1fe0544c82051db9d38097a9a0ca614b48e2b521988676"
       },
       {
         "source": "skills/model_optimization/playbook.yml",
-        "sha256": "e4c1aba0d837bb459bf71c076d2c4e62143890932b893460020213a1e9c65e90"
+        "sha256": "5bc6e5c1ee7ad269dce1834f355c5e49744caa15e0f71b63361448137a215d75"
       },
       {
         "source": "skills/quantize_compile/playbook.yml",
-        "sha256": "b0ff74624856b1eac4c385d13ef1c3ee536a207f13f89eac0d509f222ae14cea"
+        "sha256": "6f9c1477baf88114e955e24ad27e5f0b92341f7caa2bd547c55a120a2dc8dce5"
       }
     ],
     "data/supported_operators.json": {
@@ -57,7 +57,7 @@
     },
     "references/quantize_compile.md": {
       "source": "skills/quantize_compile/SKILL.md",
-      "sha256": "15f55c39b1d56417883346e50e0cc1c3a928f8b063640ab6467d879b633ca08a"
+      "sha256": "a7f80e18cc7d7d8bf0adf48e43296206318e1f779a8c7624705b5ba193446391"
     },
     "scripts/download_onnx.py": {
       "source": "skills/model_surgery/scripts/download_onnx.py",

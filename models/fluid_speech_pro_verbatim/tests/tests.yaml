@@ -1,0 +1,21 @@
+conversion:
+  run_tests: true
+compile:
+  run_tests: true
+accuracy:
+  run_tests: true
+  expected:
+    w8a16:
+      fleurs-en-us-test:
+        wer: 0.0461
+        wer_as_written: 0.0545
+        cer: 0.0194
+      librispeech-val:
+        wer: 0.0397
+        wer_as_written: 0.0424
+        cer: 0.0172
+performance:
+  run_tests: true
+  expected:
+    w8a16:
+      rtfx: 17.4

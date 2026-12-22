@@ -75,7 +75,9 @@ How does an input become a result in yolo26n?
 
 - `model` ends at the raw one-to-one heads, at strides 8, 16, and 32. The surgery cut the
   in-graph decode and TopK.
-- `BoxDecode YoloV26` runs the README's Postprocessing steps for the application.
+- `BoxDecode YoloV26` runs the README's Postprocessing steps for the application
+  and both benchmarks. Timing ends at native decoding. Accuracy converts frame
+  corners to COCO boxes and maps class indices to category IDs.
 
 [`models/rf_detr_nano`](../../models/rf_detr_nano) has two components and one host step:
 
@@ -116,5 +118,6 @@ How does an input become a result in rf_detr_nano?
 - `Top 300 proposals` keeps the 300 highest `proposal_scores`, ties to the lower index, and
   gathers those rows of `proposal_boxes`.
 - `backbone_features` reaches the decoder without a host step.
+- Timing runs from the 720p frame to the boxes and scores, including both CPU steps.
 - No Neat decoder runs. The application turns `dets` and `labels` into boxes with the README's
   Postprocessing.
