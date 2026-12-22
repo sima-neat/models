@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import cv2
 import numpy as np
 
 # The host baseline decodes the ONNX outputs on hosts without PyNeat.
@@ -162,8 +163,6 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--input", type=Path, required=True, help="one image file cropped around one person")
     args = parser.parse_args(argv)
-
-    import cv2
 
     bgr = cv2.imread(str(args.input), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
     if bgr is None:
