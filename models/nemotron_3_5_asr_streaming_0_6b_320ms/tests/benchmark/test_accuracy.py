@@ -20,14 +20,19 @@ def test_accuracy_meets_its_expected_values(accuracy: dict[str, Any], model_dir:
     assert measured_shortfalls(model_dir, "accuracy", build_profile, accuracy) == []
 
 
-def test_accuracy_scores_every_fleurs_recording(accuracy: dict[str, Any]) -> None:
-    fleurs = accuracy["datasets"]["fleurs-en-us-test"]
-    assert fleurs["evaluated_samples"] == fleurs["available_samples"]
-    assert fleurs["evaluated_samples"] == 647
+@pytest.mark.parametrize(
+    ("name", "available"), [("fleurs-en-us-test", 647), ("librispeech-val", 2939), ("fleurs-ja-jp-test", 650)]
+)
+def test_accuracy_scores_the_declared_sample_of_each_dataset(
+    accuracy: dict[str, Any], declared_sample_scored, name: str, available: int
+) -> None:
+    declared_sample_scored(accuracy, name, available=available)
 
 
-def test_accuracy_scores_the_declared_sample_of_librispeech(accuracy: dict[str, Any], declared_sample_scored) -> None:
-    declared_sample_scored(accuracy, "librispeech-val", available=2939)
+def test_accuracy_scores_japanese_by_character_error_rate_alone_with_its_prompt(accuracy: dict[str, Any]) -> None:
+    japanese = accuracy["datasets"]["fleurs-ja-jp-test"]
+    assert set(japanese["metrics"]) == {"cer"}
+    assert japanese["details"]["language"] == "ja-JP"
 
 
 def test_accuracy_scores_each_transcript_against_its_own_raw_transcription(
@@ -40,9 +45,11 @@ def test_accuracy_scores_each_transcript_against_its_own_raw_transcription(
 ) -> None:
     accuracy = load_script("accuracy")
     sentences = {"1.wav": "The colour is grey.", "2.wav": "A dog ran home.", "3.wav": "Birds sing."}
-    # The first transcript differs only in case, punctuation and spelling. The second lacks a word.
-    heard = ["the color is gray", "A dog ran", "Birds sing.", "they are here", "no"]
+    # The first transcript differs only in case, punctuation and spelling. The second lacks a word. The Japanese
+    # recording, numbered on from LibriSpeech's, is heard with one character added to its ten.
+    heard = ["the color is gray", "A dog ran", "Birds sing.", "they are here", "no", "今日は良い天気でしたね。"]
     write_marked_fleurs(tmp_path / "dataset", sentences)
+    write_marked_fleurs(tmp_path / "japanese", {"1.wav": "今日は良い天気でした。"})
     # LibriSpeech's references are upper case without punctuation. Each recording's samples hold its position in
     # `heard`, numbered on from FLEURS's, as hundredths of full scale.
     write_librispeech(
@@ -72,9 +79,12 @@ def test_accuracy_scores_each_transcript_against_its_own_raw_transcription(
         def transcribe(
             self, audio: np.ndarray, *, language: str, on_stage_end: Callable[[str], None] | None = None
         ) -> Any:
-            """What the model heard in the recording this sound belongs to."""
+            """What the model heard in the recording this sound belongs to. The Japanese one needs its prompt."""
             opened.append(language)
-            for text in ("partial", heard[round(float(audio[0]) * 100) - 1]):
+            position = round(float(audio[0]) * 100)
+            if position == 1 and language == "ja-JP":
+                position = len(heard)
+            for text in ("partial", heard[position - 1]):
                 if on_stage_end is not None:
                     on_stage_end("features")
                     on_stage_end("encoder")
@@ -91,13 +101,15 @@ def test_accuracy_scores_each_transcript_against_its_own_raw_transcription(
         f"fleurs-en-us-test={tmp_path / 'dataset'}",
         "--dataset",
         f"librispeech-val={tmp_path / 'librispeech'}",
+        "--dataset",
+        f"fleurs-ja-jp-test={tmp_path / 'japanese'}",
     ]
 
     assert accuracy.main([*arguments, "--output", str(tmp_path / "results")]) == 0
 
-    # The build folder is already a package, so the model opens it in place. Every recording of both datasets starts
-    # with the en-US prompt on one model instance, and the report says so.
-    assert opened == [package.resolve(), *["en-US"] * 5, "closed"]
+    # The build folder is already a package, so the model opens it in place. Every English recording starts with the
+    # en-US prompt and the Japanese one with ja-JP, on one model instance, and the report says so.
+    assert opened == [package.resolve(), *["en-US"] * 5, "ja-JP", "closed"]
     report = json.loads((tmp_path / "results/model-report.json").read_text(encoding="utf-8"))
     fleurs = report["datasets"]["fleurs-en-us-test"]
     assert (fleurs["evaluated_samples"], fleurs["available_samples"], fleurs["split"]) == (3, 3, "test")
@@ -115,6 +127,10 @@ def test_accuracy_scores_each_transcript_against_its_own_raw_transcription(
     last_line = capsys.readouterr().out.splitlines()[-1]
     rounded = {name: round(value, 4) for name, value in fleurs["metrics"].items()}
     assert json.loads(last_line)["fleurs-en-us-test"] == rounded
+    # Japanese is scored by character error rate alone: one character added to ten.
+    japanese = report["datasets"]["fleurs-ja-jp-test"]
+    assert (japanese["evaluated_samples"], japanese["details"]["language"]) == (1, "ja-JP")
+    assert japanese["metrics"] == {"cer": pytest.approx(1 / 10)}
 
     # The cap applies to each dataset, and one with fewer recordings is scored whole.
     assert accuracy.main([*arguments, "--output", str(tmp_path / "sampled"), "--limit", "2"]) == 0
@@ -179,7 +195,7 @@ def _runtime_config(model_dir: Path, load_script: Callable[[str], ModuleType]) -
     return surgery.runtime_config(sizes, config, processor_config)
 
 
-def test_baseline_runs_each_recording_from_zero_states_with_the_en_us_prompt(
+def test_baseline_runs_each_recording_from_zero_states_with_its_dataset_prompt_and_scoring(
     tmp_path: Path,
     model_dir: Path,
     load_script: Callable[[str], ModuleType],
@@ -190,6 +206,7 @@ def test_baseline_runs_each_recording_from_zero_states_with_the_en_us_prompt(
     config = _runtime_config(model_dir, load_script)
     baseline = load_script("baseline_accuracy")
     write_marked_fleurs(tmp_path / "dataset", {"1.wav": "One.", "2.wav": "Two."})
+    write_marked_fleurs(tmp_path / "japanese", {"1.wav": "一。"})
     clocks = Mock(wraps=speech_transcript.StageClock)
     monkeypatch.setattr(speech_timing, "StageClock", clocks)
     calls = []
@@ -241,13 +258,20 @@ def test_baseline_runs_each_recording_from_zero_states_with_the_en_us_prompt(
     filters = np.ones((config["mel_bins"], config["frontend"]["n_fft"] // 2 + 1), np.float32)
     window = np.hanning(config["frontend"]["win_length"]).astype(np.float32)
     tokenizer = SimpleNamespace(decode=lambda tokens, **_: "")
-    prompts = {"auto": 101, "en-US": 3}
+    prompts = {"auto": 101, "en-US": 3, "ja-JP": 51}
     assets = staticmethod(lambda directory: (config, prompts, filters, window, tokenizer))
     monkeypatch.setattr(baseline.FP32Transcriber, "_load_assets", assets)
     converted = tmp_path / "converted"
     converted.mkdir()
     output = tmp_path / "results"
-    arguments = ["--model-dir", str(converted), "--dataset", f"fleurs-en-us-test={tmp_path / 'dataset'}"]
+    arguments = [
+        "--model-dir",
+        str(converted),
+        "--dataset",
+        f"fleurs-en-us-test={tmp_path / 'dataset'}",
+        "--dataset",
+        f"fleurs-ja-jp-test={tmp_path / 'japanese'}",
+    ]
 
     assert baseline.main([*arguments, "--output", str(output)]) == 0
 
@@ -256,19 +280,28 @@ def test_baseline_runs_each_recording_from_zero_states_with_the_en_us_prompt(
     assert report["model"] == model_dir.name
     assert report["graphs"] == ["joiner.onnx", "model.onnx", "predictor.onnx"]
     dataset = report["datasets"]["fleurs-en-us-test"]
-    assert list(report["datasets"]) == ["fleurs-en-us-test"]
+    assert list(report["datasets"]) == ["fleurs-en-us-test", "fleurs-ja-jp-test"]
     assert dataset["evaluated_samples"] == dataset["available_samples"] == 2
     assert dataset["sample_ids_sha256"] == hashlib.sha256(json.dumps(["1.wav", "2.wav"]).encode()).hexdigest()
-    (reference,) = report["reference_metrics"]
+    reference, japanese = report["reference_metrics"]
     assert reference["origin"] == "baseline" and reference["script"] == "scripts/baseline_accuracy.py"
     assert reference["dataset"] == {"id": "fleurs", "split": "test"}
-    assert "en-US language prompt" in reference["conditions"]
+    assert "320 ms cached chunks, en-US language prompt" in reference["conditions"]
     assert set(reference["metrics"]) == {"wer", "wer_as_written", "cer"}
+    assert reference["conditions"].endswith("wer and cer after Whisper's English text normalization")
+    # Japanese runs with ja-JP and is scored by cer alone after its own normalization.
+    assert japanese["dataset"] == {"id": "fleurs-ja-jp", "split": "test"}
+    assert "320 ms cached chunks, ja-JP language prompt" in japanese["conditions"]
+    assert set(japanese["metrics"]) == {"cer"}
+    assert "Japanese normalization" in japanese["conditions"] and "English" not in japanese["conditions"]
     # Aggregates only: no transcripts or references reach the report.
     assert "transcript" not in json.dumps(report)
-    assert clocks.call_count == 2
-    assert {int(call["language_one_hot"].argmax()) for call in calls} == {3}
+    assert clocks.call_count == 3
     # Each one-second recording takes the same windows, and each starts from zero states.
     starts = [index for index, call in enumerate(calls) if not call["sub1"].any()]
-    assert starts == [0, len(calls) // 2] and len(calls) % 2 == 0
+    per_recording = len(calls) // 3
+    assert starts == [0, per_recording, 2 * per_recording] and len(calls) % 3 == 0
+    # The English recordings run with the en-US prompt and the Japanese one with ja-JP.
+    prompts_used = [int(call["language_one_hot"].argmax()) for call in calls]
+    assert prompts_used == [3] * 2 * per_recording + [51] * per_recording
     assert all(call[name].dtype == np.float32 for call in calls for name in call)

@@ -11,19 +11,35 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import onnxruntime as ort
 import yaml
 
-from . import onnx_baseline
+if TYPE_CHECKING:
+    import onnxruntime as ort
 
 OUTPUTS = ("reference.json", "reference-metrics.yaml")
 # The packages whose versions decide the frontend, the decoding and the encoder's numbers.
 PACKAGES = ("numpy", "scipy", "tokenizers", "onnxruntime", "onnxruntime-gpu")
+# Scoring descriptions for reference_metrics conditions, keyed by base language code.
+SCORING = {
+    "en": "wer and cer after Whisper's English text normalization",
+    "ja": (
+        "cer alone after the shared Japanese normalization (digits and the percent sign written as spoken, NFKC,"
+        " punctuation and whitespace removed)"
+    ),
+}
+
+
+def scoring_conditions(language: str) -> str:
+    """Return the reference_metrics conditions text for a speech language code such as 'en-US' or 'ja'."""
+    base = language.partition("-")[0].lower()
+    if base not in SCORING:
+        raise ValueError(f"unsupported speech baseline language {language!r}, expected one of {', '.join(SCORING)}")
+    return SCORING[base]
 
 
 def parse_args(script: str, description: str, argv: list[str] | None) -> argparse.Namespace:
@@ -80,13 +96,16 @@ def save(
     graphs: dict[Path, ort.InferenceSession],
     samples: dict[str, tuple[Sequence[Any], int]],
     results: dict[str, dict[str, Any]],
-    conditions: str,
+    conditions: str | Mapping[str, str],
+    languages: Mapping[str, str] | None = None,
 ) -> None:
-    """Write reference.json and reference-metrics.yaml from each dataset's scored recordings, as accuracy.load_dataset
-    returns them, and its result, which holds the metrics, split, evaluated_samples and available_samples.
+    """Write reference.json and reference-metrics.yaml from scored speech samples and results.
 
-    conditions: the model's protocol, between the runtime and the recordings, such as its windows and prompt.
+    Accepts either one conditions string for every dataset or a per-dataset mapping, and optional transcript languages
+    (English by default).
     """
+    from . import onnx_baseline
+
     provider = next(iter(graphs.values())).get_providers()[0]
 
     datasets, entries = {}, []
@@ -109,15 +128,16 @@ def save(
         recordings = f"a seeded sample of {evaluated} of the {available}"
         if evaluated == available:
             recordings = f"all {available}"
+        dataset_conditions = conditions[name] if isinstance(conditions, Mapping) else conditions
+        scoring = scoring_conditions((languages or {}).get(name, "en"))
         entries.append(
             {
                 "origin": "baseline",
                 "script": "scripts/baseline_accuracy.py",
                 "dataset": {"id": args.pins[name]["id"], "split": result["split"]},
                 "conditions": (
-                    f"FP32 ONNX encoder, predictor and joiner on ONNX Runtime {provider}; {conditions}; "
-                    f"{recordings} recordings of the {name} dataset; wer and cer after Whisper's English text "
-                    "normalization"
+                    f"FP32 ONNX encoder, predictor and joiner on ONNX Runtime {provider}; {dataset_conditions}; "
+                    f"{recordings} recordings of the {name} dataset; {scoring}"
                 ),
                 "metrics": {metric: round(value, 4) for metric, value in result["metrics"].items()},
             }

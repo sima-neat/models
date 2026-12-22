@@ -60,8 +60,10 @@ in `convert.py`, `prepare_model` in `surgery.py`, at least one of
 `calibration.py`, at least one of `quantization_config` or
 `apply_mixed_precision` in `quantize.py`, `compile_model` and `main` in
 `compile.py`, and `main` in every other script you run. It also checks that
-`main` is a script's last function and that only `compile.py` and `quantize.py`
-import `afe` or `sima_utils`. Keep script module docstrings to 1–3 lines
+`main` is a script's last function, that only `compile.py` and `quantize.py`
+import `afe` or `sima_utils`, that `performance.py` and `accuracy.py` import
+`inference`, and that `convert.py` imports `surgery` whenever `surgery.py`
+exists. Keep script module docstrings to 1–3 lines
 pointing to [Getting started](https://github.com/sima-neat/models/blob/main/docs/getting-started.md),
 with no Google `Args:`/`Returns:` blocks, `#` comments only for *why*, and no
 semicolons in prose or comments. CI never checks whether a model needs a step
