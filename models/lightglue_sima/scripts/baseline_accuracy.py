@@ -22,6 +22,13 @@ from model_report import onnx_baseline
 
 KEYPOINTS = calibration.KEYPOINTS
 SIZE = f"{calibration.IMAGE_WIDTH}x{calibration.IMAGE_HEIGHT}"
+# How each dataset's stored SuperPoint Open keypoints and descriptors were decoded, for the reference's conditions.
+DECODES = {
+    "yfcc100m-superpoint-open": f"from the image stretched to {SIZE}, threshold 0.0005 and NMS radius 4",
+    "drone-airfield-renders-superpoint-open-magicleapdemo": (
+        f"from the {SIZE} render, decoded as MagicLeapDemoV1 with threshold 0.0005, NMS radius 4 and a 4-pixel border"
+    ),
+}
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -128,10 +135,9 @@ def main(argv: list[str] | None = None) -> int:
             "image_ids_sha256": hashlib.sha256(json.dumps(selection).encode()).hexdigest(),
         }
         conditions = (
-            f"FP32 ONNX Runtime, {len(pairs)} samples, {KEYPOINTS} stored SuperPoint Open keypoints per image from the "
-            f"image stretched to {SIZE}; mutual matches above {calibration.MATCH_THRESHOLD}, {mean_matches:.1f} per "
-            f"pair; RANSAC at {accuracy.RANSAC_PIXELS:g} px of the {SIZE} input; {len(pairs)} of {available} usable "
-            "pairs"
+            f"FP32 ONNX Runtime, {len(pairs)} samples, {KEYPOINTS} stored SuperPoint Open keypoints per image "
+            f"{DECODES[pin['id']]}; mutual matches above {calibration.MATCH_THRESHOLD}, {mean_matches:.1f} per pair; "
+            f"RANSAC at {accuracy.RANSAC_PIXELS:g} px of the {SIZE} input; {len(pairs)} of {available} usable pairs"
         )
         references.append(
             {

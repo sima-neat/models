@@ -14,8 +14,8 @@ architecture: lightglue
 # CC-BY-4.0 assets. The last 2,000 quantization-aware training steps sampled SuperPoint Open's descriptors as Neat's
 # MagicLeapDemoV1 profile does, the decode of the superpoint_open package, at (x / 640 * 79, y / 480 * 59). Those steps
 # kept different keypoints from the package's: the 512 highest-scoring above a score threshold of 0.0005, where the
-# package keeps up to 1,000 above 0.015. Neat's LightGlueV1 profile with top_k=512 uses threshold 0.0005, NMS
-# radius 4 and the 4-pixel border.
+# package keeps up to 1,000 above 0.015. scripts/inference.py therefore runs the extractor with MagicLeapDemoV1,
+# top_k=512 and score_threshold=0.0005.
 license:
   spdx: Apache-2.0
   redistribution: allowed
@@ -117,8 +117,8 @@ performance: {}
 # These weights were fine-tuned on keypoints decoded with NMS radius 2 and no score threshold, then given 2,000 more
 # quantization-aware training steps on this dataset's keypoints, NMS radius 4, threshold 0.0005 and border 4, with each
 # descriptor sampled as MagicLeapDemoV1 samples it, at (x / 640 * 79, y / 480 * 59), instead of this dataset's
-# ((x + 0.5) / 8 - 0.5). On the same pairs in FP32, MagicLeapDemoV1's sampling scores pose AUC 0.1528 / 0.2854 /
-# 0.4360, against the baseline's 0.1471 / 0.2791 / 0.4304.
+# ((x + 0.5) / 8 - 0.5). On the same pairs in FP32, MagicLeapDemoV1's sampling scores pose AUC 0.153 / 0.285 / 0.436,
+# against the baseline's 0.147 / 0.279 / 0.430.
 reference_metrics:
 - origin: baseline
   script: scripts/baseline_accuracy.py
@@ -127,22 +127,22 @@ reference_metrics:
     split: val
   conditions: FP32 ONNX Runtime, 4000 samples, 512 stored SuperPoint Open keypoints
     per image from the image stretched to 640x480, threshold 0.0005 and NMS radius
-    4; mutual matches above 0.1; RANSAC at 1 px of the 640x480 input; 4000 of 4000
-    usable pairs
+    4; mutual matches above 0.1, 140.0 per pair; RANSAC at 1 px of the 640x480 input;
+    4000 of 4000 usable pairs
   metrics:
-    pose_auc_5: 0.1471
-    pose_auc_10: 0.2791
-    pose_auc_20: 0.4304
+    pose_auc_5: 0.1470457469699929
+    pose_auc_10: 0.2790322126505828
+    pose_auc_20: 0.43038030188524895
 - origin: baseline
   script: scripts/baseline_accuracy.py
   dataset:
     id: drone-airfield-renders-superpoint-open-magicleapdemo
     split: val
   conditions: FP32 ONNX Runtime, 3545 samples, 512 stored SuperPoint Open keypoints
-    per 640x480 render decoded as MagicLeapDemoV1 with threshold 0.0005 (NMS radius
-    4, 4-pixel border); mutual matches above 0.1; RANSAC at 1 px of the 640x480 input;
-    3545 usable of 5095 pairs
+    per image from the 640x480 render, decoded as MagicLeapDemoV1 with threshold 0.0005,
+    NMS radius 4 and a 4-pixel border; mutual matches above 0.1, 327.4 per pair; RANSAC
+    at 1 px of the 640x480 input; 3545 of 3545 usable pairs
   metrics:
-    pose_auc_5: 0.1546
-    pose_auc_10: 0.2664
-    pose_auc_20: 0.4077
+    pose_auc_5: 0.15520455009766337
+    pose_auc_10: 0.26736463537850447
+    pose_auc_20: 0.40840422472755417

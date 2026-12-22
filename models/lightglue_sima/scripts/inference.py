@@ -30,6 +30,9 @@ class LightglueSima:
     KEYPOINTS = 512
     IMAGE_SIZE = (640, 480)
     MATCH_THRESHOLD = 0.1  # LightGlue's filter threshold, as in calibration.py.
+    # The weights were tuned for MagicLeapDemoV1's descriptors at this SuperPoint Open score threshold. The profile's
+    # own 0.015 can leave an image short of 512 keypoints.
+    SCORE_THRESHOLD = 0.0005
     # This checkpoint's rotary position weights, identical to calibration.KEYPOINT_PROJECTION.
     KEYPOINT_PROJECTION = np.asarray(
         [
@@ -92,7 +95,7 @@ class LightglueSima:
             runner.close()
 
     def infer(self, features_a: _Features, features_b: _Features, *, timeout_ms: int = 120_000) -> Matches:
-        """Match two sets of 512 SuperPoint Open features (640x480, LightGlueV1 profile) and return mutual matches."""
+        """Match two sets of 512 SuperPoint Open features (640x480, MagicLeapDemoV1) and return mutual matches."""
         tensors = self.input_tensors(features_a, features_b)
         if self._runner is None:
             self._runner = self.model.build(tensors)
@@ -253,7 +256,8 @@ def main(argv: list[str] | None = None) -> int:
         with SuperpointOpen(
             extractor_dir,
             top_k=LightglueSima.KEYPOINTS,
-            profile=pyneat.SuperPointProfile.LightGlueV1,
+            profile=pyneat.SuperPointProfile.MagicLeapDemoV1,
+            score_threshold=LightglueSima.SCORE_THRESHOLD,
             max_frame_width=max_frame_width,
             max_frame_height=max_frame_height,
         ) as extractor:

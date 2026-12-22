@@ -448,10 +448,6 @@ pose AUC of
 on `yfcc100m-superpoint-open` val is 0.1471 / 0.2791 / 0.4304 with ONNX Runtime
 1.32.0 and NumPy 2.5.5, and 0.1470 / 0.2789 / 0.4302 with 1.21.1 and 1.26.4.
 
-Record only what `baseline_accuracy.py` prints. An evaluator from training
-reads the same ONNX and pairs differently: one scored LightGlue (SiMa) on the
-drone airfield renders at 0.1552 where the script gives 0.1546.
-
 When OpenCV estimates camera pose from matched points, compare the pose
 metrics after an upgrade even if the matches agree. On 3,978 image pairs,
 OpenCV 4.11.0.86 and 4.14.0.94 produced the same 553,779 matches and
@@ -472,4 +468,3 @@ the sample counts from `model.yaml`. Check the pinned revision before passing
 a local `--checkpoint`. Follow the [host setup and example](https://github.com/sima-neat/models/blob/main/docs/local-accuracy-development.md#genai-baseline).
 Check the sample counts and versions in `reference.json` before comparing
 with the DevKit. A run with `--validate-only` produces no scores.
-
