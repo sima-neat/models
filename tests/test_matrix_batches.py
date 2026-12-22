@@ -8,24 +8,30 @@ N = MATRIX_BATCH_SIZE
 
 
 def matrix(count: int, padding: int = 0) -> dict:
-    return {"include": [
-        {"model_id": f"model_{index:04d}", "build_profile_id": "w8a8", "padding": "x" * padding}
-        for index in range(count)
-    ]}
+    return {
+        "include": [
+            {"model_id": f"model_{index:04d}", "build_profile_id": "w8a8", "padding": "x" * padding}
+            for index in range(count)
+        ]
+    }
 
 
-@pytest.mark.parametrize(("count", "sizes"), [
-    # No batch, and GitHub fails a run whose strategy expands an empty matrix, so the outer jobs keep count guards.
-    (0, []),
-    (1, [1]),
-    (N, [N]),
-    (N + 1, [N, 1]),
-    # The issue's counts: 256 and 512 are GitHub's limit and twice it.
-    (256, [N, 256 - N]),
-    (257, [N, 257 - N]),
-    (512, [N, N, 512 - 2 * N]),
-    (513, [N, N, 513 - 2 * N]),
-])
+@pytest.mark.parametrize(
+    ("count", "sizes"),
+    [
+        # No batch, and GitHub fails a run whose strategy expands an empty matrix, so the outer jobs keep count guards.
+        (0, []),
+        (1, [1]),
+        (N, [N]),
+        (N + 1, [N, 1]),
+        # The issue's counts: 256 and 512 are GitHub's limit and twice it.
+        (255, [N, 255 - N]),
+        (256, [N, 256 - N]),
+        (257, [N, 257 - N]),
+        (512, [N, N, 512 - 2 * N]),
+        (513, [N, N, 513 - 2 * N]),
+    ],
+)
 def test_every_entry_runs_exactly_once_in_order_in_batches_one_strategy_expands(count, sizes) -> None:
     original = matrix(count)
 
@@ -42,7 +48,8 @@ def test_each_batch_names_its_first_and_last_model() -> None:
     batches = split_matrix(matrix(N + 2))["include"]
 
     assert [(batch["first"], batch["last"]) for batch in batches] == [
-        ("model_0000", f"model_{N - 1:04d}"), (f"model_{N:04d}", f"model_{N + 1:04d}"),
+        ("model_0000", f"model_{N - 1:04d}"),
+        (f"model_{N:04d}", f"model_{N + 1:04d}"),
     ]
 
 
@@ -59,4 +66,3 @@ def test_batches_pass_at_the_budget_and_fail_one_byte_above_it(monkeypatch) -> N
     monkeypatch.setattr("model_registry.matrix_batches.JOB_OUTPUTS_BUDGET", used - 1)
     with pytest.raises(ValidationError, match=f"{N + 1} matrix entries in 2 batches take {used:,} bytes"):
         split_matrix(document)
-

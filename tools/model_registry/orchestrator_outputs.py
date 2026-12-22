@@ -31,17 +31,23 @@ def plan_outputs(plan: dict[str, Any]) -> tuple[str, dict[str, str], list[str]]:
     The compile matrix outgrows one environment variable, so it goes to a file and not to an output.
     """
     compile_matrix = plan["compile"]
-    benchmark_matrix = {"include": [
-        {field: entry.get(field) for field in BENCHMARK_FIELDS}
-        for entry in plan["benchmark"]["include"] if entry.get("target") == BENCHMARK_TARGET
-    ]}
-    candidates = sorted({
-        (entry["build_profile_id"], entry["model_id"]) for entry in compile_matrix["include"]
-        if entry.get("build_on_demand") and entry.get("runner_script") != LLIMA_RUNNER_SCRIPT
-    })
-    candidate_matrix = {"include": [
-        {"model_id": model_id, "build_profile_id": profile_id} for profile_id, model_id in candidates
-    ]}
+    benchmark_matrix = {
+        "include": [
+            {field: entry.get(field) for field in BENCHMARK_FIELDS}
+            for entry in plan["benchmark"]["include"]
+            if entry.get("target") == BENCHMARK_TARGET
+        ]
+    }
+    candidates = sorted(
+        {
+            (entry["build_profile_id"], entry["model_id"])
+            for entry in compile_matrix["include"]
+            if entry.get("build_on_demand") and entry.get("runner_script") != LLIMA_RUNNER_SCRIPT
+        }
+    )
+    candidate_matrix = {
+        "include": [{"model_id": model_id, "build_profile_id": profile_id} for profile_id, model_id in candidates]
+    }
     compile_count = len(compile_matrix["include"])
     benchmark_count = len(benchmark_matrix["include"])
     outputs = {

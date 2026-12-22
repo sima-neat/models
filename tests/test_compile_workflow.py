@@ -64,24 +64,12 @@ RESOLVED_JSON = {
 }
 
 
-# Every job that calls the benchmark workflow, keyed by workflow and job ID.
-BENCHMARK_CALLERS = {
-    "compile.benchmark": (BUILD_WORKFLOW, "benchmark"),
-    "benchmark-batch.benchmark": (BENCHMARK_BATCH_WORKFLOW, "benchmark"),
-}
-
-
-def benchmark_caller(caller: str) -> dict:
-    """Return the job that calls the benchmark workflow under the caller's key."""
-    workflow, job_id = BENCHMARK_CALLERS[caller]
-    return load(workflow)["jobs"][job_id]
-
-
 def excess_permissions(caller: dict, called: Path) -> list[str]:
     """Return each permission a called workflow's jobs request above what its caller job grants."""
     granted = caller["permissions"]
     return [
-        f"{scope}: {level}" for scope, level in requested_permissions(called).items()
+        f"{scope}: {level}"
+        for scope, level in requested_permissions(called).items()
         if PERMISSION_LEVELS[level] > PERMISSION_LEVELS[granted.get(scope, "none")]
     ]
 
@@ -414,8 +402,9 @@ if [[ "$1" == plan-stages ]]; then printf "%s\\n" "$@" > "{arguments}"; echo '{{
         "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
     }
 
-    result = run_script(PLAN_SCRIPT, [str(tmp_path / "compile-matrix.json")], tmp_path, env,
-                        {"model-registry": recording_cli})
+    result = run_script(
+        PLAN_SCRIPT, [str(tmp_path / "compile-matrix.json")], tmp_path, env, {"model-registry": recording_cli}
+    )
 
     assert result.returncode == 0, result.stderr
     recorded = arguments.read_text(encoding="utf-8").splitlines()
@@ -505,10 +494,12 @@ def test_reused_builds_are_benchmarked_on_modalix_only_with_the_fields_a_benchma
     build = {"model_id": "a", "build_profile_id": "w8a8", "compile_invocation_id": "w8a8", "stages": ["accuracy"]}
     document = {
         "compile": {"include": []},
-        "benchmark": {"include": [
-            {**build, "target": "modalix", "compile_fingerprint": "f" * 64, "model_dir": "models/a"},
-            {**build, "model_id": "b", "target": "davinci"},
-        ]},
+        "benchmark": {
+            "include": [
+                {**build, "target": "modalix", "compile_fingerprint": "f" * 64, "model_dir": "models/a"},
+                {**build, "model_id": "b", "target": "davinci"},
+            ]
+        },
     }
 
     _, outputs, _ = plan_outputs({**document, "conversion_sources": {}})
@@ -642,11 +633,13 @@ def run_step(item: dict, tmp_path: Path, env: dict[str, str], commands: dict[str
     )
 
 
-def run_script(script: Path, arguments: list[str], tmp_path: Path, env: dict[str, str],
-               commands: dict[str, str]) -> subprocess.CompletedProcess:
+def run_script(
+    script: Path, arguments: list[str], tmp_path: Path, env: dict[str, str], commands: dict[str, str]
+) -> subprocess.CompletedProcess:
     """Run a script from the repository root, with each of ``commands`` as an executable on PATH."""
-    return run_step({"run": " ".join([str(script.relative_to(ROOT)), *map(shlex.quote, arguments)])},
-                    tmp_path, env, commands)
+    return run_step(
+        {"run": " ".join([str(script.relative_to(ROOT)), *map(shlex.quote, arguments)])}, tmp_path, env, commands
+    )
 
 
 def test_no_step_receives_a_whole_matrix_through_env_or_inputs() -> None:
@@ -673,13 +666,15 @@ BATCHED_MATRIX = re.compile(r"\$\{\{ fromJSON\((?:needs\.[\w-]+\.outputs\.\w+_ba
 def test_every_matrix_a_run_decides_expands_batches() -> None:
     dynamic = {
         (path.name, job_id): job["strategy"]["matrix"]
-        for path in sorted(WORKFLOWS.glob("*.yml")) for job_id, job in load(path)["jobs"].items()
+        for path in sorted(WORKFLOWS.glob("*.yml"))
+        for job_id, job in load(path)["jobs"].items()
         if "fromJSON(" in str(job.get("strategy", {}).get("matrix", ""))
     }
 
     assert BOUNDED_MATRICES <= set(dynamic)
     unbatched = {
-        key: matrix for key, matrix in dynamic.items()
+        key: matrix
+        for key, matrix in dynamic.items()
         if key not in BOUNDED_MATRICES and not (isinstance(matrix, str) and BATCHED_MATRIX.fullmatch(matrix))
     }
     assert unbatched == {}
@@ -703,10 +698,15 @@ def test_jobs_that_read_the_compile_matrix_download_the_artifact_the_plan_named(
         assert step_index(jobs[job_id], MATRIX_DOWNLOAD) < step_index(jobs[job_id], reader)
 
 
-# Plans with the document in $PLAN, and writes the plan job's outputs as the real command does.
-PLANNING_CLI = f"""#!/usr/bin/env bash
-if [[ "$1" == plan-outputs ]]; then exec "{sys.executable}" -m model_registry "$@"; fi
-cat "$PLAN"
+# Runs the real plan-stages CLI with plan_stages stubbed to return the JSON in $PLAN.
+PLANNING_CLI = f"""#!{sys.executable}
+import json, os, sys
+from pathlib import Path
+from model_registry import cli
+
+plan = json.loads(Path(os.environ["PLAN"]).read_text(encoding="utf-8"))
+cli.plan_stages = lambda *args, **kwargs: plan
+sys.exit(cli.main(sys.argv[1:]))
 """
 
 
@@ -734,20 +734,32 @@ def run_plan(tmp_path: Path, document: dict) -> tuple[subprocess.CompletedProces
 
 
 def benchmark_entries(count: int) -> list[dict]:
-    return [{
-        "model_dir": f"models/model_{index:03d}", "model_id": f"model_{index:03d}", "build_profile_id": "w8a8",
-        "compile_invocation_id": "w8a8", "target": "modalix", "stages": ["performance", "accuracy"],
-        "compile_fingerprint": f"{index:064x}",
-    } for index in range(count)]
+    return [
+        {
+            "model_dir": f"models/model_{index:03d}",
+            "model_id": f"model_{index:03d}",
+            "build_profile_id": "w8a8",
+            "compile_invocation_id": "w8a8",
+            "target": "modalix",
+            "stages": ["performance", "accuracy"],
+            "compile_fingerprint": f"{index:064x}",
+        }
+        for index in range(count)
+    ]
 
 
 def test_plan_writes_the_compile_matrix_to_the_artifact_of_its_attempt(tmp_path: Path) -> None:
     job = load(WORKFLOW)["jobs"]["plan"]
     matrix = oversized_compile_matrix()
 
-    result, runner_temp, outputs = run_plan(tmp_path, {
-        "conversion_sources": {}, "compile": matrix, "benchmark": {"include": []},
-    })
+    result, runner_temp, outputs = run_plan(
+        tmp_path,
+        {
+            "conversion_sources": {},
+            "compile": matrix,
+            "benchmark": {"include": []},
+        },
+    )
 
     assert result.returncode == 0, result.stderr
     uploaded = runner_path(
@@ -765,10 +777,17 @@ def test_plan_writes_the_compile_matrix_to_the_artifact_of_its_attempt(tmp_path:
 def test_plan_outputs_the_reused_builds_benchmarks_in_batches(tmp_path: Path) -> None:
     entries = benchmark_entries(2 * MATRIX_BATCH_SIZE + 1)
     conversions = {"model_000": {"sha256": "a" * 64}}
+    regressions = [["model_000", "w8a8"]]
 
-    result, _, outputs = run_plan(tmp_path, {
-        "conversion_sources": conversions, "compile": {"include": []}, "benchmark": {"include": entries},
-    })
+    result, _, outputs = run_plan(
+        tmp_path,
+        {
+            "conversion_sources": conversions,
+            "regression_profiles": regressions,
+            "compile": {"include": []},
+            "benchmark": {"include": entries},
+        },
+    )
 
     assert result.returncode == 0, result.stderr
     batches = json.loads(outputs["benchmark_batches"])["include"]
@@ -778,6 +797,7 @@ def test_plan_outputs_the_reused_builds_benchmarks_in_batches(tmp_path: Path) ->
     ]
     assert outputs["benchmark_count"] == str(len(entries))
     assert json.loads(outputs["conversion_sources"]) == conversions
+    assert json.loads(outputs["regression_profiles"]) == regressions
     assert outputs["candidate_matrix"] == '{"include":[]}'
 
 
@@ -812,7 +832,8 @@ def test_authorization_reads_an_oversized_compile_matrix_from_its_file(tmp_path:
     assert set(lines) == {"compile_batches", "has_on_demand"}
     batches = json.loads(lines["compile_batches"])["include"]
     assert [len(batch["builds"]["include"]) for batch in batches] == [
-        MATRIX_BATCH_SIZE, OVERSIZED_INVOCATIONS - MATRIX_BATCH_SIZE,
+        MATRIX_BATCH_SIZE,
+        OVERSIZED_INVOCATIONS - MATRIX_BATCH_SIZE,
     ]
     authorized = [entry for batch in batches for entry in batch["builds"]["include"]]
     assert [{key: entry[key] for key in matrix["include"][0]} for entry in authorized] == matrix["include"]
@@ -1215,29 +1236,17 @@ def test_the_run_resolves_one_devkit_runner_for_every_benchmark() -> None:
     assert json.loads(resolver["with"]["runner-labels"]) == json.loads(manual["with"]["runner-labels"])
 
 
-@pytest.mark.parametrize("caller", BENCHMARK_CALLERS)
-def test_every_benchmark_caller_passes_the_json_of_its_resolvers_outputs(caller) -> None:
-    job = benchmark_caller(caller)
-
-    # Each caller forwards what the orchestrator's jobs pass it, which their own tests check.
-    assert {name: job["with"][name] for name in RESOLVED_JSON} == {
-        name: f"${{{{ inputs.{name} }}}}" for name in RESOLVED_JSON
-    }
-
-
-@pytest.mark.parametrize("caller", BENCHMARK_CALLERS)
-def test_every_benchmark_caller_passes_declared_inputs_and_every_required_one(caller) -> None:
-    job = benchmark_caller(caller)
+def test_compile_workflow_benchmark_call_passes_declared_inputs_and_permissions() -> None:
+    job = load(BUILD_WORKFLOW)["jobs"]["benchmark"]
     inputs = load(BENCHMARK_WORKFLOW)["on"]["workflow_call"]["inputs"]
 
     assert job["uses"] == LOCAL_BENCHMARK_WORKFLOW
+    assert {name: job["with"][name] for name in RESOLVED_JSON} == {
+        name: f"${{{{ inputs.{name} }}}}" for name in RESOLVED_JSON
+    }
     assert set(job["with"]) <= set(inputs)
     assert {name for name, value in inputs.items() if value["required"] == "true"} <= set(job["with"])
-
-
-@pytest.mark.parametrize("caller", BENCHMARK_CALLERS)
-def test_benchmark_callers_grant_every_permission_the_benchmark_jobs_request(caller) -> None:
-    assert excess_permissions(benchmark_caller(caller), BENCHMARK_WORKFLOW) == []
+    assert excess_permissions(job, BENCHMARK_WORKFLOW) == []
 
 
 @pytest.mark.parametrize("caller", BATCH_WRAPPERS)
@@ -1259,7 +1268,9 @@ def test_each_batch_wrapper_passes_every_input_permission_and_secret_to_one_call
     # One failed build stops neither its own batch nor the others.
     assert outer["strategy"]["fail-fast"] == job["strategy"]["fail-fast"] == "false"
     # Every input of the called workflow reaches it: declared with its type, requirement, and default, and passed
-    # through unchanged.
+    # through unchanged, including the resolver outputs from the orchestrator.
+    assert set(RESOLVED_JSON) <= passed
+    assert {name: outer["with"][name] for name in RESOLVED_JSON} == RESOLVED_JSON
     assert set(job["with"]) == set(target_inputs)
     assert {name: job["with"][name] for name in per_build} == per_build
     assert set(wrapper_inputs) == passed | {"builds"}
@@ -1369,8 +1380,12 @@ def run_report(tmp_path: Path, pages: list[dict], selected: int) -> tuple[subpro
     pages_file.write_text(json.dumps(pages), encoding="utf-8")
     summary = tmp_path / "summary"
     env = {
-        "RUNNER_TEMP": str(tmp_path), "GITHUB_STEP_SUMMARY": str(summary), "GITHUB_REPOSITORY": "o/r",
-        "GITHUB_RUN_ID": "1", "PAGES": str(pages_file), "BUILD_COUNT": str(selected),
+        "RUNNER_TEMP": str(tmp_path),
+        "GITHUB_STEP_SUMMARY": str(summary),
+        "GITHUB_REPOSITORY": "o/r",
+        "GITHUB_RUN_ID": "1",
+        "PAGES": str(pages_file),
+        "BUILD_COUNT": str(selected),
     }
     return run_step(report, tmp_path, env, {"gh": LATEST_ATTEMPT_GH}), summary
 
@@ -1384,30 +1399,39 @@ esac
 """
 
 
-def published(started: int) -> list[dict]:
+def published(started: int, *, run_attempt: int = 1) -> list[dict]:
     """The job listing of a run whose first ``started`` builds started and published."""
-    names = [f"Compile 1/1 (m0 … m9) / m{index}/w8a8 (w8a8) / {name}" for index in range(started)
-             for name in ("Compile", "Publish")]
-    return [{"jobs": [{"name": name, "conclusion": "success", "html_url": "https://example.test"} for name in names]}]
+    names = [
+        f"Compile 1/1 (m0 … m9) / m{index}/w8a8 (w8a8) / {name}"
+        for index in range(started)
+        for name in ("Compile", "Publish")
+    ]
+    return [
+        {
+            "jobs": [
+                {
+                    "name": name,
+                    "conclusion": "success",
+                    "run_attempt": run_attempt,
+                    "html_url": "https://example.test",
+                }
+                for name in names
+            ]
+        }
+    ]
 
 
-def test_the_report_passes_when_every_selected_build_published(tmp_path: Path) -> None:
-    result, summary = run_report(tmp_path, published(3), selected=3)
-
-    assert result.returncode == 0, result.stderr
-    assert summary.read_text(encoding="utf-8") == "All selected model builds published.\n"
-
-
-def test_the_report_passes_after_a_rerun_of_failed_jobs_publishes_the_failed_build(tmp_path: Path) -> None:
-    # Re-run failed jobs copies each job it does not rerun into the new attempt, so the latest attempt lists every
-    # build once: m1 rebuilt, and m0 and m2 kept from attempt 1. The attempt-1 failure of m1 is not listed.
-    pages = [{"jobs": [
-        {"name": f"Compile 1/1 (m0 … m2) / m{index}/w8a8 (w8a8) / {name}", "conclusion": "success",
-         "run_attempt": 2, "html_url": "https://example.test"}
-        for index in range(3) for name in ("Compile", "Publish")
-    ]}]
-
-    result, summary = run_report(tmp_path, pages, selected=3)
+@pytest.mark.parametrize(
+    "run_attempt",
+    [
+        pytest.param(1, id="first-run"),
+        # Re-run failed jobs copies each job it does not rerun into the new attempt, so the latest attempt lists
+        # every build once with its latest outcome and omits earlier attempt failures.
+        pytest.param(2, id="rerun-failed-jobs"),
+    ],
+)
+def test_the_report_passes_when_every_selected_build_published(tmp_path: Path, run_attempt: int) -> None:
+    result, summary = run_report(tmp_path, published(3, run_attempt=run_attempt), selected=3)
 
     assert result.returncode == 0, result.stderr
     assert summary.read_text(encoding="utf-8") == "All selected model builds published.\n"

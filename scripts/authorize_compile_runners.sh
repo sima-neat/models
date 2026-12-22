@@ -17,11 +17,10 @@ matrix_file="$1"
 : "${VULCAN_CONFIG_S3_URI:?VULCAN_CONFIG_S3_URI is required}"
 
 spec_file="$RUNNER_TEMP/vulcan-environment.json"
-authorized_file="$RUNNER_TEMP/authorized-matrix.json"
 aws s3 cp "$VULCAN_CONFIG_S3_URI" "$spec_file" --only-show-errors
 model-registry authorize-runner-matrix \
   --matrix "$matrix_file" \
   --vulcan-spec "$spec_file" \
-  --repository-name "$GITHUB_REPOSITORY" > "$authorized_file"
-model-registry authorization-outputs --matrix "$authorized_file" \
-  --outputs "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
+  --repository-name "$GITHUB_REPOSITORY" \
+  --github-output "$GITHUB_OUTPUT" \
+  --github-summary "$GITHUB_STEP_SUMMARY"

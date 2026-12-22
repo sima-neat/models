@@ -19,11 +19,14 @@ def read_outputs(path: Path) -> dict[str, str]:
 def test_plan_outputs_count_both_matrices_and_summarize_every_benchmark_of_a_reused_build() -> None:
     plan = {
         "conversion_sources": {"modèle": {"s3_key": "k"}},
+        "regression_profiles": [["a", "w8a8"], ["c", "w8a8"]],
         "compile": {"include": [build("a"), build("b")]},
-        "benchmark": {"include": [
-            build("c", target="modalix", stages=["performance", "accuracy"]),
-            build("d", target="davinci", stages=["accuracy"]),
-        ]},
+        "benchmark": {
+            "include": [
+                build("c", target="modalix", stages=["performance", "accuracy"]),
+                build("d", target="davinci", stages=["accuracy"]),
+            ]
+        },
     }
 
     compile_matrix, outputs, summary = plan_outputs(plan)
@@ -31,6 +34,7 @@ def test_plan_outputs_count_both_matrices_and_summarize_every_benchmark_of_a_reu
     assert json.loads(compile_matrix) == plan["compile"]
     # As `jq -c` wrote it: compact, with non-ASCII characters kept.
     assert outputs["conversion_sources"] == '{"modèle":{"s3_key":"k"}}'
+    assert outputs["regression_profiles"] == '[["a","w8a8"],["c","w8a8"]]'
     assert outputs["compile_count"] == "2"
     assert outputs["benchmark_count"] == "1"
     assert outputs["candidate_count"] == "0"
@@ -58,56 +62,105 @@ def test_authorization_outputs_the_matrix_in_batches_and_counts_elevated_request
     ]
 
 
-def test_plan_outputs_command_writes_the_compile_matrix_and_appends_outputs_and_summary(tmp_path: Path) -> None:
-    plan = {"conversion_sources": {}, "compile": {"include": [build("a")]}, "benchmark": {"include": []}}
-    plan_file = tmp_path / "plan.json"
-    plan_file.write_text(json.dumps(plan), encoding="utf-8")
+def test_plan_stages_writes_compile_matrix_outputs_and_summary_when_requested(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    plan = {
+        "conversion_sources": {},
+        "regression_profiles": [["a", "w8a8"]],
+        "compile": {"include": [build("a")]},
+        "benchmark": {"include": []},
+        "catalog_found": False,
+    }
+    monkeypatch.setattr("model_registry.cli.plan_stages", lambda *args, **kwargs: plan)
     outputs = tmp_path / "outputs"
     outputs.write_text("compile_matrix_artifact=compile-matrix-1\n", encoding="utf-8")
     summary = tmp_path / "summary"
     compile_matrix = tmp_path / "compile-matrix.json"
+    base_args = [
+        "plan-stages",
+        "--repository",
+        str(tmp_path),
+        "--compiler-version",
+        "test",
+        "--branch",
+        "develop",
+        "--offline",
+    ]
 
-    assert main(["plan-outputs", "--plan", str(plan_file), "--compile-matrix", str(compile_matrix),
-                 "--outputs", str(outputs), "--summary", str(summary)]) == 0
+    assert main(base_args) == 0
+    assert json.loads(capsys.readouterr().out) == plan
 
-    assert compile_matrix.read_text(encoding="utf-8") == '{"include":[{"model_id":"a","build_profile_id":"w8a8",' \
-        '"compile_invocation_id":"w8a8"}]}\n'
+    assert (
+        main(
+            [
+                *base_args,
+                "--compile-matrix",
+                str(compile_matrix),
+                "--github-output",
+                str(outputs),
+                "--github-summary",
+                str(summary),
+            ]
+        )
+        == 0
+    )
+
+    assert capsys.readouterr().out == ""
+    assert (
+        compile_matrix.read_text(encoding="utf-8")
+        == '{"include":[{"model_id":"a","build_profile_id":"w8a8","compile_invocation_id":"w8a8"}]}\n'
+    )
     assert read_outputs(outputs) == {
         "compile_matrix_artifact": "compile-matrix-1",
         "conversion_sources": "{}",
-        "regression_profiles": "[]",
+        "regression_profiles": '[["a","w8a8"]]',
         "compile_count": "1",
         "candidate_matrix": '{"include":[]}',
         "candidate_count": "0",
         "benchmark_batches": '{"include":[]}',
         "benchmark_count": "0",
     }
-    assert summary.read_text(encoding="utf-8") == "Compile: 1 invocation(s).\nBenchmarks for reused builds: 0 " \
-        "invocation(s).\n"
+    assert (
+        summary.read_text(encoding="utf-8")
+        == "Compile: 1 invocation(s).\nBenchmarks for reused builds: 0 invocation(s).\n"
+    )
 
 
-def test_authorization_outputs_command_appends_outputs_and_summary(tmp_path: Path) -> None:
-    matrix = tmp_path / "authorized-matrix.json"
-    matrix.write_text(json.dumps({"include": [build("a", runner_class="default")]}), encoding="utf-8")
+def test_authorize_runner_matrix_writes_outputs_and_summary_when_requested(tmp_path: Path, capsys) -> None:
+    matrix = tmp_path / "matrix.json"
+    matrix.write_text(json.dumps({"include": [build("a", requested_runner_class="default")]}), encoding="utf-8")
+    spec = tmp_path / "spec.json"
+    spec.write_text(
+        json.dumps(
+            {
+                "model_runner_approvals_schema_version": 3,
+                "model_runner_approvals_revision": "0" * 64,
+                "model_runner_approvals": [],
+            }
+        ),
+        encoding="utf-8",
+    )
     outputs, summary = tmp_path / "outputs", tmp_path / "summary"
+    base_args = [
+        "authorize-runner-matrix",
+        "--matrix",
+        str(matrix),
+        "--vulcan-spec",
+        str(spec),
+        "--repository-name",
+        "sima-neat/models",
+    ]
 
-    assert main(["authorization-outputs", "--matrix", str(matrix), "--outputs", str(outputs),
-                 "--summary", str(summary)]) == 0
+    assert main(base_args) == 0
+    authorized = json.loads(capsys.readouterr().out)
+    assert len(authorized["include"]) == 1
 
+    assert main([*base_args, "--github-output", str(outputs), "--github-summary", str(summary)]) == 0
+
+    assert capsys.readouterr().out == ""
     assert set(read_outputs(outputs)) == {"compile_batches", "has_on_demand"}
     assert read_outputs(outputs)["has_on_demand"] == "false"
     assert summary.read_text(encoding="utf-8") == (
         "Authorized 1 compile invocation(s) in 1 batch(es), including 0 elevated runner request(s).\n"
     )
-
-
-def test_output_commands_reject_an_unreadable_document(tmp_path: Path, capsys) -> None:
-    source = tmp_path / "document.json"
-    source.write_text("{", encoding="utf-8")
-    files = ["--outputs", str(tmp_path / "outputs"), "--summary", str(tmp_path / "summary")]
-
-    assert main(["plan-outputs", "--plan", str(source), "--compile-matrix", str(tmp_path / "m.json"), *files]) == 2
-    assert "could not read the plan" in capsys.readouterr().err
-    assert main(["authorization-outputs", "--matrix", str(source), *files]) == 2
-    assert "could not read the authorized matrix" in capsys.readouterr().err
-    assert not (tmp_path / "outputs").exists()

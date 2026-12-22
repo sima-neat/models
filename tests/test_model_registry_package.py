@@ -113,7 +113,12 @@ def test_builds_author_wheel_and_vulcan_payload(tmp_path: Path) -> None:
             "model_report/speech_transcript.py",
         } <= names
         ci_modules = (
-            "report_publication", "registry", "candidates", "promotions", "neat_core", "catalog_selection",
+            "report_publication",
+            "registry",
+            "candidates",
+            "promotions",
+            "neat_core",
+            "catalog_selection",
             "orchestrator_outputs",
         )
         for ci_module in ci_modules:
@@ -157,9 +162,12 @@ with tempfile.TemporaryDirectory() as tmp:
     path, hit, _, _ = conversion.fetch_conversion(source, root / 'cache')
     assert not hit and path.read_bytes() == content
     assert conversion.fetch_conversion(source, root / 'cache')[1]
-# The author CLI loads without the removed modules, because it imports them only in their CI commands.
+# The author CLI loads without the removed modules and omits CI output options on authorize-runner-matrix.
 from model_registry import cli
 assert cli.AUTHOR_COMMANDS and 'model_registry.orchestrator_outputs' not in sys.modules
+subcommands = cli._parser(author_safe=True)._subparsers._group_actions[0].choices
+authorize_help = subcommands['authorize-runner-matrix'].format_help()
+assert '--github-output' not in authorize_help and '--github-summary' not in authorize_help
 """,
             str(tmp_path / "installed-wheel"),
         ],

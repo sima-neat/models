@@ -8,8 +8,8 @@
 # compile_matrix_artifact output. Needs REGISTRY_READ_API_URL, COMPILER_IDENTITY, BASE_BRANCHES, and MANUAL_BUILD,
 # and reads the dispatch's REQUESTED_MODELS, REQUESTED_PROFILES, REQUESTED_COMPONENTS, and FORCE_REBUILD_ALL when
 # set. plan-stages reads VULCAN_ARTIFACT_REGISTRY_API_URL and MODEL_REGISTRY_IAM_READ_API_URL itself. Run from
-# the repository root in GitHub Actions, which sets GITHUB_REF_NAME, GITHUB_RUN_ATTEMPT, RUNNER_TEMP, GITHUB_OUTPUT,
-# and GITHUB_STEP_SUMMARY.
+# the repository root in GitHub Actions, which sets GITHUB_REF_NAME, GITHUB_RUN_ATTEMPT, GITHUB_OUTPUT, and
+# GITHUB_STEP_SUMMARY.
 
 set -euo pipefail
 
@@ -30,12 +30,12 @@ if [[ "$MANUAL_BUILD" == "true" && -n "${REQUESTED_MODELS:-}" ]]; then
   scope_args+=(--include-on-demand)
 fi
 
-plan_file="$RUNNER_TEMP/plan.json"
 model-registry plan-stages --repository . \
   --read-api-url "$REGISTRY_READ_API_URL" \
   --compiler-version "$COMPILER_IDENTITY" \
   --branch "$GITHUB_REF_NAME" --base-branches "$BASE_BRANCHES" \
-  "${scope_args[@]}" > "$plan_file"
+  --compile-matrix "$compile_matrix_file" \
+  --github-output "$GITHUB_OUTPUT" \
+  --github-summary "$GITHUB_STEP_SUMMARY" \
+  "${scope_args[@]}"
 echo "compile_matrix_artifact=compile-matrix-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-model-registry plan-outputs --plan "$plan_file" --compile-matrix "$compile_matrix_file" \
-  --outputs "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"

@@ -7,7 +7,6 @@ import sys
 from collections.abc import Sequence
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from typing import Any
 
 from .artifact import record_compile_outputs, validate_compile_outputs, verify_artifact, verify_mpk
 from .benchmark_declarations import (
@@ -182,6 +181,21 @@ def _parser(*, author_safe: bool = False) -> argparse.ArgumentParser:
     stages.add_argument("--components", help="comma-separated component IDs within the selected models")
     stages.add_argument("--force-rebuild-all", action="store_true")
     stages.add_argument("--include-on-demand", action="store_true", help="build explicitly selected on-demand models")
+    stages.add_argument(
+        "--compile-matrix",
+        type=Path,
+        help="write the compile matrix JSON to this file instead of printing the plan (CI only)",
+    )
+    stages.add_argument(
+        "--github-output",
+        type=Path,
+        help="append orchestrator plan job outputs to this file instead of printing the plan (CI only)",
+    )
+    stages.add_argument(
+        "--github-summary",
+        type=Path,
+        help="append the orchestrator plan job summary to this file instead of printing the plan (CI only)",
+    )
 
     promoted = subcommands.add_parser(
         "plan-promoted-benchmarks", help="list missing promoted benchmarks, excluding text generation (CI only)"
@@ -204,31 +218,17 @@ def _parser(*, author_safe: bool = False) -> argparse.ArgumentParser:
     authorize.add_argument("--matrix", type=Path, required=True)
     authorize.add_argument("--vulcan-spec", type=Path, required=True)
     authorize.add_argument("--repository-name", required=True)
-
-    plan_job = subcommands.add_parser(
-        "plan-outputs",
-        help="write the orchestrator plan job's outputs, summary, and compile matrix from a plan-stages document "
-        "(CI only)",
-    )
-    plan_job.add_argument("--plan", type=Path, required=True, help="the JSON plan-stages printed")
-    plan_job.add_argument("--compile-matrix", type=Path, required=True, help="the file to write the compile matrix to")
-    plan_job.add_argument("--outputs", type=Path, required=True, help="the file to append name=value outputs to")
-    plan_job.add_argument("--summary", type=Path, required=True, help="the file to append the Markdown summary to")
-
-    authorization_job = subcommands.add_parser(
-        "authorization-outputs",
-        help="write the orchestrator authorize-runner-classes job's outputs and summary from the authorized matrix "
-        "(CI only)",
-    )
-    authorization_job.add_argument(
-        "--matrix", type=Path, required=True, help="the JSON authorize-runner-matrix printed"
-    )
-    authorization_job.add_argument(
-        "--outputs", type=Path, required=True, help="the file to append name=value outputs to"
-    )
-    authorization_job.add_argument(
-        "--summary", type=Path, required=True, help="the file to append the Markdown summary to"
-    )
+    if not author_safe:
+        authorize.add_argument(
+            "--github-output",
+            type=Path,
+            help="append orchestrator authorize-runner-classes job outputs to this file (CI only)",
+        )
+        authorize.add_argument(
+            "--github-summary",
+            type=Path,
+            help="append the orchestrator authorize-runner-classes job summary to this file (CI only)",
+        )
 
     base = subcommands.add_parser("resolve-base", help="list the base branches whose catalogs builds may come from")
     base.add_argument("--repository", type=Path, default=Path.cwd())
@@ -825,6 +825,14 @@ def _plan_stages(args: argparse.Namespace) -> int:
             f"refuses to start a step when one environment variable holds more than {ENVIRONMENT_VARIABLE_LIMIT:,} "
             "bytes. Pass conversion_sources to those jobs as a file"
         )
+    if args.compile_matrix is not None or args.github_output is not None or args.github_summary is not None:
+        from .orchestrator_outputs import plan_outputs
+
+        compile_matrix, outputs, summary = plan_outputs(result)
+        if args.compile_matrix is not None:
+            args.compile_matrix.write_text(f"{compile_matrix}\n", encoding="utf-8")
+        _append_job_outputs(outputs, args.github_output, summary, args.github_summary)
+        return 0
     print(json.dumps(result, sort_keys=True, separators=(",", ":")))
     return 0
 
@@ -849,38 +857,18 @@ def _check_main_merge(args: argparse.Namespace) -> int:
     return 0
 
 
-def _read_json_object(path: Path, what: str) -> dict[str, Any]:
-    try:
-        document = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise ModelRegistryError(f"could not read {what}: {exc}") from exc
-    if not isinstance(document, dict):
-        raise ModelRegistryError(f"{what} in {path} must be a JSON object")
-    return document
-
-
-def _append_job_outputs(outputs: dict[str, str], outputs_path: Path, summary: list[str], summary_path: Path) -> None:
-    with outputs_path.open("a", encoding="utf-8") as stream:
-        stream.writelines(f"{name}={value}\n" for name, value in outputs.items())
-    with summary_path.open("a", encoding="utf-8") as stream:
-        stream.writelines(f"{line}\n" for line in summary)
-
-
-def _plan_outputs(args: argparse.Namespace) -> int:
-    from .orchestrator_outputs import plan_outputs
-
-    compile_matrix, outputs, summary = plan_outputs(_read_json_object(args.plan, "the plan"))
-    args.compile_matrix.write_text(f"{compile_matrix}\n", encoding="utf-8")
-    _append_job_outputs(outputs, args.outputs, summary, args.summary)
-    return 0
-
-
-def _authorization_outputs(args: argparse.Namespace) -> int:
-    from .orchestrator_outputs import authorization_outputs
-
-    outputs, summary = authorization_outputs(_read_json_object(args.matrix, "the authorized matrix"))
-    _append_job_outputs(outputs, args.outputs, summary, args.summary)
-    return 0
+def _append_job_outputs(
+    outputs: dict[str, str],
+    outputs_path: Path | None,
+    summary: list[str],
+    summary_path: Path | None,
+) -> None:
+    if outputs_path is not None:
+        with outputs_path.open("a", encoding="utf-8") as stream:
+            stream.writelines(f"{name}={value}\n" for name, value in outputs.items())
+    if summary_path is not None:
+        with summary_path.open("a", encoding="utf-8") as stream:
+            stream.writelines(f"{line}\n" for line in summary)
 
 
 def _authorize_runner_matrix(args: argparse.Namespace) -> int:
@@ -892,6 +880,14 @@ def _authorize_runner_matrix(args: argparse.Namespace) -> int:
     if not isinstance(matrix, dict) or not isinstance(vulcan_spec, dict):
         raise ModelRegistryError("runner authorization inputs must be JSON objects")
     result = authorize_runner_matrix(matrix, vulcan_spec, repository=args.repository_name)
+    github_output = getattr(args, "github_output", None)
+    github_summary = getattr(args, "github_summary", None)
+    if github_output is not None or github_summary is not None:
+        from .orchestrator_outputs import authorization_outputs
+
+        outputs, summary = authorization_outputs(result)
+        _append_job_outputs(outputs, github_output, summary, github_summary)
+        return 0
     print(json.dumps(result, sort_keys=True, separators=(",", ":")))
     return 0
 
@@ -1385,10 +1381,6 @@ def _main(argv: Sequence[str] | None, *, author_safe: bool) -> int:
             return _check_main_merge(args)
         if args.command == "authorize-runner-matrix":
             return _authorize_runner_matrix(args)
-        if args.command == "plan-outputs":
-            return _plan_outputs(args)
-        if args.command == "authorization-outputs":
-            return _authorization_outputs(args)
         if args.command == "resolve-base":
             return _resolve_base(args)
         if args.command == "resolve-compiler":

@@ -72,10 +72,9 @@ def test_benchmark_job_scopes_baseline_and_timeout(model, profile, stages, backe
         "benchmark-job",
         "stage-registry-build",
         "download-build",
+        "plan-stages",
         "plan-promoted-benchmarks",
         "check-main-merge",
-        "plan-outputs",
-        "authorization-outputs",
     ],
 )
 def test_author_cli_rejects_ci_only_commands(command: str, capsys: pytest.CaptureFixture[str]) -> None:
@@ -86,6 +85,29 @@ def test_author_cli_rejects_ci_only_commands(command: str, capsys: pytest.Captur
     assert "invalid choice" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("option", ["--github-output", "--github-summary"])
+def test_author_cli_rejects_ci_output_options_on_authorize_runner_matrix(
+    option: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as error:
+        cli.author_main(
+            [
+                "authorize-runner-matrix",
+                "--matrix",
+                str(tmp_path / "matrix.json"),
+                "--vulcan-spec",
+                str(tmp_path / "spec.json"),
+                "--repository-name",
+                "sima-neat/models",
+                option,
+                str(tmp_path / "out"),
+            ]
+        )
+
+    assert error.value.code == 2
+    assert "unrecognized arguments" in capsys.readouterr().err
+
+
 def test_repository_cli_retains_ci_only_commands() -> None:
     parser = cli._parser()
     subcommands = next(action for action in parser._actions if isinstance(action, argparse._SubParsersAction))
@@ -93,7 +115,7 @@ def test_repository_cli_retains_ci_only_commands() -> None:
     assert {"publish", "model-component-mpks", "check-report", "publish-report", "publish-catalog"} <= set(
         subcommands.choices
     )
-    assert {"package", "fetch-previous"}.isdisjoint(subcommands.choices)
+    assert {"package", "fetch-previous", "plan-outputs", "authorization-outputs"}.isdisjoint(subcommands.choices)
 
 
 def test_promoted_benchmark_planning_command_reads_the_selected_catalog(monkeypatch, capsys):
@@ -309,13 +331,21 @@ def test_the_automatic_invocation_cap_is_above_256_and_fits_the_largest_authoriz
         "model_runner_approvals_schema_version": 3,
         "model_runner_approvals_revision": "0" * 64,
         "model_runner_approvals": [
-            {"repository": "sima-neat/models", "model_id": model_id, "maximum_runner_class": "most-expensive",
-             "approved_by": "test", "reason": "test", "evidence": "test", "allow_on_demand": True}
+            {
+                "repository": "sima-neat/models",
+                "model_id": model_id,
+                "maximum_runner_class": "most-expensive",
+                "approved_by": "test",
+                "reason": "test",
+                "evidence": "test",
+                "allow_on_demand": True,
+            }
             for model_id in models
         ],
     }
     authorized = authorize_runner_matrix(
-        {"include": [{**entry, "compile_fingerprint": "0" * 64} for entry in planned]}, approvals,
+        {"include": [{**entry, "compile_fingerprint": "0" * 64} for entry in planned]},
+        approvals,
         repository="sima-neat/models",
     )["include"]
     largest = max(authorized, key=lambda entry: len(compact_json(entry)))
@@ -337,14 +367,19 @@ def test_validate_models_rejects_more_automatic_invocations_than_one_jobs_output
 def plan_with_conversions(size: int) -> dict:
     """A plan whose conversion_sources, as MODEL_REGISTRY_CONVERSIONS=<value> and a NUL, take ``size`` bytes."""
     overhead = len('MODEL_REGISTRY_CONVERSIONS={"model_a":{"s3_key":""}}') + 1
-    return {"compile": {"include": []}, "benchmark": {"include": []}, "catalog_found": False,
-            "conversion_sources": {"model_a": {"s3_key": "k" * (size - overhead)}}}
+    return {
+        "compile": {"include": []},
+        "benchmark": {"include": []},
+        "catalog_found": False,
+        "conversion_sources": {"model_a": {"s3_key": "k" * (size - overhead)}},
+    }
 
 
 def run_plan_stages(plan: dict, monkeypatch) -> int:
     monkeypatch.setattr("model_registry.cli.plan_stages", lambda *args, **kwargs: plan)
-    return main(["plan-stages", "--repository", str(ROOT), "--compiler-version", "test", "--branch", "develop",
-                 "--offline"])
+    return main(
+        ["plan-stages", "--repository", str(ROOT), "--compiler-version", "test", "--branch", "develop", "--offline"]
+    )
 
 
 def test_plan_passes_conversions_that_fill_one_environment_variable_exactly(monkeypatch) -> None:

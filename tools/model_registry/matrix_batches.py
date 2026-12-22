@@ -33,17 +33,19 @@ def split_matrix(matrix: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
     """
     entries = matrix["include"]
     starts = range(0, len(entries), MATRIX_BATCH_SIZE)
-    batches = [entries[start:start + MATRIX_BATCH_SIZE] for start in starts]
-    result = {"include": [
-        {
-            "batch": number,
-            "of": len(batches),
-            "first": batch[0]["model_id"],
-            "last": batch[-1]["model_id"],
-            "builds": {"include": batch},
-        }
-        for number, batch in enumerate(batches, start=1)
-    ]}
+    batches = [entries[start : start + MATRIX_BATCH_SIZE] for start in starts]
+    result = {
+        "include": [
+            {
+                "batch": number,
+                "of": len(batches),
+                "first": batch[0]["model_id"],
+                "last": batch[-1]["model_id"],
+                "builds": {"include": batch},
+            }
+            for number, batch in enumerate(batches, start=1)
+        ]
+    }
     used = job_output_bytes(compact_json(result))
     if used > JOB_OUTPUTS_BUDGET:
         raise ValidationError(
