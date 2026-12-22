@@ -116,7 +116,10 @@ Use the
 [stage examples](../../../../docs/adding-a-model.md#set-up-teststestsyaml) for
 `measured_shortfalls` and the [test rules](../../../rules.md#tests) for
 published expectations, gates and exceptions. Declare compile and each conversion, accuracy or performance stage
-listed in `model.yaml`. Explain any `run_tests: false` with a `skip_reason`.
+listed in `model.yaml`. For a missing benchmark target, keep tests enabled and list only that
+profile under `pending` with the reason and issue. Its check fails until the
+reviewed result replaces that entry. Explain any `run_tests: false` with a
+`skip_reason` and an issue.
 When revisiting a missing baseline, check the latest published `develop` report
 for every active profile. A skipped test can still have a report. Match the dataset,
 sample count, metric and timing scope, then replay the reports against the new

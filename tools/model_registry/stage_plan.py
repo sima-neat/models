@@ -183,7 +183,7 @@ def read_catalog_sources(
     return record, documents
 
 
-def _profiles(document: dict[str, Any]) -> dict[tuple[str, str], dict[str, Any]]:
+def catalog_profiles(document: dict[str, Any]) -> dict[tuple[str, str], dict[str, Any]]:
     """Index outputs, approved deployments and benchmark fingerprints by (model, build profile)."""
     profiles: dict[tuple[str, str], dict[str, Any]] = {}
     for model in document.get("models", []):
@@ -205,7 +205,7 @@ def _profiles(document: dict[str, Any]) -> dict[tuple[str, str], dict[str, Any]]
     return profiles
 
 
-def _pending_fingerprints(document: dict[str, Any]) -> dict[tuple[str, str], dict[str, str]]:
+def pending_fingerprints(document: dict[str, Any]) -> dict[tuple[str, str], dict[str, str]]:
     """Each build profile the catalog is compiling, by (model, build profile): its compile fingerprint per component."""
     return {
         (item["model_id"], item["build_profile_id"]): {
@@ -230,9 +230,11 @@ def _carries_fingerprints(profile: dict[str, Any], fingerprints: dict[str, str])
     published = {build.get("component_id"): build.get("compile_fingerprint") for build in profile["builds"]}
     selection = profile.get("approved_deployments")
     if selection:
-        published = {component_id: invocation["compile_fingerprint"]
-                     for invocation in selection["requirements"]["invocations"]
-                     for component_id in invocation["component_ids"]}
+        published = {
+            component_id: invocation["compile_fingerprint"]
+            for invocation in selection["requirements"]["invocations"]
+            for component_id in invocation["component_ids"]
+        }
     return all(published.get(component_id) == fingerprint for component_id, fingerprint in fingerprints.items())
 
 
@@ -246,7 +248,7 @@ def merge_catalog_sources(documents: list[dict[str, Any]], matrix: list[dict[str
     """
     if not documents:
         return None
-    sources = [(_profiles(document), _pending_fingerprints(document)) for document in documents]
+    sources = [(catalog_profiles(document), pending_fingerprints(document)) for document in documents]
     models: dict[str, dict[str, Any]] = {}
     for (model_id, profile_id), fingerprints in sorted(_head_fingerprints(matrix).items()):
         present = [
@@ -286,7 +288,7 @@ def read_default_branch_builds(
     if record is None:
         return []
     document = _document(record)
-    profiles = _profiles(document)
+    profiles = catalog_profiles(document)
     on_demand = {entry["model_id"] for entry in matrix if entry.get("build_on_demand", False)}
     models: dict[str, dict[str, Any]] = {}
     for (model_id, profile_id), fingerprints in sorted(_head_fingerprints(matrix).items()):
@@ -305,16 +307,19 @@ def read_default_branch_builds(
 
 def stage_run_exists(read: ReadRequest, read_api_url: str, run_type: str, fingerprint: str) -> bool:
     """Whether a completed, unsuperseded registry run of this type carries the fingerprint."""
+    return resolve_stage_run(read, read_api_url, run_type, fingerprint) is not None
+
+
+def resolve_stage_run(read: ReadRequest, read_api_url: str, run_type: str, fingerprint: str) -> dict[str, Any] | None:
+    """Return the registry run matching the stage fingerprint, if published."""
     try:
-        read(
-            f"{read_api_url.rstrip('/')}{REPOSITORY_API_PATH}/resolve?"
-            f"run_type={run_type}&fingerprint={fingerprint}"
-        )
+        return read(
+            f"{read_api_url.rstrip('/')}{REPOSITORY_API_PATH}/resolve?run_type={run_type}&fingerprint={fingerprint}"
+        )["run"]
     except ModelRegistryError as exc:
         if _is_not_found(exc, "fingerprint_not_found"):
-            return False
+            return None
         raise
-    return True
 
 
 def _models_listed_on(repository: Path, catalog: dict[str, Any]) -> set[str]:
@@ -379,7 +384,11 @@ def models_planned_by_push(
 
 
 def plan_promoted_benchmarks(
-    *, branch: str, stages: list[str], read: ReadRequest, read_api_url: str,
+    *,
+    branch: str,
+    stages: list[str],
+    read: ReadRequest,
+    read_api_url: str,
 ) -> dict[str, Any]:
     """Plan missing approved benchmarks, excluding text generation, without compiling or changing the catalog."""
     if branch not in {"develop", "main"}:
@@ -398,25 +407,42 @@ def plan_promoted_benchmarks(
         for profile in sorted(model.get("approved_deployments", {})):
             fingerprints = model.get("benchmark_fingerprints", {}).get(profile, {})
             requested = [stage for stage in dict.fromkeys(stages) if stage in fingerprints]
-            missing = [stage for stage in requested if not stage_run_exists(
-                read, read_api_url, BENCHMARK_RUN_TYPES[stage], fingerprints[stage],
-            )]
+            missing = [
+                stage
+                for stage in requested
+                if not stage_run_exists(
+                    read,
+                    read_api_url,
+                    BENCHMARK_RUN_TYPES[stage],
+                    fingerprints[stage],
+                )
+            ]
             if missing:
-                include.append({"model_id": model["id"], "build_profile_id": profile,
-                                "compile_invocation_id": profile, "stages": missing})
+                include.append(
+                    {
+                        "model_id": model["id"],
+                        "build_profile_id": profile,
+                        "compile_invocation_id": profile,
+                        "stages": missing,
+                    }
+                )
             else:
-                skipped.append({"model_id": model["id"], "build_profile_id": profile,
-                                "reason": "already measured" if requested else "no requested benchmark references"})
+                skipped.append(
+                    {
+                        "model_id": model["id"],
+                        "build_profile_id": profile,
+                        "reason": "already measured" if requested else "no requested benchmark references",
+                    }
+                )
     return {"source_branch": branch, "source_sha": document["catalog_revision"], "include": include, "skipped": skipped}
 
 
-def _missing_results(
-    read: ReadRequest, read_api_url: str, model: dict[str, Any], profile_id: str
-) -> list[str]:
+def _missing_results(read: ReadRequest, read_api_url: str, model: dict[str, Any], profile_id: str) -> list[str]:
     """The benchmark stages of a catalog model's build profile whose fingerprint no completed run carries."""
     fingerprints = (model.get("benchmark_fingerprints") or {}).get(profile_id, {})
     return [
-        stage for stage in BENCHMARK_RUN_TYPES
+        stage
+        for stage in BENCHMARK_RUN_TYPES
         if stage in fingerprints
         and not stage_run_exists(read, read_api_url, BENCHMARK_RUN_TYPES[stage], fingerprints[stage])
     ]
@@ -428,7 +454,8 @@ def _promoted_on_production(
     """Split the profiles the production branch promotes: same deployment as this catalog model's, or another."""
     selections = model.get("approved_deployments", {})
     same = [
-        profile_id for profile_id, selection in sorted(production_selections.items())
+        profile_id
+        for profile_id, selection in sorted(production_selections.items())
         if selections.get(profile_id, {}).get("deployment_id") == selection.get("deployment_id")
     ]
     return same, sorted(set(production_selections) - set(same))
@@ -466,9 +493,7 @@ def find_main_merge_blockers(
         for item in document.get("pending_builds", [])
     )
     _, production = read_current_catalog(read, read_api_url, PRODUCTION_BRANCH)
-    promoted = {
-        model["id"]: model.get("approved_deployments", {}) for model in (production or {}).get("models", [])
-    }
+    promoted = {model["id"]: model.get("approved_deployments", {}) for model in (production or {}).get("models", [])}
     for model in document.get("models", []):
         if model.get("build_on_demand", False):
             shown, replaced = _promoted_on_production(model, promoted.get(model["id"], {}))
@@ -561,8 +586,12 @@ def plan_stages(
     if unknown:
         raise ValidationError(f"unknown model id(s): {', '.join(unknown)}")
     conversion_sources = plan_conversions(
-        root, {model_id: models[model_id] for model_id in sorted(set(selected_ids))},
-        read=read, read_api_url=read_api_url, client=conversion_client, branch=branch,
+        root,
+        {model_id: models[model_id] for model_id in sorted(set(selected_ids))},
+        read=read,
+        read_api_url=read_api_url,
+        client=conversion_client,
+        branch=branch,
     )
     head = build_matrix(
         models,
@@ -573,8 +602,10 @@ def plan_stages(
         compiler_version=compiler_version,
         conversion_sources=conversion_sources,
     )["include"]
-    if include_on_demand and any(entry.get("build_on_demand", False) for entry in head) and not (
-        model_ids and profile_ids
+    if (
+        include_on_demand
+        and any(entry.get("build_on_demand", False) for entry in head)
+        and not (model_ids and profile_ids)
     ):
         raise ValidationError("on-demand builds require explicit --models and --profiles")
     document = None
@@ -606,10 +637,15 @@ def plan_stages(
             )
         }
         planned_ids = models_planned_by_push(
-            root, models, representative, branch=branch, base_branches=base_branches, catalog_revision=revision,
+            root,
+            models,
+            representative,
+            branch=branch,
+            base_branches=base_branches,
+            catalog_revision=revision,
             models_without_a_build=models_without_a_build,
         )
-    base_pending = _pending_fingerprints(base)
+    base_pending = pending_fingerprints(base)
     base_models = _models_listed_on(root, base) if base else set()
     base_benchmarks = {
         (model["id"], profile_id): fingerprints
@@ -617,6 +653,7 @@ def plan_stages(
         for profile_id, fingerprints in (model.get("benchmark_fingerprints") or {}).items()
     }
 
+    regression_profiles = set()
     compile_entries: list[dict[str, Any]] = []
     benchmark_entries: list[dict[str, Any]] = []
     for entry in head:
@@ -625,6 +662,11 @@ def plan_stages(
         if planned_ids is not None and entry["model_id"] not in planned_ids:
             continue
         key = (entry["model_id"], entry["build_profile_id"])
+        is_onnx_modalix = (
+            not entry.get("build_on_demand", False)
+            and entry["target"] == "modalix"
+            and models[key[0]]["components"][0]["interface"]["format"] == "onnx"
+        )
         fingerprints = {component_id: entry["compile_fingerprint"] for component_id in entry["component_ids"]}
         # The base branch plans every model it lists, and may never plan another one.
         base_plans_model = entry["model_id"] in base_models
@@ -639,20 +681,31 @@ def plan_stages(
             for build in prior.values()
         ):
             compile_entries.append(entry)
+            if is_onnx_modalix:
+                regression_profiles.add(key)
             continue
         model = models[entry["model_id"]]
         base_benchmark_fingerprints = base_benchmarks.get(key, {}) if base_plans_model else {}
         stages = []
+        deferred_benchmark = False
         for stage in entry["stages"]:
             fingerprint = benchmark_fingerprint(root, model, entry["build_profile_id"], prior, stage)
-            if base_benchmark_fingerprints.get(stage) != fingerprint and not stage_run_exists(
-                read, read_api_url, BENCHMARK_RUN_TYPES[stage], fingerprint
-            ):
+            if base_benchmark_fingerprints.get(stage) == fingerprint:
+                if is_onnx_modalix and not stage_run_exists(
+                    read, read_api_url, BENCHMARK_RUN_TYPES[stage], fingerprint
+                ):
+                    deferred_benchmark = True
+                continue
+            if not stage_run_exists(read, read_api_url, BENCHMARK_RUN_TYPES[stage], fingerprint):
                 stages.append(stage)
         if stages:
             benchmark_entries.append({**entry, "stages": stages})
+        # Keep fully reused profiles in the final check, unless their benchmark is still running on the base branch.
+        if is_onnx_modalix and not deferred_benchmark:
+            regression_profiles.add(key)
     benchmark_entries = [item for item in benchmark_entries if not item.get("build_on_demand", False)]
     return {
+        "regression_profiles": sorted(regression_profiles),
         "compile": {"include": compile_entries},
         "benchmark": {"include": benchmark_entries},
         "catalog_found": document is not None,
