@@ -242,6 +242,7 @@ marked CI only from the author package.
 | `catalog_selection.py` (CI only) | Publishing `main`'s complete catalog as the selection for its platform and Core release, with its `catalog_qualification` run, and making it the platform's default (`publish-selection`). |
 | `promotions.py` (CI only) | Promotion requests, decisions, receipts, and the benchmark reference refresh after a promotion. |
 | `report_publication.py` (CI only) | Checking a `model-report.json` against `model.yaml` (`check_report`) and publishing one benchmark run (`publish_report`). |
+| `compiler_transfer.py` (CI only) | Moving compiler output between the jobs of one workflow run through private storage, and refusing links it cannot send. |
 | `neat_core.py` (CI only) | Resolving the selected Core artifact and installing it only when the installed one differs. |
 | `benchmark_declarations.py` | The `performance` and `accuracy` declarations: benchmarked profiles, stage scripts, required metrics, `reference_metrics` validation, the check that `performance.samples` has a `benchmark_baseline` profile, the dataset names the model browser shows, and which Python measures a model on a DevKit (`benchmark_runner`). |
 | `artifact.py` | `compile-outputs.json` validation, MPK and LLiMa deployment verification, the LLiMa reproduction recipe, and deployment file indexes. |
