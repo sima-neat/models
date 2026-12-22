@@ -110,12 +110,23 @@ export function accuracyProblems(rows, expected) {
 
 // Layout faults a measurement can prove at the current width. A reviewer judges the rest.
 export function layoutProblems(page) {
-  return page.evaluate(() => {
+  return page.evaluate(async () => {
     const problems = [];
+    // A lazy image below the fold has not been requested yet, so it could not have failed.
+    await Promise.all([...document.images].filter((image) => image.loading === 'lazy').map((image) => {
+      image.loading = 'eager';
+      return image.complete || new Promise((resolve) => { image.onload = image.onerror = resolve; });
+    }));
     const overflow = document.documentElement.scrollWidth - innerWidth;
     if (overflow > 0) problems.push(`the page is ${overflow}px wider than the screen`);
-    const text = document.body.innerText.match(/\b(undefined|NaN|\[object Object\])/)?.[0];
-    if (text) problems.push(`the page shows the text "${text}"`);
+    // Guides and model READMEs may name these words, but a value on the page never reads as one.
+    const nodes = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    while (nodes.nextNode()) {
+      const {parentElement, data} = nodes.currentNode;
+      const text = data.match(/\b(undefined|NaN)\b|\[object Object\]/)?.[0];
+      if (!text || parentElement.closest('article, .model-documentation-body, script, style') || !parentElement.checkVisibility()) continue;
+      problems.push(`the page shows the text "${text}"`);
+    }
     for (const image of document.images) {
       if (image.complete && !image.naturalWidth && image.offsetParent) problems.push(`an image did not load: ${image.alt || image.src}`);
     }

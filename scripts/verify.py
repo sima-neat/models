@@ -18,6 +18,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
@@ -28,6 +30,8 @@ from model_report import METRICS  # noqa: E402
 AUDIENCES = ("customer", "developer")
 # The criteria of agents/references/verification.md step 4, which defines each one.
 CRITERIA = ("names", "values", "meaning", "layout", "design", "audience")
+# Every page has names, a layout, and a design, so these three always apply.
+ALWAYS_APPLY = ("names", "layout", "design")
 # One model for each kind of model page, captured when a change can reach every page.
 REPRESENTATIVE_MODELS = (
     "resnet_50",  # one component, one dataset
@@ -37,7 +41,8 @@ REPRESENTATIVE_MODELS = (
     "superpoint",  # a license that forbids the download
 )
 REPRESENTATIVE_COMPARE_TASKS = ("object_detection", "text_generation")
-# Paths no page reads. A path that is in neither this list nor affected_pages counts as reaching every page.
+# Paths no published page reads. The preview alone takes its made-up scores from tests/tests.yaml.
+# A path that is in neither this list nor affected_pages counts as reaching every page.
 NOT_SHOWN = re.compile(
     r"(agents|skills|tests|packaging|config|\.github|\.claude|\.agents|tools/model_inputs|tools/model_utils)/"
     r"|scripts/|website/scripts/(smoke-portal|capture-portal|portal-checks)\.mjs$"
@@ -85,7 +90,13 @@ def plan_change(base: str) -> dict[str, Any]:
     merge_base = git("merge-base", base, "HEAD").strip()
     changed = changed_paths(merge_base)
     models = load_models(ROOT)
-    pages = affected_pages(changed, models, dataset_names(ROOT), lambda name: base_consumers(merge_base, name))
+    pages = affected_pages(
+        changed,
+        models,
+        dataset_names(ROOT),
+        lambda name: base_consumers(merge_base, name),
+        lambda path: set((base_document(merge_base, path) or {}).get("tasks", ())),
+    )
     return {"base": merge_base, "pages": choose_captures(pages), "removals": removed_baselines(merge_base, changed)}
 
 
@@ -97,10 +108,12 @@ def changed_paths(merge_base: str) -> list[str]:
 
 
 def affected_pages(
-    changed: Iterable[str], models: dict[str, dict], names: dict[str, str], consumers_at_base
+    changed: Iterable[str], models: dict[str, dict], names: dict[str, str], consumers_at_base, tasks_at_base
 ) -> list[dict[str, Any]]:
     """Each page a changed path reaches, with the reason. A path nobody mapped reaches every page."""
     pages: dict[str, dict[str, Any]] = {}
+    compared_tasks = {task for model in models.values() for task in model["tasks"]}
+    guides = guides_by_file()
 
     def add(new_pages: Iterable[dict[str, Any]]) -> None:
         for page in new_pages:
@@ -109,6 +122,7 @@ def affected_pages(
             known["own_content"] |= page["own_content"]
 
     for path in changed:
+        add(docs_page(guide, path) for guide in guides.get(path, ()))
         folder, _, rest = path.partition("/")
         if folder == "models" and re.fullmatch(r"[^/]+/(model\.yaml|README\.md|hero\.\w+)", rest):
             model_id = rest.split("/")[0]
@@ -117,6 +131,10 @@ def affected_pages(
                 add([catalog_page(path, models[model_id])])
             else:
                 add([catalog_page(f"{path} (model removed)")])
+            if path.endswith("/model.yaml"):
+                # Compare lists the model under each task, so a task it left changes too.
+                tasks = tasks_at_base(path) | set(models.get(model_id, {}).get("tasks", ()))
+                add(compare_page(task, path) for task in sorted(tasks & compared_tasks))
         elif folder == "datasets" and path.endswith(".yaml"):
             dataset_id = Path(path).stem
             current = {model_id for model_id, model in models.items() if dataset_id in evaluated_datasets(model)}
@@ -128,8 +146,10 @@ def affected_pages(
             for task in sorted({task for model_id in current for task in models[model_id]["tasks"]}):
                 add([compare_page(task, path)])
         elif folder == "docs":
-            exists = path.endswith(".md") and (ROOT / path).is_file()
-            add([docs_page(path if exists else "docs/README.md")])
+            if path.endswith(".md") and (ROOT / path).is_file():
+                add([docs_page(path, path)])
+            elif path not in guides:
+                add([docs_page("docs/README.md", path)])
         elif not NOT_SHOWN.match(path):
             add([catalog_page(path)])
             add(compare_page(task, path) for task in REPRESENTATIVE_COMPARE_TASKS)
@@ -156,10 +176,21 @@ def compare_page(task: str, reason: str) -> dict[str, Any]:
     return page(f"/?view=compare&compare_task={task}", "[data-compare-add]", reason)
 
 
-def docs_page(path: str) -> dict[str, Any]:
-    stem = Path(path).stem
+def guides_by_file() -> dict[str, list[str]]:
+    """The guides that show each file, by its path: an image from anywhere, or a linked file kept in docs/."""
+    guides: dict[str, list[str]] = {}
+    for guide in sorted((ROOT / "docs").glob("*.md")):
+        for image, target in re.findall(r"(!?)\[[^\]]*\]\(([^)\s#]+)", guide.read_text(encoding="utf-8")):
+            path = os.path.relpath(guide.parent / target, ROOT)
+            if image or (path.startswith("docs/") and not path.endswith(".md")):
+                guides.setdefault(path, []).append(f"docs/{guide.name}")
+    return guides
+
+
+def docs_page(guide: str, reason: str) -> dict[str, Any]:
+    stem = Path(guide).stem
     # The developer view alone links the guides, and both builds hold the same pages.
-    return page(f"/docs/{'' if stem == 'README' else f'{stem}/'}", "article h1", path, audiences=["developer"])
+    return page(f"/docs/{'' if stem == 'README' else f'{stem}/'}", "article h1", reason, audiences=["developer"])
 
 
 def model_pages(model: dict, names: dict[str, str], reason: str, own_content: bool = False) -> list[dict[str, Any]]:
@@ -168,8 +199,15 @@ def model_pages(model: dict, names: dict[str, str], reason: str, own_content: bo
     for profile in model["build_profiles"]:
         query = urlencode({"model": model["id"], "variant": profile["id"]})
         accuracy = expected_accuracy(model, profile["id"], names)
-        # Pages with the same datasets and metrics differ in numbers alone, so one capture shows them all.
-        shape = json.dumps([model["tasks"], accuracy and [accuracy["measured"], sorted(accuracy["datasets"])]])
+        # Pages alike in all of these lay out the same sections and rows, so one capture stands for them.
+        shape = json.dumps(
+            [
+                model["tasks"],
+                len(model["components"]),
+                model.get("license", {}).get("redistribution"),
+                accuracy and [accuracy["measured"], sorted(accuracy["datasets"])],
+            ]
+        )
         pages.append(
             page(
                 f"/?{query}",
@@ -247,19 +285,23 @@ def base_consumers(merge_base: str, dataset_id: str) -> set[str]:
 
 def removed_baselines(merge_base: str, changed: list[str]) -> list[str]:
     """Measured baselines the change deletes. The page then loses a difference without looking broken."""
-    import yaml
-
     removals = []
     for path in changed:
         if not re.fullmatch(r"models/[^/]+/model\.yaml", path) or not (ROOT / path).is_file():
             continue
-        before = subprocess.run(["git", "show", f"{merge_base}:{path}"], cwd=ROOT, capture_output=True, text=True)
-        if before.returncode:
+        before = base_document(merge_base, path)
+        if before is None:
             continue  # a new model
         current = baseline_scores(yaml.safe_load((ROOT / path).read_text(encoding="utf-8")))
-        lost = sorted(baseline_scores(yaml.safe_load(before.stdout)) - current)
+        lost = sorted(baseline_scores(before) - current)
         removals += [f"{path}: baseline {metric} on {dataset}" for dataset, metric in lost]
     return removals
+
+
+def base_document(merge_base: str, path: str) -> dict | None:
+    """The YAML file as it was at the merge base, or None when it did not exist."""
+    shown = subprocess.run(["git", "show", f"{merge_base}:{path}"], cwd=ROOT, capture_output=True, text=True)
+    return None if shown.returncode else yaml.safe_load(shown.stdout)
 
 
 def baseline_scores(document: dict) -> set[tuple[str, str]]:
@@ -312,7 +354,7 @@ def capture(plan: dict[str, Any], output: Path | None) -> int:
     expected = sum(len(entry.get("audiences", AUDIENCES)) for entry in plan["pages"])
     evidence["complete"] = completed and len(evidence["results"]) == expected
     (output / "evidence.json").write_text(json.dumps(evidence, indent=2), encoding="utf-8")
-    (output / "review.json").write_text(json.dumps(blank_review(plan["removals"]), indent=2), encoding="utf-8")
+    (output / "review.json").write_text(json.dumps(blank_review(evidence), indent=2), encoding="utf-8")
     return report(evidence, output)
 
 
@@ -334,11 +376,17 @@ def report(evidence: dict[str, Any], output: Path) -> int:
     return 0
 
 
-def blank_review(removals: list[str]) -> dict[str, Any]:
+def blank_review(evidence: dict[str, Any]) -> dict[str, Any]:
+    """on_target stays empty unless the same fault was seen on the unchanged target branch."""
     return {
-        "criteria": {name: {"result": "not verified", "observation": ""} for name in CRITERIA},
-        "removals": {removal: "" for removal in removals},
+        "criteria": {name: {"result": "not verified", "observation": "", "on_target": ""} for name in CRITERIA},
+        "failed_checks_on_target": {failure: "" for failure in failed_checks(evidence)},
+        "removals": {removal: "" for removal in evidence["removals"]},
     }
+
+
+def failed_checks(evidence: dict[str, Any]) -> list[str]:
+    return [f"{r['audience']} {r['url']}: {problem}" for r in evidence["results"] for problem in r["problems"]]
 
 
 def check_review(evidence_dir: Path) -> int:
@@ -350,23 +398,33 @@ def check_review(evidence_dir: Path) -> int:
     for problem in problems:
         print(f"FAIL {problem}")
     if not problems:
-        print("The review meets every criterion.")
+        for fault in faults_on_target(review):
+            print(f"ON TARGET {fault}")
+        print(f"The review meets the bar for {len(evidence['pages'])} pages compared with {evidence['base'][:12]}.")
     return 1 if problems else 0
 
 
 def review_problems(evidence: dict[str, Any], review: dict[str, Any]) -> list[str]:
-    """Why the review does not meet the bar. Only a pass, or a reasoned "not applicable", meets a criterion."""
+    """Why the review does not meet the bar. A fail passes only when the unchanged target branch shows it too."""
     problems = []
-    if not evidence["complete"] or any(result["problems"] for result in evidence["results"]):
-        problems.append("the automated checks did not pass")
+    if evidence["base"] is None:
+        problems.append("the pages were named with --model; run the browser command with --base to cover the change")
+    if not evidence["complete"]:
+        problems.append("the automated checks did not finish")
+    for failure in failed_checks(evidence):
+        if not str(review.get("failed_checks_on_target", {}).get(failure, "")).strip():
+            problems.append(failure)
     seen: dict[str, str] = {}
     for name in CRITERIA:
         entry = review.get("criteria", {}).get(name, {})
         result, observation = entry.get("result", "not verified"), str(entry.get("observation", "")).strip()
-        if result not in ("pass", "not applicable"):
+        on_target = result == "fail" and str(entry.get("on_target", "")).strip()
+        if result not in ("pass", "not applicable") and not on_target:
             problems.append(f"{name}: {result}")
         elif not observation:
             problems.append(f"{name}: {result} without what you saw")
+        elif result == "not applicable" and name in ALWAYS_APPLY:
+            problems.append(f"{name}: applies to every page")
         elif observation in seen:
             problems.append(f"{name}: repeats the observation of {seen[observation]}")
         seen.setdefault(observation, name)
@@ -374,6 +432,17 @@ def review_problems(evidence: dict[str, Any], review: dict[str, Any]) -> list[st
         if not str(review.get("removals", {}).get(removal, "")).strip():
             problems.append(f"no reason for removing {removal}")
     return problems
+
+
+def faults_on_target(review: dict[str, Any]) -> list[str]:
+    """The accepted faults the target branch already has, for the description's Risk section."""
+    criteria = [
+        f"{name}: {entry['observation']} Seen on the target: {entry['on_target']}"
+        for name, entry in review["criteria"].items()
+        if entry["result"] == "fail"
+    ]
+    checks = [f"{failure}. Seen on the target: {seen}" for failure, seen in review["failed_checks_on_target"].items()]
+    return criteria + checks
 
 
 def stale_paths(tree: str) -> list[str]:

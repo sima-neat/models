@@ -23,14 +23,15 @@ It builds the portal for each audience and serves it with `preview.py`. It reads
   so it captures one page of each kind. If a page you changed is missing from the list, add its
   path to `affected_pages` in `scripts/verify.py`.
 - **What a rule can prove.** Each row label, required metric, unit, direction, and baseline
-  difference matches `model.yaml` and `datasets/`. No asset fails, no text leaves its table or
-  card, and the page never scrolls sideways.
+  difference matches `model.yaml` and `datasets/`. No asset fails, no cell leaves the accuracy
+  table or a detail card, and the page never scrolls sideways. Text anywhere else, such as the
+  headline figures, is yours to check.
 - **What you must see.** A `capture` page has screenshots. A `check` page passed the same
-  checks and differs from a captured page only in its numbers.
+  checks and has the same tasks, components, download rule, and accuracy rows as a captured page.
 
 | Line | What to do |
 |---|---|
-| `FAIL` | Fix the cause. When the check itself is wrong, correct it with a test that shows why. |
+| `FAIL` | Fix the cause, or show that [the target branch has it too](#a-fault-the-target-branch-has-too). When the check itself is wrong, correct it with a test that shows why. |
 | `NOTE` | Report what it names under `Not verified`. |
 | `REMOVED` | A measured baseline is gone. Give the reason under `removals` in `review.json`, or restore it. |
 
@@ -52,9 +53,9 @@ its smallest text. When a capture raises a question, open the page in
 
 ## Record the review
 
-Fill in `review.json`. `result` is `pass`, `fail`, `not verified`, or `not applicable`. The
-review command accepts only a pass, or a criterion that does not apply, and each needs its own
-observation:
+Fill in `review.json`. `result` is `pass`, `fail`, `not verified`, or `not applicable`. Each
+needs its own observation. The review command accepts a pass, a criterion that does not apply,
+and a fail the target branch has too. `names`, `layout`, and `design` apply to every page:
 
 ```json
 "names": {
@@ -65,6 +66,14 @@ observation:
 
 An observation names the page and what is on it. Someone who opens the same capture can then
 agree or disagree. "Looks good" gives them nothing to check.
+
+### A fault the target branch has too
+
+Check out the target branch in a separate worktree, open the same page in
+[its preview](../../../../artifact-browser/README.md#run-the-browser-locally) at the same width
+and theme, and look for the same fault. When it is there, keep the `fail` and write what you saw
+there in `on_target`, or beside the check under `failed_checks_on_target`. When it is not, the
+change caused it, so fix it.
 
 A capture goes stale when a file its pages read changes. Commit freely, because committing the
 same content keeps the review valid.

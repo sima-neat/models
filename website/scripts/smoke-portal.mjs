@@ -657,6 +657,28 @@ async function checkDeclaredAccuracy(browser, base) {
   }
 }
 
+// layoutProblems must notice each fault it exists for, or the pages above pass without being checked.
+async function checkLayoutFaults(browser) {
+  const page = await browser.newPage({viewport: {width: 390, height: 844}});
+  const faults = {
+    'wider than the screen': '<div style="width:500px">wide</div>',
+    'does not fit its card': '<div class="detail-card" style="width:200px;overflow:hidden"><table style="table-layout:fixed;width:200px"><tr><td style="white-space:nowrap">a reading that is far longer than its card</td></tr></table></div>',
+    'shows the text "NaN"': '<p>NaN ms</p>',
+    'an image did not load': '<div style="height:9000px"></div><img loading="lazy" alt="hero" width="20" height="20" src="data:image/png;base64,AAAA">',
+  };
+  try {
+    for (const [fault, html] of Object.entries(faults)) {
+      await page.setContent(html);
+      const problems = await layoutProblems(page);
+      if (problems.length !== 1 || !problems[0].includes(fault)) throw new Error(`"${fault}" was reported as ${JSON.stringify(problems)}`);
+    }
+    await page.setContent('<article>Reports NaN when a value is undefined.</article>');
+    const problems = await layoutProblems(page);
+    if (problems.length) throw new Error(`A guide's own words were reported: ${problems.join('; ')}`);
+    console.log('ok  Layout faults are noticed');
+  } finally { await page.close(); }
+}
+
 const {server, ready} = startPreview({port, uiMode: config.uiMode});
 let failed = false;
 try {
@@ -694,6 +716,7 @@ try {
     await checkGenerativeBenchmark(browser, new URL('/?model=qwen3_5_0_8b&variant=w4a16', variantUrl));
     await checkLicensedDownloads(browser, variantUrl);
     await checkDeclaredAccuracy(browser, variantUrl);
+    await checkLayoutFaults(browser);
     for (const [name, url, readySelector] of checks) {
       const problems = await checkPage(browser, url, readySelector);
       console.log(`${problems.length ? 'FAIL' : 'ok'}  ${name}  ${url.pathname}${url.search}`);
