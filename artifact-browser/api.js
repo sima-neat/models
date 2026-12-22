@@ -300,45 +300,33 @@ export function variantPackage(runs) {
   return runs.map(fullPackageForRun).find(Boolean) || null;
 }
 
-// The order each multi-component model runs in, generated from model.yaml when the portal is built.
-// Without it the model page shows its components as before, so a failed fetch is not an error.
-let componentPipelines = null;
-function loadComponentPipeline(modelId) {
-  componentPipelines ||= fetch(new URL("./component-pipelines.json", import.meta.url))
-    .then((response) => (response.ok ? response.json() : {}))
-    .catch(() => ({}));
-  return componentPipelines.then((pipelines) => pipelines[modelId] || null);
+// Files the portal build generates from the repository, each fetched once. The page works without any of them,
+// so a failed fetch reads as an empty file.
+const portalData = new Map();
+function loadPortalData(file) {
+  if (!portalData.has(file)) {
+    portalData.set(file, fetch(new URL(file, import.meta.url))
+      .then((response) => (response.ok ? response.json() : {}))
+      .catch(() => ({})));
+  }
+  return portalData.get(file);
 }
 
-// Each model's reference_metrics, generated from model.yaml when the portal is built. The accuracy section shows
-// only their measured baselines. Without them it shows measurements alone, so a failed fetch is not an error.
-let referenceMetrics = null;
-function loadReferenceMetrics(modelId) {
-  referenceMetrics ||= fetch(new URL("./reference-metrics.json", import.meta.url))
-    .then((response) => (response.ok ? response.json() : {}))
-    .catch(() => ({}));
-  return referenceMetrics.then((reference) => reference[modelId] || []);
-}
+// The order each multi-component model runs in. Without it the model page shows its components as before.
+const loadComponentPipeline = async (modelId) => (await loadPortalData("./component-pipelines.json"))[modelId] || null;
 
-// The name of each dataset by its Dataset Registry ID, from datasets/<id>.yaml when the portal is built.
-// Without the list the page names a dataset by its ID, so a failed fetch is not an error.
-let datasetNames = null;
-function loadDatasetNames() {
-  datasetNames ||= fetch(new URL("./dataset-names.json", import.meta.url))
-    .then((response) => (response.ok ? response.json() : {}))
-    .catch(() => ({}));
-  return datasetNames;
-}
+// Each model's reference_metrics. The accuracy section shows only their measured baselines.
+const loadReferenceMetrics = async (modelId) => (await loadPortalData("./reference-metrics.json"))[modelId] || [];
 
-// The Apps portal page of an example application that runs each model, from `example_app` in model.yaml when
-// the portal is built. Without it the model page shows no application link, so a failed fetch is not an error.
-let exampleApps = null;
-function loadExampleApp(modelId) {
-  exampleApps ||= fetch(new URL("./example-apps.json", import.meta.url))
-    .then((response) => (response.ok ? response.json() : {}))
-    .catch(() => ({}));
-  return exampleApps.then((apps) => apps[modelId] || null);
-}
+// The name of each dataset by its Dataset Registry ID, from datasets/<id>.yaml. Without it the page
+// names a dataset by its ID.
+const loadDatasetNames = () => loadPortalData("./dataset-names.json");
+
+// The Apps portal page of an example application that runs each model, from `example_app` in model.yaml.
+const loadExampleApp = async (modelId) => (await loadPortalData("./example-apps.json"))[modelId] || null;
+
+// The research paper or technical report of each model, from `upstream.paper_url` in model.yaml.
+const loadPaperUrl = async (modelId) => (await loadPortalData("./paper-links.json"))[modelId] || null;
 
 // The licenses a model may declare, from licenses.json beside this module. Without the list the page
 // cannot tell whether a license permits redistribution, so it offers no download.
@@ -384,7 +372,7 @@ export async function loadVariant(anchor) {
   const runs = details.map((detail) => detail.summary.run);
   const packageRun = variantPackage(componentRuns);
   const fingerprints = await benchmarkFingerprints(runs, runProfile(anchor));
-  const [performance, accuracy, [packageSummary, packageTests], pipeline, reference, licenses, names, exampleApp] = await Promise.all([
+  const [performance, accuracy, [packageSummary, packageTests], pipeline, reference, licenses, names, exampleApp, paperUrl] = await Promise.all([
     loadBenchmarkRun("performance", fingerprints.performance),
     loadBenchmarkRun("accuracy", fingerprints.accuracy),
     packageRun ? loadPackageRun(packageRun.run_id) : [null, null],
@@ -393,12 +381,14 @@ export async function loadVariant(anchor) {
     loadLicenses(),
     loadDatasetNames(),
     loadExampleApp(anchor.metadata?.model_id),
+    loadPaperUrl(anchor.metadata?.model_id),
   ]);
   // readAccuracy names each dataset of the report from this list.
   const variant = {
     key, modelId: anchor.metadata?.model_id, profile: runProfile(anchor), anchor, runs, details, performance,
     accuracy: accuracy && { ...accuracy, datasetNames: names },
     packageSummary, packageTests, requestedPackageId: packageRun?.run_id || null, pipeline, reference, licenses, exampleApp,
+    paperUrl,
   };
   // A load that outlived its selection keeps its result out of the cache.
   if (variantCacheKey(anchor) === key) state.variantCache.set(key, variant);

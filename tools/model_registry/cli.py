@@ -18,7 +18,7 @@ from .benchmark_declarations import (
 )
 from .compile_matrix import build_matrix
 from .dependencies import resolve_benchmark_runtime, resolve_model_compiler
-from .documentation import example_apps, load_model_documentation
+from .documentation import example_apps, load_model_documentation, paper_links
 from .errors import ModelRegistryError
 from .fetch import Fetcher, download_build, resolve_dataset, unpack_shared_dataset
 from .mla_stage_simulation import write_mla_stage_simulation
@@ -163,6 +163,12 @@ def _parser(*, author_safe: bool = False) -> argparse.ArgumentParser:
     )
     apps.add_argument("--repository", type=Path, default=Path.cwd())
     apps.add_argument("--output", type=Path, required=True)
+
+    papers = subcommands.add_parser(
+        "paper-links", help="write each model's official research paper, for the model browser"
+    )
+    papers.add_argument("--repository", type=Path, default=Path.cwd())
+    papers.add_argument("--output", type=Path, required=True)
 
     stages = subcommands.add_parser(
         "plan-stages", help="select changed compile invocations and the benchmarks reused builds still need"
@@ -763,6 +769,12 @@ def _example_apps(args: argparse.Namespace) -> int:
     return 0
 
 
+def _paper_links(args: argparse.Namespace) -> int:
+    papers = paper_links(load_models(args.repository))
+    args.output.write_text(json.dumps(papers, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
+    return 0
+
+
 def _plan_stages(args: argparse.Namespace) -> int:
     from .registry import SigV4RegistryClient, _public_registry_json
 
@@ -1287,6 +1299,8 @@ def _main(argv: Sequence[str] | None, *, author_safe: bool) -> int:
             return _dataset_names(args)
         if args.command == "example-apps":
             return _example_apps(args)
+        if args.command == "paper-links":
+            return _paper_links(args)
         if args.command == "plan-stages":
             return _plan_stages(args)
         if args.command == "plan-promoted-benchmarks":

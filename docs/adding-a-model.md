@@ -40,6 +40,9 @@ A downloadable ONNX model that SiMa.ai fine-tuned also ships a `NOTICE` file, an
 `CREDITS.md` file when its training data asks for attribution
 ([models SiMa.ai fine-tuned](metadata-schema.md#models-simaai-fine-tuned)).
 
+Find the model's research paper or technical report and declare it, or say in the pull
+request where you looked, as [paper links](metadata-schema.md#paper-links) describes.
+
 ## 2. Create the directory
 
 The directory name supplies the lowercase snake-case model ID; `model.yaml`
@@ -551,7 +554,7 @@ them for the models it builds, and for every other model when CI next builds it.
 
 | Change in the model folder | Reruns |
 | --- | --- |
-| the README, `hero.png`, display metadata, `example_app`, `license`, `pipeline`, `reference_metrics`, `runner_class`, `runner_market`, `build-on-demand`, or the model's tests | nothing |
+| the README, `hero.png`, display metadata, `example_app`, `upstream.paper_url`, `license`, `pipeline`, `reference_metrics`, `runner_class`, `runner_market`, `build-on-demand`, or the model's tests | nothing |
 | the source content, a component's `parameters`, the profile's calibration, `numerical_fidelity`, or a `resources` pin or `install_path` | the affected builds, then their benchmarks. For LLiMa, only the checkpoint content and `parameters` count. |
 | the `performance` declaration, including `scope` | performance |
 | a profile's `benchmark_baseline` | that profile's performance |
