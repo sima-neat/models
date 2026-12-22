@@ -120,5 +120,7 @@ in the same commit.
 | a module under `artifact-browser/` | `fingerprintedAssets` in `website/scripts/assemble-portal.mjs`, the module table in `artifact-browser/README.md`, and [the model browser page](../docs/model-browser.md) for a visible change |
 | a file under `docs/`, or the topics one covers | its link in [docs/README.md](../docs/README.md), and `website/sidebars.ts` |
 | a file under `agents/` or `skills/`, or the topics one covers | for `agents/change-map.md`, `agents/coding-style.md`, and a file under `agents/references/`, its row in [References](../AGENTS.md#references). For a skill folder, its line in [Skills](../AGENTS.md#skills) and its links in `.agents/skills/` and `.claude/skills/`. For a file under a skill's `references/`, its link from that skill's `SKILL.md` |
-| a criterion of the acceptance bar | [verification](references/verification.md), which holds the only copy, and every skill that links to it |
+| a criterion of the acceptance bar | [verification](references/verification.md), which holds the only copy, every skill that links to it, and `CRITERIA` in `scripts/verify.py` for a browser criterion |
+| a file a browser page or guide reads, or a new kind of page | `affected_pages` and `NOT_SHOWN` in `scripts/verify.py`, and `tests/test_verify.py` |
+| the markup of the accuracy table or a detail card | `website/scripts/portal-checks.mjs`, which reads it, and `tests/browser/portal-checks.test.mjs` |
 | the sections of a pull request description | `agents/skills/models-write-pr-description/SKILL.md`, `.github/PULL_REQUEST_TEMPLATE.md`, [pull request description](../docs/contributing.md#pull-request-description), and `test_pull_request_guides_require_the_same_fields` in `tests/test_docs.py` |
