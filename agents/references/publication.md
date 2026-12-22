@@ -341,7 +341,8 @@ job and writes the build's metadata, without its files:
 5. It writes `build-files.json`: the registry URL it read, and for each MPK or deployment
    file its path, compile run, artifact name, SHA-256, and size. A build with runtime files
    also names its package archive. It fails before any read when that URL is
-   `MODEL_REGISTRY_IAM_READ_API_URL`, because the DevKit reads it without credentials.
+   `MODEL_REGISTRY_IAM_READ_API_URL`, because the file must name the public URL. Credentials
+   and the IAM API come only from the workflow.
 
 With `--benchmark-baseline` it stages the LLiMa deployment a profile's
 `benchmark_baseline` names the same way and writes `benchmark-baseline.json`.
@@ -354,8 +355,9 @@ reads only the staged receipts and `compile-outputs.json`, so no model file reac
 `download_build_file` makes up to `REGISTRY_DOWNLOAD_ATTEMPTS` (5) attempts per file:
 
 - Each attempt reads the file's artifact record again, for a freshly signed link, and
-  requires the record to hold the staged SHA-256 and size. A record that differs fails at
-  once.
+  requires the record to hold the staged SHA-256 and size. When the public endpoint denies
+  that read with a 403, the DevKit repeats it signed against the IAM API. A record
+  that differs fails at once.
 - It retries a transfer that fails or ends short of the staged size, after a wait of
   2^(attempt - 1) seconds plus up to one random second. An HTTP status outside
   `RETRIED_DOWNLOAD_STATUSES` (403, 429, 502, 503, 504) fails at once.
