@@ -1409,7 +1409,10 @@ def test_build_publication_runner_and_steps(runner_script: str, runner_environme
     assert "validate-compile-outputs" in verify
     assert "compile-result.json" in verify
     credentials = step(publish, "Configure artifact-registry publisher credentials")
-    assert credentials["with"]["role-to-assume"] == "${{ vars.VULCAN_ARTIFACT_REGISTRY_PUBLISHER_ROLE_ARN }}"
+    assert credentials["with"]["role-to-assume"] == (
+        "${{ github.ref == 'refs/heads/develop' && vars.VULCAN_ARTIFACT_REGISTRY_DEVELOP_PUBLISHER_ROLE_ARN "
+        "|| vars.VULCAN_ARTIFACT_REGISTRY_PUBLISHER_ROLE_ARN }}"
+    )
     assert "model-registry publish" in step(publish, "Publish the complete component set")["run"]
     order = [
         step_index(publish, name)

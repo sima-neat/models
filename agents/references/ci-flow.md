@@ -507,7 +507,8 @@ replaces never starts and publishes nothing. A browser change merged while a pus
 runs therefore reaches staging only after that run ends, when the next run publishes its
 portal. The manual path publishes it sooner. An orchestrator dispatch publishes too, but
 unless it names profiles or components it also moves the catalog
-([concurrency](#concurrency-and-cancellation)).
+([concurrency](#concurrency-and-cancellation)). On `develop`, it can move the catalog only
+while its commit is the branch's tip.
 
 A push to `main` publishes the production customer browser right after its selection, so the
 data and the page customers read change in the same run. The merge into `main` is the
@@ -635,7 +636,9 @@ A merge into `develop` or `main` therefore never cancels compiles in flight. A c
 orchestrator, on another branch, leaves published builds and benchmark runs in place. The
 next run plans the builds left pending and the benchmarks without a completed run, for
 the models it plans. A dispatch runs beside a waiting or running push run of its ref, and
-a catalog it publishes at another commit fails that push run's later benchmark staging.
+a catalog it publishes at another commit fails that push run's later benchmark staging. On
+`develop`, a run whose commit is no longer the branch's tip cannot move the catalog and
+fails instead.
 [Concurrent pushes](branch-catalogs.md#concurrent-pushes) owns both effects on the
 catalog. Deleting a branch cancels its unfinished runs.
 
@@ -678,3 +681,12 @@ Four mechanisms inside this repository hold the boundary:
   revision's tooling.
 - Each credentialed job names the GitHub environment it targets, so that environment's
   variables and protection rules apply.
+- On `develop`, the workflows that write the catalog assume
+  `VULCAN_ARTIFACT_REGISTRY_DEVELOP_PUBLISHER_ROLE_ARN` instead of the publisher role:
+  the orchestrator, the compile workflow, and the promotion workflow's `report` job, which
+  refreshes benchmark references. Benchmark and conversion runs keep the publisher role. The
+  develop role has the same permissions, but its trust policy also requires GitHub's `ref` claim to
+  be `refs/heads/develop`. The `develop` catalog decides which models' weights are public,
+  and any branch can use the environment, so once Vulcan enforces restricted downloads it
+  accepts `develop` catalog writes only from that role. Until the variable is set, the
+  workflows fall back to the publisher role.
