@@ -64,8 +64,8 @@ INT8 quantization defaults to `--requant_mode sima` for faster quantization.
 If the resulting accuracy is insufficient, retry with `--requant_mode tflite`.
 It is slower but may improve accuracy. It does not always close a large INT8
 loss: on Model Compiler 3.0.1.0 it raised BlazePose GHUM Heavy's `w8a8`
-landmark cosine only from 0.83 to 0.91, short of its 0.97 floor, where
-`w16a16` kept 0.994.
+landmark cosine only from 0.83 to 0.91 on crops 1.25 times the person's box,
+where `w16a16` kept 0.994.
 
 When a final sigmoid rounds many BF16 scores to 1, test exporting its input
 (the logit) and applying sigmoid once on the CPU in FP32. Casting the rounded
@@ -81,14 +81,26 @@ Every output costs time and memory, even one the application never reads,
 because the model still computes and converts it. Restoring BlazePose GHUM
 Heavy's 256x256 mask and 64x64x39 heatmap beside its three small outputs
 lowered DevKit throughput from 416 to 369 fps, and raised latency from 4.4 to
-7.1 ms and MLA memory from 46 to 71 MiB. Most of that latency is the
-conversion after the MLA, which the application can skip: with
-`inference_terminal.mla_only = true` it gets the MLA's BF16 outputs and
-converts only those it reads. That cut one call on a 256x256 crop from 6.4 to
-4.3 ms, against 4.0 ms for the three-output package. So keep the original
-model's outputs, and drop one only when no consumer needs it and the
-remaining cost matters. State that such a package differs from the original
-model.
+7.1 ms and MLA memory from 46 to 71 MiB.
+
+An application can skip most of that latency, the conversion after the MLA.
+With Neat's model option `inference_terminal.mla_only = true` it receives the
+MLA's own outputs and converts only those it reads. On a DevKit with the MLA at
+1 GHz, one Python call on a 256x256 crop, including reading the four outputs
+the pose needs, took 5.2 ms instead of 6.9 ms. The three-output package took
+4.1 ms. Before you rely on it, check three things in the package's
+`*_mpk.json`:
+
+- The MLA's outputs keep its padding. BlazePose's 195 values arrive as 200, and
+  its 64x64x39 heatmap as 64x64x40, so index with the padded size.
+- A BF16 package returns BF16 values, and an INT8 package returns quantized
+  integers that still need their scale and zero point.
+- When the package detessellates after the MLA, the raw values are in the MLA's
+  tile order. Keep the full route for such a package.
+
+So keep the original model's outputs, and drop one only when no consumer needs
+it and the remaining cost matters. State that such a package differs from the
+original model.
 
 ## Outputs
 

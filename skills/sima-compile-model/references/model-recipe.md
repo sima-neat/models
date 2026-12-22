@@ -585,7 +585,9 @@ derives the invocation from `--build-profile`. The recipe does this:
   Fix the seeded selection before you see its result, and state which inputs it
   leaves out. A sigmoid is steep near 0.5: `w16a16` moved BlazePose's pose
   probability by at most 0.03 on the five selected crops, which the model scores
-  above 0.97, and by up to 0.38 on five other crops, three of which it scores
+  above 0.97. On five crops from images that annotate one person, the kind its
+  accuracy test scores, it moved by up to 0.38 and one landmark's presence by up
+  to 0.33, both past the test's limits. The model scores three of those crops
   0.10, 0.75, and 0.81. A decision at a threshold of 0.5 can flip there, so
   report such inputs separately.
 - The MPK audit identifies the model's outputs by their order and byte sizes,

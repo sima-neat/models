@@ -63,9 +63,9 @@ and splits the model there.
 Replace each with a 1×1 `Conv` without bias whose weight
 `[C + appended, C, 1, 1]` holds an identity matrix in its first `C` rows and
 zeros below. It copies the input channels and appends zero channels, the same
-tensor. MediaPipe BlazePose GHUM Heavy has three such Pads: with them the model
-is split into 7 MLA and APU segments, and with the rewrite it compiles to one
-MLA segment.
+tensor. MediaPipe BlazePose GHUM Heavy has three such Pads: with them the model,
+measured with three of its outputs, is split into 7 MLA and APU segments, and
+with the rewrite it compiles to one MLA segment.
 
 Apply it only when:
 
