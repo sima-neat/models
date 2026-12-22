@@ -81,8 +81,8 @@ accuracy:
 performance: {}
 
 reference_metrics:
-- origin: fp32_baseline
-  script: scripts/fp32_baseline_accuracy.py
+- origin: baseline
+  script: scripts/baseline_accuracy.py
   dataset: {id: ade20k, split: val}
   conditions: FP32 ONNX on ONNX Runtime CPU with host OpenCV preprocessing; each image stretched to 512x512, ImageNet-normalized; single scale; 2000 images
   metrics: {miou: 0.4112}

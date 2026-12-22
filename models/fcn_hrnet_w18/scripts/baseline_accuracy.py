@@ -7,7 +7,7 @@ to 2048x512, and MMSegmentation's mean and std, where the board uses Neat's prep
 onnx, onnxruntime, OpenCV and tools/model_report on PYTHONPATH, on the model.onnx that convert.py writes,
 which the script cuts with surgery.py as the package does:
 
-    PYTHONPATH=tools python models/fcn_hrnet_w48/scripts/fp32_baseline_accuracy.py \\
+    PYTHONPATH=tools python models/fcn_hrnet_w18/scripts/baseline_accuracy.py \\
         --onnx model.onnx --dataset ade20k-val=<directory> --output fp32-baseline.json
 """
 

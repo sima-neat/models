@@ -140,7 +140,7 @@ def test_fp32_baseline_cuts_the_conversion_and_feeds_it_the_preprocessed_nchw_im
     onnx = pytest.importorskip("onnx")
     pytest.importorskip("onnxruntime")
     pil = pytest.importorskip("PIL.Image")
-    baseline = load_script("fp32_baseline_accuracy")
+    baseline = load_script("baseline_accuracy")
     calibration = load_script("calibration")
     # The baseline imports surgery.py when it runs, from its own folder; load_script imports only while loading.
     monkeypatch.setitem(sys.modules, "surgery", load_script("surgery"))
@@ -178,7 +178,7 @@ def test_fp32_baseline_cuts_the_conversion_and_feeds_it_the_preprocessed_nchw_im
 def test_fp32_baseline_scores_with_the_accuracy_evaluation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
 ) -> None:
-    baseline = load_script("fp32_baseline_accuracy")
+    baseline = load_script("baseline_accuracy")
     root, images = Path("/data/ade20k-val"), [Path("/data/ade20k-val/images/validation/ADE_val_00000001.jpg")]
     counts = np.zeros((baseline.accuracy.CLASS_COUNT,) * 2, np.int64)
     counts[0, 0], counts[1, 1], counts[1, 0] = 6, 3, 1
