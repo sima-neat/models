@@ -1,59 +1,55 @@
-"""Benchmark one compiled MPK with Neat Core on an NYU Depth V2 image and save its report."""
+"""Benchmark a compiled Depth Anything V2 Small MPK on a 720p NYU Depth V2 frame with Neat Core.
 
-import argparse
-import random
-from pathlib import Path
+See docs/getting-started.md for DevKit setup and commands.
+"""
+
+# Copied from models/depth_anything_3_small_1view_280x504/scripts/performance.py
+
+from __future__ import annotations
 
 import model_report
+import numpy as np
 import pyneat
-from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH, letterbox_to_720p, read_rgb
+from inference import DepthAnythingV2Small
+from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH, load_frame
+from model_inputs.package import model_package
+from model_report.performance import parse_performance_args
 
 IMAGES = "test"
 
 
-def sample_image(dataset: Path) -> Path:
-    """One test-split image, chosen with a fixed seed so every run measures the same input."""
-    images = sorted((dataset / IMAGES).glob("rgb_*.jpg"))
-    if not images:
-        raise SystemExit(f"{dataset} has no images under {IMAGES}/")
-    return random.Random(0).choice(images)
+def benchmark(model: DepthAnythingV2Small, frame: np.ndarray, sample: str) -> model_report.Report:
+    benchmark_options = pyneat.BenchmarkOptions()
+    benchmark_options.num_samples = 1_000
+    benchmark_options.min_duration_ms = 60_000
+    benchmark_options.include_mla_layer_stats = True
+    benchmark_options.include_mla_stage_stats = True
+    benchmark_options.inputs = [model.frame_tensor(frame)]
+
+    workload = (
+        f"{sample} in a {FRAME_WIDTH}x{FRAME_HEIGHT} RGB frame, Neat preprocessing (bicubic stretch to "
+        f"{model.GRID_WIDTH}x{model.GRID_HEIGHT}, ImageNet normalization), relative inverse depth. Not timed: CPU "
+        "image decoding and 720p letterboxing, copying the inverse depth to NumPy and validating it."
+    )
+
+    return model_report.from_performance(
+        model.model.benchmark(benchmark_options), {"model": model.model}, workload=workload
+    )
 
 
-parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--mpk", required=True, help="compiled model archive")
-parser.add_argument("--dataset", required=True, help="nyu-depth-v2-val=<extracted directory>")
-parser.add_argument("--output", required=True, help="directory for model-report.json")
-parser.add_argument("--resources", help="directory holding the package's licenses folder (unused)")
-args = parser.parse_args()
-dataset_id, dataset_dir = args.dataset.split("=", 1)
-image = sample_image(Path(dataset_dir))
+def main(argv: list[str] | None = None) -> None:
+    args = parse_performance_args(__doc__, argv)
+    image, frame = load_frame(args.dataset_dir, IMAGES, "rgb_*.jpg")
 
-options = pyneat.ModelOptions()
-# Neat resizes, normalizes, quantizes and tessellates the frame inside the measured pipeline.
-options.preprocess.kind = pyneat.InputKind.Image
-options.preprocess.enable = pyneat.AutoFlag.On
-options.preprocess.input_max_width = FRAME_WIDTH
-options.preprocess.input_max_height = FRAME_HEIGHT
-options.preprocess.resize.enable = pyneat.AutoFlag.On
-options.preprocess.resize.mode = pyneat.ResizeMode.Stretch
-options.preprocess.normalize.enable = pyneat.AutoFlag.On
-# Without a preset Neat only scales pixels to [0, 1]; the model expects ImageNet mean and std.
-options.preprocess.preset = pyneat.NormalizePreset.ImageNet
-model = pyneat.Model(args.mpk, options)
-# Request 1000 samples and a 60 s minimum measurement duration.
-benchmark_options = pyneat.BenchmarkOptions()
-benchmark_options.num_samples = 1000
-benchmark_options.min_duration_ms = 60000
-benchmark_options.include_mla_layer_stats = True
-benchmark_options.include_mla_stage_stats = True
-frame = letterbox_to_720p(read_rgb(image))
-benchmark_options.inputs = [pyneat.Tensor.from_numpy(frame, copy=True, image_format=pyneat.PixelFormat.RGB)]
-report = model_report.from_performance(
-    model.benchmark(benchmark_options),
-    {"model": model},
-    workload=(
-        f"{dataset_id} {image.relative_to(dataset_dir)} in a {FRAME_WIDTH}x{FRAME_HEIGHT} RGB frame, "
-        "Neat preprocessing stretched to the 518x686 model input"
-    ),
-)
-report.save(args.output)
+    with model_package("depth_anything_v2_small", {"model": args.mpk}) as model_package_dir:
+        with DepthAnythingV2Small(model_package_dir) as model:
+            model.infer(frame)
+
+        # The runner is closed. Core can benchmark the model while its package stays in place.
+        report = benchmark(model, frame, f"{args.dataset_id} {image.relative_to(args.dataset_dir)}")
+
+    report.save(args.output)
+
+
+if __name__ == "__main__":
+    main()

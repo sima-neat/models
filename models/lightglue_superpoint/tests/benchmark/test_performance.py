@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-import queue
-import threading
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
@@ -15,219 +15,99 @@ from model_registry.model_tests import measured_shortfalls
 IDENTITY = " ".join(["1 0 0 0 1 0 0 0 1"] * 2 + ["1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"])
 
 
-def _write_val(root: Path, counts: dict[str, int]) -> None:
-    """A yfcc100m-keypoints val directory: each image's keypoints and descriptors, and pairs of consecutive images."""
-    names = sorted(counts)
-    for name in names:
+def _image(index: int) -> tuple[np.ndarray, np.ndarray]:
+    """Fixture image index's 512 keypoints and descriptors, distinct from every other image's."""
+    keypoints = np.tile(np.array([300 + index, 200 + index], np.float32), (512, 1))
+    return keypoints, np.full((512, 256), index / 16, np.float32)
+
+
+def _write_val(root: Path, counts: dict[int, int]) -> None:
+    """A yfcc100m-keypoints val directory: images s/<index>.jpg with this many keypoints, each image's keypoints
+    and descriptors, and pairs of consecutive images."""
+    names = [f"s/{index}.jpg" for index in counts]
+    for index, name in zip(counts, names):
         directory = root / "val" / Path(name).with_suffix("")
         directory.mkdir(parents=True)
-        np.save(directory / "keypoints.npy", np.zeros((counts[name], 2), np.float32))
-        np.save(directory / "descriptors.npy", np.zeros((counts[name], 256), np.float32))
+        keypoints, descriptors = _image(index)
+        np.save(directory / "keypoints.npy", keypoints[: counts[index]])
+        np.save(directory / "descriptors.npy", descriptors[: counts[index]])
     (root / "annotations").mkdir()
-    rows = [f"{name} 1280 960 0 {counts[name]}" for name in names]
+    rows = [f"{name} 1280 960 0 {count}" for name, count in zip(names, counts.values())]
     (root / "annotations" / "images.txt").write_text("\n".join(rows) + "\n", encoding="utf-8")
     pairs = [f"{first} {second} 0 0 {IDENTITY}" for first, second in zip(names, names[1:])]
     (root / "annotations" / "pairs_val.txt").write_text("\n".join(pairs) + "\n", encoding="utf-8")
 
 
-def _images() -> tuple[tuple[np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray]]:
-    """Two images' 512 keypoints at the 640x480 input's centre and one pixel to its right, and their descriptors."""
-    return tuple((np.tile(np.float32([320 + side, 240]), (512, 1)), np.full((512, 256), 1 / 16, np.float32))
-                 for side in (0, 1))
-
-
-def _assignment(values: np.ndarray) -> SimpleNamespace:
-    """A Neat output tensor holding the assignment in Neat's [1, 1, i, j] shape."""
-    return SimpleNamespace(to_numpy=lambda copy: values.reshape(1, 1, 512, 512))
-
-
-def _diagonal() -> np.ndarray:
-    """An assignment in which each keypoint matches the keypoint of the same index."""
-    values = np.full((512, 512), 1e-4, np.float32)
-    np.fill_diagonal(values, 0.9)
-    return values
+# Four full images and a fifth with 300 keypoints, so the last pair is not usable.
+COUNTS = {0: 512, 1: 512, 2: 512, 3: 512, 4: 300}
 
 
 @pytest.fixture
 def script(load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch) -> ModuleType:
-    """script.py, with each Neat tensor standing for its array and options."""
+    """performance.py, with each Neat tensor standing for its array."""
+    monkeypatch.setitem(sys.modules, "models.superpoint.scripts.inference", None)
+    monkeypatch.setitem(sys.modules, "cv2", None)
     script = load_script("performance")
-    monkeypatch.setattr(script.pyneat.Tensor, "from_numpy", lambda array, **options: (array, options))
+    monkeypatch.setattr(sys.modules["pyneat"].Tensor, "from_numpy", lambda array, **options: array)
     return script
 
 
-def test_inputs_go_to_neat_channels_last_in_ev74_memory(script: ModuleType) -> None:
-    inputs = {name: np.zeros(shape, np.float32) for name, shape in script.INPUT_SHAPES.items()}
-
-    tensors = script.input_tensors(inputs)
-
-    assert [array.shape for array, _ in tensors] == [(1, 1, 512, 128), (1, 1, 512, 256)] * 2
-    assert all(options == {"copy": True, "memory": script.pyneat.TensorMemory.EV74} for _, options in tensors)
+def _arguments(tmp_path: Path, dataset: str) -> list[str]:
+    mpk = tmp_path / "m.tar.gz"
+    mpk.touch()
+    return ["--mpk", str(mpk), "--dataset", f"{dataset}={tmp_path}", "--output", "out"]
 
 
-def test_the_benchmark_measures_one_fixed_val_pair(tmp_path: Path, script: ModuleType) -> None:
-    _write_val(tmp_path / "yfcc100m-keypoints-val", {f"s/{index}.jpg": 512 for index in range(4)} | {"s/4.jpg": 300})
-
-    (first, images), (second, _) = script.benchmark_pair(tmp_path), script.benchmark_pair(tmp_path)
-
-    assert (first.name0, first.name1) == (second.name0, second.name1)
-    assert "s/4.jpg" not in (first.name0, first.name1)
-    assert [array.shape for image in images for array in image] == [(512, 2), (512, 256)] * 2
-
-
-def test_the_model_takes_tensors_without_image_preprocessing(script: ModuleType) -> None:
-    options = script.tensor_options()
-
-    assert options.preprocess.kind is script.pyneat.InputKind.Tensor
-    off = script.pyneat.AutoFlag.Off
-    assert (options.preprocess.resize.enable, options.preprocess.normalize.enable) == (off, off)
-    assert options.preprocess.color_convert.enable is off
-
-
-def test_mla_stats_come_from_cores_benchmark_of_the_pair(script: ModuleType) -> None:
-    tensors = script.pair_tensors(_images())
-
-    script.mla_stats("model.tar.gz", tensors)
-
-    options = script.pyneat.BenchmarkOptions.return_value
-    assert (options.include_mla_layer_stats, options.include_mla_stage_stats) == (True, True)
-    assert options.inputs == tensors
-    script.pyneat.Model.return_value.benchmark.assert_called_once_with(options)
-
-
-def test_every_timed_pair_encodes_the_keypoints_and_extracts_the_matches(
-    script: ModuleType, monkeypatch: pytest.MonkeyPatch
+def test_core_times_the_seeded_usable_pair_after_the_runner_closes(
+    tmp_path: Path, script: ModuleType, monkeypatch: pytest.MonkeyPatch, load_script
 ) -> None:
-    for name, value in {"WARMUP_PAIRS": 1, "MEASURED_PAIRS": 3, "MIN_DURATION_S": 0}.items():
-        monkeypatch.setattr(script, name, value)
-    images = _images()
-    expected = script.matcher_inputs(*images)
-    runs: list[list] = []
+    _write_val(tmp_path / "yfcc100m-keypoints-val", COUNTS)
+    arguments = _arguments(tmp_path, "yfcc100m-keypoints-val")
+    # Seed 0 picks pair 1, 2 among the three usable pairs. Image 4 has only 300 points.
+    expected = load_script("calibration").matcher_inputs(_image(1), _image(2))
+    model = sys.modules["pyneat"].Model.return_value
+    runner = model.build.return_value
+    runner.run.return_value = [SimpleNamespace(to_numpy=lambda copy: np.zeros((512, 512), np.float32))]
+    from_performance = MagicMock()
+    monkeypatch.setattr(script.model_report, "from_performance", from_performance)
 
-    class Runner:
-        def run(self, tensors: list, timeout_ms: int) -> list:
-            runs.append(tensors)
-            return [_assignment(_diagonal())]
+    def benchmark(options):
+        # One prediction checked the pair, and its runner is closed while the package is still there.
+        runner.run.assert_called_once()
+        runner.close.assert_called_once()
+        assert Path(sys.modules["pyneat"].Model.call_args.args[0]).is_file()
+        for tensors in (runner.run.call_args.args[0], options.inputs):
+            for given, wanted in zip(tensors, expected.values(), strict=True):
+                np.testing.assert_array_equal(given, wanted)
+        assert (options.num_samples, options.min_duration_ms) == (1_000, 60_000)
+        assert options.include_mla_layer_stats is options.include_mla_stage_stats is True
+        return "core report"
 
-    assert script.match_pair(Runner(), images).tolist() == [[index, index] for index in range(512)]
-    latency = script.measure_latency(Runner(), images)
+    model.benchmark.side_effect = benchmark
 
-    # Each run gets the pair's encodings, computed again for it.
-    for tensors in runs:
-        for (array, _), name in zip(tensors, script.INPUT_SHAPES):
-            np.testing.assert_array_equal(array, expected[name])
-    assert len(runs) == 1 + 1 + 3
-    assert len(latency.pair_s) == len(latency.model_s) == 3
-    assert all(model <= pair for model, pair in zip(latency.model_s, latency.pair_s))
+    script.main(arguments)
 
-
-def test_throughput_runs_the_runner_async_and_matches_every_pulled_pair(
-    script: ModuleType, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    for name, value in {"WARMUP_PAIRS": 2, "MEASURED_PAIRS": 5, "MIN_DURATION_S": 0, "MATCH_WORKERS": 2}.items():
-        monkeypatch.setattr(script, name, value)
-    encoded: list[int] = []
-    monkeypatch.setattr(script, "pair_tensors", lambda images: encoded.append(1) or ["tensor"])
-    matched: list[int] = []
-    monkeypatch.setattr(script, "matches", lambda assignment: matched.append(1))
-
-    class Runner:
-        """An async runner holding at most four pairs: push blocks when full, pull ends after close_input."""
-
-        def __init__(self) -> None:
-            self.outputs: queue.Queue = queue.Queue(maxsize=4)
-            self.pushed = 0
-
-        def push(self, tensors: list) -> bool:
-            assert tensors == ["tensor"]
-            self.outputs.put([_assignment(np.zeros((512, 512), np.float32))])
-            self.pushed += 1
-            return True
-
-        def close_input(self) -> None:
-            self.outputs.put([])
-
-        def pull(self, timeout_ms: int) -> SimpleNamespace:
-            return SimpleNamespace(tensors=self.outputs.get(timeout=timeout_ms / 1000))
-
-    runner = Runner()
-    result = script.measure_throughput(runner, _images())
-
-    assert result.pairs >= 5
-    # Every pushed pair was encoded first, and every pair the pull loop drains is matched on the CPU.
-    assert len(encoded) == runner.pushed == len(matched) >= result.pairs + 2
+    assert from_performance.call_args.args == ("core report", {"model": model})
+    timed, not_timed = from_performance.call_args.kwargs["workload"].split("Not timed: ")
+    assert timed.startswith("yfcc100m-keypoints-val pair s/1.jpg and s/2.jpg")
+    assert "keypoint encoding" in not_timed and "mutual-match extraction" in not_timed
+    from_performance.return_value.save.assert_called_once_with(Path("out"))
 
 
-@pytest.mark.parametrize("stall", ["pull raises", "pull times out"])
-def test_throughput_wakes_a_blocked_push_when_the_mpk_stops(
-    stall: str, script: ModuleType, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(script, "MATCH_WORKERS", 2)
-    monkeypatch.setattr(script, "pair_tensors", lambda images: ["tensor"])
-
-    class StalledRunner:
-        """A runner whose MPK stops: push blocks on its full queue until close_input, and pull returns nothing."""
-
-        def __init__(self) -> None:
-            self.queued = 0
-            self.blocked = threading.Event()
-            self.closed = threading.Event()
-            self.woken = False
-
-        def push(self, tensors: list) -> bool:
-            if self.queued < 4:
-                self.queued += 1
-                return True
-            self.blocked.set()
-            # Times out instead of hanging the test when nothing wakes the push.
-            self.woken = self.closed.wait(timeout=2)
-            return False
-
-        def close_input(self) -> None:
-            self.closed.set()
-
-        def pull(self, timeout_ms: int) -> SimpleNamespace:
-            assert self.blocked.wait(timeout=2)
-            if stall == "pull raises":
-                raise RuntimeError("the MPK failed")
-            return SimpleNamespace(tensors=[])
-
-    runner = StalledRunner()
-    error = "the MPK failed" if stall == "pull raises" else "no pair came out"
-    with pytest.raises(RuntimeError, match=error):
-        script.measure_throughput(runner, _images())
-    assert runner.woken
-
-
-def test_the_report_holds_the_whole_pairs_timing_and_names_its_cpu_steps(
+def test_failed_prediction_stops_before_timing(
     tmp_path: Path, script: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _write_val(tmp_path / "yfcc100m-keypoints-val", {f"s/{index}.jpg": 512 for index in range(4)})
-    monkeypatch.setattr(script, "mla_stats", lambda mpk, tensors: ("layers", "stages"))
-    monkeypatch.setattr(script, "measure_latency", lambda runner, images: script.LatencyResult(
-        [0.010, 0.012, 0.014], [0.008, 0.009, 0.010]))
-    telemetry = SimpleNamespace()
-    monkeypatch.setattr(script, "measure_throughput", lambda runner, images: script.ThroughputResult(
-        500, 4.0, telemetry))
-    saved: list = []
-    monkeypatch.setattr(script.model_report, "from_performance", lambda benchmark, models, **options: (
-        saved.append((benchmark, models, options)) or SimpleNamespace(save=saved.append)
-    ))
-    dataset = f"yfcc100m-keypoints-val={tmp_path}"
-    monkeypatch.setattr("sys.argv", ["script.py", "--mpk", "m.tar.gz", "--dataset", dataset, "--output", "out"])
+    _write_val(tmp_path, COUNTS)
+    arguments = _arguments(tmp_path, "yfcc100m-keypoints-val")
+    model = sys.modules["pyneat"].Model.return_value
+    runner = model.build.return_value
+    runner.run.side_effect = TimeoutError("matcher timeout")
 
-    script.main()
+    with pytest.raises(TimeoutError, match="matcher timeout"):
+        script.main(arguments)
 
-    (benchmark, models, options), output = saved
-    assert (benchmark.latency_ms, benchmark.fps, benchmark.throughput_samples) == pytest.approx((12.0, 125.0, 500))
-    assert (options["mla_layer_stats"], options["mla_stage_stats"]) == ({"model": "layers"}, {"model": "stages"})
-    assert options["telemetry"] is telemetry
-    pair, _ = script.benchmark_pair(tmp_path)
-    assert options["workload"].startswith(f"yfcc100m-keypoints-val pair {pair.name0} and {pair.name1}")
-    assert "keypoint encoding on the CPU" in options["workload"]
-    assert "mutual-match extraction on the CPU" in options["workload"]
-    assert (models, output) == ({"model": script.pyneat.Model.return_value}, "out")
-    script.pyneat.Model.return_value.build.return_value.close.assert_called_once_with()
+    model.benchmark.assert_not_called()
+    runner.close.assert_called_once()
 
 
 def test_performance_meets_its_expected_values(
