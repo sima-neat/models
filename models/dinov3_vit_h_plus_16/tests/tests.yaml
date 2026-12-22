@@ -3,5 +3,9 @@ conversion:
 compile:
   run_tests: true
 performance:
-  run_tests: false
-  skip_reason: No develop report is published yet to set expected from.
+  run_tests: true
+  expected:
+    w8a16:
+      throughput_fps: 36.2
+    w16a16:
+      throughput_fps: 13.9

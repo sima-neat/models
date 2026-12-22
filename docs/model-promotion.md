@@ -28,9 +28,21 @@ Run **Vulcan Model Orchestrator** on your feature branch. Fill in both `models`
 and `profiles`, using the model folder name and a profile ID from `model.yaml`.
 For example, Qwen3.5 0.8B uses `models=qwen3_5_0_8b` and `profiles=w4a16`.
 
-Wait for compilation and publication to finish. Test the published build and
-save links to the results. Keep the `deployment_id` from that build's
-`candidate.json` receipt. This ID identifies the exact build you will promote.
+Wait for compilation and publication to finish. Keep the build's
+`deployment_id`, which identifies the exact build you will promote. The run's
+summary shows it, and so does `candidate.json` in the run artifact
+`candidate-<model>-<profile>-<attempt>`. GitHub keeps that artifact for 14 days.
+
+Test the published build and save links to the results. This run does not
+measure the build. If the model declares performance or accuracy, run **Vulcan
+Model Benchmarking** on the same branch with these fields:
+
+| Field | What to enter |
+| --- | --- |
+| `source_branch` | The branch you run the workflow from |
+| `source_sha` | The full 40-character commit you built |
+| `model_id` | The folder name under `models/` |
+| `build_profile_id`, `compile_invocation_id` | The profile ID, in both fields |
 
 ## 2. Merge the model definition
 
@@ -62,7 +74,9 @@ and choose **Run workflow**. Fill in these fields:
 
 Enter the `deployment_id` of the published build you tested, so that the
 promoted build is the tested one. `production` requires it. In `staging`, a
-blank field selects the newest published build of this model and profile.
+blank field selects the newest `candidate.json` receipt of this model and
+profile, from any branch. The request fails if that receipt has expired or its
+build did not finish publishing.
 
 Check the source commit, model, profile and build ID in the review
 summary. A different eligible maintainer reviews and approves the request.

@@ -1,49 +1,19 @@
-"""Build RAFT-Stereo's realtime network for the MLA from the converted weights, export it to ONNX as one static graph,
-and check it against the network's iterative form.
+"""Rebuild RAFT-Stereo realtime as one static MLA-compatible graph (tent lookup, unrolled GRU) and export to ONNX.
 
-RAFT-Stereo (Lipson, Teed and Deng; Princeton Vision & Learning Lab, princeton-vl/RAFT-Stereo, MIT licence) estimates
-the disparity of a rectified stereo pair. This file defines the realtime configuration's network with the upstream
-module names, so weights.pth loads strictly: one backbone shared by both views and the context, features at 1/8
-resolution, two GRU levels updated slow-fast, a 4-level correlation pyramid of radius 4, and 7 refinement iterations,
-as upstream's realtime evaluation runs it.
-
-The export takes one side-by-side frame [1, 3, 540, 1920], the left and the right 540x960 image of a Scene Flow pair,
-RGB normalized with the ImageNet mean and std as Neat's ImageNet preset does, and returns the left image's disparity
-[1, 1, 540, 960]. Inside, it maps the frame to upstream's [-1, 1] range and pads each view to 544 rows, a multiple of
-32, by repeating its top and bottom rows twice as upstream's evaluation pads with replication; it removes those rows
-from the disparity. To fit the MLA, it rewrites the network exactly:
-- the rows are padded by slicing and joining, since edge Pad does not compile for the MLA;
-- the side-by-side frame is split in the graph, and the backbone runs once per view at batch 1;
-- InstanceNorm is written out as means over each channel's pixels;
-- the correlation pyramid pools the right features along the width before the matmul, which pooling's linearity
-  makes exact, with the right image's columns on channels;
-- each level's bilinear lookup at 9 offsets is a tent-weighted sum over the columns, relu(1 - |p - j|): what
-  grid_sample with align_corners=True and zero padding computes on a one-row image. The tent weights are computed
-  once per level and iteration over the columns widened by the radius, and each offset reads its own shifted,
-  zero-padded copy of the level's correlations, made once before the iterations; |x| is written as
-  leaky_relu(x, -1), which the MLA runs without a layout change on each side;
-- the refinement state is the x flow, kept small, instead of absolute coordinates, and the y flow, always 0 in
-  stereo, is a constant;
-- the convex upsampling is a channel softmax, a convolution taking each neighbour's difference from the centre, the
-  centre plus the weighted differences, which equals the weighted sum because the weights sum to 1 but rounds smaller
-  products, and a pixel shuffle;
-- the 7 iterations are unrolled.
-
-compile.py calls export_network. To get the FP32 ONNX on a host, run:
-
-    python models/raft_stereo_realtime/scripts/surgery.py --weights weights.pth --output model.onnx
+convert.py calls prepare_model and verifies parity against the iterative model. compile.py imports the interface.
 """
 
 from __future__ import annotations
 
-import argparse
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-import onnx
-from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
+from model_registry.dependencies import onnx_opset_version
 from scene_flow import HEIGHT, INPUT, MEAN, STD, WIDTH
+from utils import surgery_helpers as graph
+
+# princeton-vl saved raftstereo-realtime.pth from a DataParallel wrapper, so every tensor is named under it.
+WRAPPER = "module."
 
 ITERATIONS = 7
 # Each view, and the rows padded above and below it to a multiple of 32.
@@ -60,7 +30,7 @@ FEATURE_HEIGHT, FEATURE_WIDTH = PADDED_HEIGHT // 8, WIDTH // 8
 OUTPUT = "disparity"
 INTERFACE = {INPUT: [1, 3, HEIGHT, 2 * WIDTH], OUTPUT: [1, 1, HEIGHT, WIDTH]}
 # Edge Pad does not compile for the MLA, InstanceNormalization is written out, and Abs, which the compiler has no
-# layout rule for, costs a transpose on each side of every use; the others are index arithmetic or ops the MLA cannot
+# layout rule for, costs a transpose on each side of every use. The others are index arithmetic or ops the MLA cannot
 # run.
 FORBIDDEN_OPS = {
     "Abs",
@@ -77,10 +47,29 @@ FORBIDDEN_OPS = {
 }
 # Beyond the network's own weights, the export holds the lookup's offsets and the folded batch norms' small constants.
 EXTRA_CONSTANTS = 2_000_000
-SEEDS = range(123, 126)
-# The rewrites reorder float sums, which 7 iterations compound; on Scene Flow pairs the export differs from upstream
-# by under 0.002 px.
-TOLERANCE_PIXELS = 0.01
+
+
+def prepare_model(checkpoint: Path, output_dir: Path) -> Path:
+    """Export the static graph from the realtime checkpoint to output_dir/model.onnx and return its path."""
+    import torch
+
+    torch.set_num_threads(4)
+    output_path = output_dir / "model.onnx"
+    model = load_network(checkpoint)
+    parameters = sum(value.numel() for value in model.state_dict().values())
+    with torch.inference_mode():
+        torch.onnx.export(
+            static_graph(model),
+            (torch.zeros(INTERFACE[INPUT]),),
+            output_path,
+            input_names=[INPUT],
+            output_names=[OUTPUT],
+            opset_version=onnx_opset_version(),
+            dynamo=False,
+        )
+    graph.fold_constants(output_path, INPUT, INTERFACE[INPUT])
+    graph.validate_export(output_path, INTERFACE, FORBIDDEN_OPS, max_constants=parameters + EXTRA_CONSTANTS)
+    return output_path
 
 
 def build_network() -> Any:
@@ -225,49 +214,20 @@ def build_network() -> Any:
     return RAFTStereoRealtime()
 
 
-def load_network(weights: Path) -> Any:
+def unwrap(state: dict[str, Any]) -> dict[str, Any]:
+    """The network's state dict under its own module names, from the DataParallel checkpoint's."""
+    wrapped = [name for name in state if not name.startswith(WRAPPER)]
+    if not state or wrapped:
+        raise ValueError(f"Expected every tensor of the realtime checkpoint under {WRAPPER!r}; found {wrapped[:3]}")
+    return {name.removeprefix(WRAPPER): value for name, value in state.items()}
+
+
+def load_network(checkpoint: Path) -> Any:
     import torch
 
     network = build_network()
-    network.load_state_dict(torch.load(weights, map_location="cpu", weights_only=True), strict=True)
+    network.load_state_dict(unwrap(torch.load(checkpoint, map_location="cpu", weights_only=True)), strict=True)
     return network.eval()
-
-
-def reference(model: Any, left: Any, right: Any) -> Any:
-    """Upstream's iterative forward for the realtime model: both views as a batch of 2, absolute coordinates, the
-    grid_sample lookup and unfold's convex upsampling. Images are [1, 3, H, W] in [0, 255]; returns the disparity."""
-    import torch
-    import torch.nn.functional as F
-
-    images = torch.cat([2 * (left / 255) - 1, 2 * (right / 255) - 1], 0)
-    features = model.cnet.features(images)
-    net, inp = model.context(features[:1])
-    fmap1, fmap2 = model.conv2(features).split(1, 0)
-    _, depth, height, width = fmap1.shape
-    corr = torch.einsum("aijk,aijh->ajkh", fmap1, fmap2).reshape(height * width, 1, 1, width) / depth**0.5
-    pyramid = [corr]
-    for _ in range(LEVELS - 1):
-        pyramid.append(F.avg_pool2d(pyramid[-1], [1, 2], stride=[1, 2]))
-    x = torch.arange(width, dtype=torch.float32).repeat(height, 1)
-    coords = x.clone()
-    offsets = torch.linspace(-RADIUS, RADIUS, 2 * RADIUS + 1).view(2 * RADIUS + 1, 1)
-    for _ in range(ITERATIONS):
-        samples = []
-        for level, volume in enumerate(pyramid):
-            columns = volume.shape[-1]
-            sample_x = offsets + coords.reshape(height * width, 1, 1, 1) / 2**level
-            grid = torch.cat([2 * sample_x / (columns - 1) - 1, torch.zeros_like(sample_x)], -1)
-            samples.append(F.grid_sample(volume, grid, align_corners=True).view(1, height, width, -1))
-        corr_features = torch.cat(samples, -1).permute(0, 3, 1, 2)
-        flow = (coords - x)[None, None]
-        net = model.update_block.slow(net, inp)
-        net, mask, delta = model.update_block(net, inp, corr_features, torch.cat([flow, torch.zeros_like(flow)], 1))
-        coords = coords + delta[0, 0]
-    flow = (coords - x)[None, None]
-    mask = torch.softmax(mask.view(1, 1, 9, 8, 8, height, width), 2)
-    neighbours = F.unfold(8 * flow, [3, 3], padding=1).view(1, 1, 9, 1, 1, height, width)
-    up = torch.sum(mask * neighbours, 2).permute(0, 1, 4, 2, 5, 3).reshape(1, 1, 8 * height, 8 * width)
-    return -up
 
 
 def static_graph(model: Any) -> Any:
@@ -291,7 +251,7 @@ def static_graph(model: Any) -> Any:
                     - torch.arange(-RADIUS, columns + RADIUS, dtype=torch.float32)[None, :, None, None]
                 )
                 self.register_buffer(f"offsets{level}", offsets, persistent=False)  # [1, columns + 8, 1, width]
-            # Each 3x3 neighbour less the centre; the centre's own channel is zero.
+            # Each 3x3 neighbour less the centre. The centre's own channel is zero.
             centre = torch.zeros(9, 1, 3, 3)
             centre[:, 0, 1, 1] = 1
             self.register_buffer("neighbours", torch.eye(9).reshape(9, 1, 3, 3) - centre, persistent=False)
@@ -300,9 +260,13 @@ def static_graph(model: Any) -> Any:
             self.register_buffer("shift", torch.from_numpy(2 * MEAN - 1).reshape(1, 3, 1, 1), persistent=False)
 
         def lookup(self, shifted: list[list[torch.Tensor]], flow: torch.Tensor) -> torch.Tensor:
+            # Each level's bilinear lookup at 9 offsets as a tent-weighted sum over the columns, relu(1 - |p - j|):
+            # what grid_sample with align_corners=True and zero padding computes on a one-row image. The tents are
+            # computed once per level and iteration, over the columns widened by the radius.
             samples = []
             for level, volumes in enumerate(shifted):
                 position = getattr(self, f"offsets{level}") + flow / 2**level  # [1, columns + 8, H, W]
+                # |x| as leaky_relu(x, -1), which the MLA runs without a layout change on each side.
                 weight = torch.relu(1 - F.leaky_relu(position, negative_slope=-1.0))
                 # The tent around column p, read at column i + offset, is the tent around p - offset at column i.
                 samples.extend((volume * weight).sum(1, keepdim=True) for volume in volumes)
@@ -310,8 +274,11 @@ def static_graph(model: Any) -> Any:
 
         def forward(self, stereo: torch.Tensor) -> torch.Tensor:
             image = stereo * self.scale + self.shift
+            # Each view padded to 544 rows, a multiple of 32, by repeating its top and bottom rows as upstream's
+            # replication padding does, by slicing and joining, since edge Pad does not compile for the MLA.
             top, bottom = image[:, :, :1], image[:, :, -1:]
             image = torch.cat([top] * PAD + [image] + [bottom] * PAD, 2)
+            # The side-by-side frame is split in the graph, and the backbone runs once per view at batch 1.
             left = self.model.cnet.features(image[..., :WIDTH])
             right = self.model.cnet.features(image[..., WIDTH:])
             net, inp = self.model.context(left)
@@ -319,6 +286,8 @@ def static_graph(model: Any) -> Any:
             rows = fmap1.reshape(DEPTH, height, width).permute(1, 2, 0)  # [H, W, D]
             shifted = []
             for level in range(LEVELS):
+                # Pooling the right features along the width before the matmul is exact, since pooling is linear.
+                # The right image's columns end on channels.
                 pooled = F.avg_pool2d(fmap2, [1, 2**level], stride=[1, 2**level]) if level else fmap2
                 columns = width // 2**level
                 corr = rows @ pooled.reshape(DEPTH, height, columns).permute(1, 0, 2) / DEPTH**0.5  # [H, W, columns]
@@ -326,185 +295,28 @@ def static_graph(model: Any) -> Any:
                 # Zero columns, computed from the input like the first flow below, pad the volume by twice the radius.
                 zeros = corr[:, : 2 * RADIUS] * 0
                 padded = torch.cat([zeros, corr, zeros], 1)
-                # Offset k's copy holds column i + k at row i of the widened range, zero outside the volume.
+                # Offset k's copy, made once before the iterations, holds column i + k at row i of the widened range,
+                # zero outside the volume.
                 shifted.append(
                     [padded[:, k + RADIUS : k + RADIUS + columns + 2 * RADIUS] for k in range(-RADIUS, RADIUS + 1)]
                 )
-            # Zero, but computed from the input, so that the first iteration's lookup is not folded into constants.
+            # The state is the x flow, kept small, instead of absolute coordinates. The y flow, always 0 in stereo, is a
+            # constant. Zero, but computed from the input, so that the first iteration's lookup is not folded into
+            # constants.
             flow = net[0][:, :1] * 0
             zero = flow
-            for _ in range(ITERATIONS):
+            for _ in range(ITERATIONS):  # unrolled in the export
                 corr_features = self.lookup(shifted, flow)
                 # Slow-fast: the 1/16 GRU updates once more before each full update.
                 net = self.model.update_block.slow(net, inp)
                 net, mask, delta = self.model.update_block(net, inp, corr_features, torch.cat([flow, zero], 1))
                 flow = flow + delta[:, :1]
+            # Convex upsampling: the centre plus the softmax-weighted differences of its neighbours from it, then a
+            # pixel shuffle. It equals upstream's weighted sum because the weights sum to 1, but rounds smaller
+            # products.
             mask = torch.softmax(mask.reshape(1, 9, 64 * height, width), 1).reshape(1, 9 * 64, height, width)
             differences = F.conv2d(8 * flow, self.neighbours, padding=1)
             up = 8 * flow + sum(mask[:, k * 64 : (k + 1) * 64] * differences[:, k : k + 1] for k in range(9) if k != 4)
             return -F.pixel_shuffle(up, 8)[:, :, PAD : PAD + HEIGHT]
 
     return Static().eval()
-
-
-def known_shapes(model: onnx.ModelProto) -> dict[str, list[int]]:
-    inferred = onnx.shape_inference.infer_shapes(model).graph
-    shapes = {}
-    for value in [*inferred.value_info, *inferred.input, *inferred.output]:
-        dims = value.type.tensor_type.shape.dim
-        if dims and all(dim.HasField("dim_value") for dim in dims):
-            shapes[value.name] = [dim.dim_value for dim in dims]
-    return shapes
-
-
-def fold_constants(path: Path) -> None:
-    """Fold the export to a static graph. Should an exporter still write a Shape node of a tensor whose shape is
-    known, it becomes a constant and the graph is folded again, until none is left."""
-    from onnxsim import simplify
-
-    model, valid = simplify(
-        onnx.load(path), perform_optimization=False, overwrite_input_shapes={INPUT: INTERFACE[INPUT]}
-    )
-    for _ in range(8):
-        if not valid:
-            raise RuntimeError("onnxsim could not validate the folded RAFT-Stereo export")
-        shapes = known_shapes(model)
-        replaced = 0
-        for index, node in enumerate(model.graph.node):
-            if node.op_type == "Shape" and node.input[0] in shapes:
-                attributes = {item.name: onnx.helper.get_attribute_value(item) for item in node.attribute}
-                value = shapes[node.input[0]][attributes.get("start", 0) : attributes.get("end")]
-                constant = onnx.numpy_helper.from_array(np.asarray(value, np.int64))
-                model.graph.node[index].CopyFrom(
-                    onnx.helper.make_node("Constant", [], list(node.output), value=constant)
-                )
-                replaced += 1
-        if not replaced:
-            break
-        model, valid = simplify(model, perform_optimization=False)
-    onnx.save(model, path)
-
-
-def validate_export(path: Path, max_constants: int) -> None:
-    model = onnx.load(path, load_external_data=False)
-    onnx.checker.check_model(model)
-    require_onnx_opset_version(model)
-    values = [*model.graph.input, *model.graph.output]
-    if [value.name for value in values] != list(INTERFACE):
-        raise ValueError(f"Expected inputs and outputs {list(INTERFACE)}")
-    for value in values:
-        tensor = value.type.tensor_type
-        if (
-            tensor.elem_type != onnx.TensorProto.FLOAT
-            or [d.dim_value for d in tensor.shape.dim] != INTERFACE[value.name]
-        ):
-            raise ValueError(f"Unexpected dtype or shape for {value.name}")
-    if any(tensor.data_location == onnx.TensorProto.EXTERNAL for tensor in model.graph.initializer):
-        raise ValueError("The export must be one self-contained ONNX file")
-    unsupported = sorted({node.op_type for node in model.graph.node} & FORBIDDEN_OPS)
-    if unsupported:
-        raise ValueError(f"The folded export still holds {unsupported}")
-    constants = sum(int(np.prod(tensor.dims)) for tensor in model.graph.initializer)
-    if constants > max_constants:
-        raise ValueError(
-            f"The folded export holds {constants} constant values, more than the network's "
-            f"{max_constants}: a loop iteration was folded into constants"
-        )
-
-
-def stereo_pair(seed: int) -> tuple[np.ndarray, np.ndarray]:
-    """A smooth seeded texture seen by two cameras, as HWC RGB in [0, 255]: a point at column x of the left view is at
-    x - d in the right view, with a disparity d that grows from 8 px at the top of the image to 48 px at the bottom."""
-    import torch
-    import torch.nn.functional as F
-
-    coarse = torch.from_numpy(np.random.default_rng(seed).uniform(0, 255, (1, 3, HEIGHT // 8, (WIDTH + 64) // 8)))
-    texture = F.interpolate(coarse, size=(HEIGHT, WIDTH + 64), mode="bicubic", align_corners=False)[0].numpy()
-    texture = texture.transpose(1, 2, 0).astype(np.float32)
-    left = texture[:, :WIDTH]
-    right = np.empty_like(left)
-    for row in range(HEIGHT):
-        columns = np.arange(WIDTH, dtype=np.float32) + 8 + 40 * row / HEIGHT
-        for channel in range(3):
-            right[row, :, channel] = np.interp(columns, np.arange(WIDTH + 64), texture[row, :, channel])
-    return np.clip(left, 0, 255), np.clip(right, 0, 255)
-
-
-def normalize(left: np.ndarray, right: np.ndarray) -> np.ndarray:
-    """The model input for one pair of HWC RGB views in [0, 255]: the side-by-side frame, ImageNet-normalized, NCHW."""
-    frame = (np.concatenate([left, right], 1).astype(np.float32) / 255 - MEAN) / STD
-    return frame.transpose(2, 0, 1)[None].copy()
-
-
-def run_upstream(model: Any, left: np.ndarray, right: np.ndarray) -> np.ndarray:
-    """Run upstream's evaluation of one pair of HWC RGB views: each view padded with replication to 544 rows, the
-    disparity's padded rows dropped."""
-    import torch
-    import torch.nn.functional as F
-
-    def padded(image: np.ndarray) -> torch.Tensor:
-        return F.pad(torch.from_numpy(image.transpose(2, 0, 1).copy())[None], (0, 0, PAD, PAD), mode="replicate")
-
-    with torch.inference_mode():
-        return reference(model, padded(left), padded(right))[:, :, PAD : PAD + HEIGHT].numpy()
-
-
-def compare_disparity(expected: np.ndarray, actual: np.ndarray) -> float:
-    """Return the largest difference between the static graph's disparity and the iterative network's, in pixels."""
-    if actual.shape != expected.shape:
-        raise ValueError(f"Unexpected disparity shape {actual.shape}; expected {expected.shape}")
-    if not np.isfinite(actual).all():
-        raise ValueError("The exported disparity holds non-finite values")
-    difference = float(np.max(np.abs(actual - expected)))
-    if difference > TOLERANCE_PIXELS:
-        raise ValueError(f"The exported disparity differs from PyTorch by {difference:.3f} px")
-    return difference
-
-
-def export_network(weights: Path, output: Path) -> Path:
-    """Export the static graph from weights.pth to output, then check it against the iterative network."""
-    import onnxruntime as ort
-    import torch
-
-    torch.set_num_threads(4)
-    model = load_network(weights)
-    parameters = sum(value.numel() for value in model.state_dict().values())
-    with torch.inference_mode():
-        torch.onnx.export(
-            static_graph(model),
-            (torch.zeros(INTERFACE[INPUT]),),
-            output,
-            input_names=[INPUT],
-            output_names=[OUTPUT],
-            opset_version=onnx_opset_version(),
-            dynamo=False,
-        )
-    fold_constants(output)
-    validate_export(output, max_constants=parameters + EXTRA_CONSTANTS)
-
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 4
-    session = ort.InferenceSession(str(output), sess_options=options, providers=["CPUExecutionProvider"])
-    differences = []
-    for seed in SEEDS:
-        left, right = stereo_pair(seed)
-        expected = run_upstream(model, left, right)
-        differences.append(compare_disparity(expected, session.run([OUTPUT], {INPUT: normalize(left, right)})[0]))
-    print(
-        f"Seeded stereo-pair iterative/ONNX disparity check passed with seeds {SEEDS.start}-{SEEDS.stop - 1} "
-        f"(max {max(differences):.1e} px): {output}",
-        flush=True,
-    )
-    return output
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--weights", type=Path, required=True, help="weights.pth from the conversion")
-    parser.add_argument("--output", type=Path, required=True, help="ONNX file to write")
-    args = parser.parse_args()
-    export_network(args.weights.expanduser().resolve(), args.output.expanduser().resolve())
-
-
-if __name__ == "__main__":
-    main()

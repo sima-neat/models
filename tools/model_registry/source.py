@@ -28,6 +28,9 @@ GITHUB_RAW_RE = re.compile(r"^/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/[a-f0-9]{40}/.+$"
 OPENMMLAB_CHECKPOINT_RE = re.compile(
     r"^/mm[a-z0-9]+/v[0-9]+(?:\.[0-9]+)*/(?:[A-Za-z0-9._-]+/)+[A-Za-z0-9._-]+-[a-f0-9]{8}\.pth$"
 )
+# A checkpoint Meta AI Research released with a paper: /<project>/[<folders>/]<name>.pth, for example
+# /dino/dino_resnet50_pretrain/dino_resnet50_pretrain.pth.
+META_RESEARCH_CHECKPOINT_RE = re.compile(r"^/[a-z0-9_]+/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+\.pth$")
 
 
 def _require_hugging_face_commit(path: str) -> None:
@@ -57,9 +60,15 @@ def _require_openmmlab_checkpoint(path: str) -> None:
         )
 
 
+def _require_meta_research_checkpoint(path: str) -> None:
+    if not META_RESEARCH_CHECKPOINT_RE.fullmatch(path):
+        raise SourcePolicyError("Meta AI Research sources must be a released .pth checkpoint inside a project folder")
+
+
 # Every approved HTTPS host and the check its URL path must pass. Approving a host is one entry here.
 HTTPS_HOST_CHECKS: dict[str, Callable[[str], None]] = {
     "artifacts.stg.neat.sima.ai": _require_vulcan_onnx,
+    "dl.fbaipublicfiles.com": _require_meta_research_checkpoint,
     "download.openmmlab.com": _require_openmmlab_checkpoint,
     "github.com": _require_github_release_file,
     "huggingface.co": _require_hugging_face_commit,

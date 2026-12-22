@@ -30,7 +30,6 @@ conversion:
       model.safetensors: {sha256: afa69ae6094b5b04a48810de78c52c92d4cbb6d9436462f07bf36defb09e26c1, size_bytes: 350300064}
       config.json: {sha256: 7714ee48bf3e7b8d42148ae4d8106cbce2e98dc4d861bad0d634b435be43e32e, size_bytes: 595}
       LICENSE.md: {sha256: 25d122eb8f5b880fd23c736fb6ea8018ee45c12237e00b8a86d14c653904999e, size_bytes: 7503}
-  outputs: [weights.pth, reference.onnx]
 
 resources:
   license:
@@ -61,7 +60,7 @@ build_profiles:
   # No w8a16 yet: with Model Compiler 3.0.0.dev0+develop.2291 the compile fails in its MLA simulation step. Quantized
   # by 3.0.0.dev0+master.402, its graph keeps cosine similarity 0.9982 (class) and 0.9923 (patches) with
   # reference.onnx on 16 of the imagenet-2012 cal images at positions 51 to 100 of the seed-42 shuffled order.
-  # compile.py keeps its recipe.
+  # quantize.py retains the settings.
   # w8a16:
   #   components:
   #     model:
@@ -77,20 +76,26 @@ numerical_fidelity:
 
 accuracy:
   datasets:
-  - {id: imagenet-2012, variant: val, sha256: 018bf95eb75b8b7f1d7766303cdecf3c45ecb02ccf4cf161122ae885c4d7a36f, size_bytes: 6666407650}
+  # The leave-one-out k-NN scores whole classes: a seeded 5,000 images are all 50 val images of 100 classes, which
+  # keeps a DevKit run short.
+  - {id: imagenet-2012, variant: val, sha256: 018bf95eb75b8b7f1d7766303cdecf3c45ecb02ccf4cf161122ae885c4d7a36f, size_bytes: 6666407650, samples: 5000}
 
 performance: {}
 
 # timm's ConvNeXt model cards print no scores; the DINOv3 paper's Table 15 does, at 256x256 and 512x512.
 # The published scores below come from a linear classifier that is not part of these weights, on larger inputs.
-# scripts/fp32_baseline_accuracy.py measures the FP32 baseline on this package's own inputs instead, on the
-# reference.onnx convert.py exports.
+# The FP32 baseline runs the converted graph with the same k-NN evaluation as the DevKit.
 reference_metrics:
-- origin: fp32_baseline
-  script: scripts/fp32_baseline_accuracy.py
-  dataset: {id: imagenet-2012, split: val}
-  conditions: FP32 ONNX on ONNX Runtime CPU; 224x224 antialiased bilinear stretch; leave-one-out k-NN on the class embedding with cosine similarity, 20 neighbours and temperature 0.07; 5,000 images, all 50 of 100 classes drawn with seed 0
-  metrics: {knn_top1_accuracy: 0.918}
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: imagenet-2012
+    split: val
+  conditions: FP32 ONNX Runtime, 5000 samples, 224x224 antialiased bilinear stretch;
+    leave-one-out k-NN on the class embedding with cosine similarity, 20 neighbours
+    and temperature 0.07; 100 whole classes drawn with the shared seed
+  metrics:
+    knn_top1_accuracy: 0.9178
 - source: https://arxiv.org/html/2508.10104v1
   dataset: {id: imagenet-real, split: val}
   conditions: 256x256 center crop, linear classifier on the frozen pooled embedding, trained on ImageNet-1k train

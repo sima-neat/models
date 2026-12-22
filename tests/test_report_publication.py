@@ -261,7 +261,7 @@ def test_an_accuracy_score_in_its_units_range_passes() -> None:
     _check_metrics("report", "accuracy", {"coco_map": 0.5, "d1_all": 53.0, "epe": 2.5}, ["coco_map"])
 
 
-SPEECH_MODEL = "nemotron_3_5_asr_streaming_0_6b"
+SPEECH_MODEL = "nemotron_3_5_asr_streaming_0_6b_320ms"
 
 
 def test_a_speech_performance_report_needs_rtfx_and_no_throughput(tmp_path: Path) -> None:

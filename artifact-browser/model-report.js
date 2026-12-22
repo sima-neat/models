@@ -31,10 +31,14 @@ const TELEMETRY_METRICS = {
   peak_linux_memory_mib: ["linux_memory_used_mib", "maximum"],
 };
 
-// The customer view leaves the board's Linux memory out of a performance report: every process on the board
-// uses it, so it describes the board, not the model.
-export const CUSTOMER_HIDDEN_METRICS = ["avg_linux_memory_mib", "peak_linux_memory_mib"];
-// The Sentinel reading behind those metrics.
+// The readings the customer view leaves out of a performance report: MLA power, because customers see only total
+// SoC and SoM power, SoM temperature, and the board's Linux memory, which every process on the board uses. The SoM
+// rails stay, because the page adds up SoC power from them.
+export const CUSTOMER_HIDDEN_METRICS = [
+  "avg_mla_power_watts", "peak_mla_power_watts", "avg_board_temperature_c", "peak_board_temperature_c",
+  "avg_linux_memory_mib", "peak_linux_memory_mib",
+];
+// The Sentinel readings behind those metrics.
 const CUSTOMER_HIDDEN_TELEMETRY = [...new Set(CUSTOMER_HIDDEN_METRICS.map((key) => TELEMETRY_METRICS[key][0]))];
 
 function withoutKeys(record, keys) {
@@ -55,7 +59,7 @@ function customerWorkload(workload) {
 }
 
 // A performance report as the customer view may show it. Every reader of the page receives this report, so
-// the Memory card and the CSV leave the same readings out.
+// the cards and the CSV leave the same readings out.
 export function customerPerformanceReport(report) {
   const components = Object.entries(report.components || {}).map(([id, component]) => [id, customerReadings(component)]);
   return {

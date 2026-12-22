@@ -60,12 +60,20 @@
 ## `constant-affine-fold`
 
 - **Match:** A constant-weight `MatMul/Gemm + optional bias` or 1x1 Conv whose only
-  consumer is a constant scalar `Mul` or a second constant-weight linear layer.
+  consumer is a constant scalar `Mul` or a second constant-weight linear layer. The
+  same fold applies to a constant low-rank branch `scale * B(A x)` added to such a
+  layer's output, as a low-rank adapter for an alternate output mode adds, and to a
+  constant vector `v` added to the input of a linear layer or an LSTM.
 - **Rewrite:** Fold the scalar into the weights and bias, as for a residual branch scaled
   by 0.5. For two linear layers, use one layer with weight `W2 @ W1` and bias
-  `W2 @ b1 + b2`, computed in float64 and cast back.
+  `W2 @ b1 + b2`. For a low-rank branch, use weight `W + scale * B @ A`, reshaped to the
+  weight's shape for a 1x1 Conv. For an input vector, add `W @ v` to the bias, which is
+  `bias_ih` for an LSTM. Compute each fold in float64 and cast back. A fold made in the
+  checkpoint before export leaves the graph with the base model's operators. Fluid
+  Speech Pro's clean mode folds its adapter this way.
 - **Guards:** Fold only a pure linear chain, with no activation, normalization, or
-  quantization boundary between the layers. Check the folded graph against the original
+  quantization boundary between the layers. Fold an input vector only when it is added
+  to the input at every step. Check the folded graph against the original
   before compiling.
 
 ## `rmsnorm-fusion-preservation`

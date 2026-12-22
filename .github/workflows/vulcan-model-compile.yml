@@ -199,7 +199,7 @@ jobs:
       - name: Install pytest for the model's compile tests
         run: |
           "$MODEL_COMPILER_PYTHON" -m pip install --disable-pip-version-check \
-            --target "$RUNNER_TEMP/model-test-tools" 'pytest>=8,<9'
+            --target "$RUNNER_TEMP/model-test-tools" 'pytest>=9.0.3,<10'
 
       # Session policy removes every publisher capability except artifact metadata GET.
       - name: Configure read-only conversion registry credentials

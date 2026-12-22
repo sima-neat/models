@@ -15,11 +15,11 @@ required metric fails the stage in CI.
 
 | Metric | Label | Unit | Better | Comes from |
 | --- | --- | --- | --- | --- |
-| `latency_avg_ms` (required) | Average latency | ms | lower | Core `latency_ms` |
-| `latency_p50_ms` | Latency p50 | ms | lower | Core `latency_p50_ms` |
-| `latency_p95_ms` | Latency p95 | ms | lower | Core `latency_p95_ms` |
-| `latency_p99_ms` | Latency p99 | ms | lower | Core `latency_p99_ms` |
-| `throughput_fps` (required) | Throughput | inferences/s | higher | Core `fps` |
+| `latency_avg_ms` (required) | Pipeline latency | ms | lower | Core `latency_ms` |
+| `latency_p50_ms` | Pipeline latency p50 | ms | lower | Core `latency_p50_ms` |
+| `latency_p95_ms` | Pipeline latency p95 | ms | lower | Core `latency_p95_ms` |
+| `latency_p99_ms` | Pipeline latency p99 | ms | lower | Core `latency_p99_ms` |
+| `throughput_fps` (required) | Pipeline throughput | inferences/s | higher | Core `fps` |
 | `avg_power_watts` (required) | SoM power | W | lower | mean of telemetry `power_som_watts` |
 | `energy_per_inference_joules` (required) | Energy / inference | J/inference | lower | `avg_power_watts / throughput_fps` |
 | `peak_power_watts` | Peak SoM power | W | lower | maximum of `power_som_watts` |
@@ -72,13 +72,25 @@ A step is what the model runs on one piece of audio that is ready, such as one
 window or one chunk of a streaming model. `latency_avg_ms` and its percentiles
 are the time of one step, and the three stage latencies add up to it. A
 recording's first step also sets the model up, so it counts toward `rtfx` and
-not toward the latencies.
+not toward the latencies. A model that cannot time its stages apart, such as
+one behind a server that takes a whole recording per request, reports no
+stage latencies. When its first step sets nothing up, its script says so, and
+that step counts toward the latencies too.
 
 An `rtfx` above 1 is faster than real time. `rtfx` is the number to compare
 between speech models. The latency is not, because a step of one model holds a
-different amount of audio from a step of another: a 2 s window against a 560 ms
+different amount of audio from a step of another: a 2 s window against a 320 ms
 chunk. The stage latencies show whether the encoder on the MLA or the frontend
 and decoder on the CPU bound a model.
+
+A model that works in chunks or sliding windows costs time in step with the
+audio, so its `rtfx` barely depends on the request length. A model that
+transcribes one fixed window per request, such as Whisper's 30 s window, pads
+shorter audio with silence. Its encoder then costs the same for a 10 s and a
+30 s request, and only its decoder grows with the text. Whisper's `rtfx` on a
+DevKit rose 1.3 to 1.7 times between requests of about 10 s and of about 25 s.
+Measure such a model on requests that fill its window, and give that length
+with the result.
 
 ## Accuracy metrics
 
@@ -106,11 +118,16 @@ a value outside its bounds.
 | `delta1` | depth estimation on NYU Depth V2 | ratio | higher |
 | `abs_rel` | depth estimation on NYU Depth V2 | ratio, no upper bound | lower |
 | `epe`, `d1_all` | stereo depth on Scene Flow | px, % | lower |
-| `wer`, `wer_as_written`, `cer` | automatic speech recognition on FLEURS | ratio, no upper bound | lower |
+| `wer`, `wer_as_written`, `cer` | automatic speech recognition on FLEURS and LibriSpeech | ratio, no upper bound | lower |
+| `gsm8k_exact_match` | text generation on GSM8K, by a language model | ratio | higher |
+| `realworldqa_accuracy` | visual question answering on RealWorldQA, by a vision-language model | ratio | higher |
+| `ifeval_prompt_strict_accuracy` | instruction following on IFEval, by a language model | ratio | higher |
+| `ocrbench_accuracy` | text recognition and text questions on OCRBench, by a vision-language model | ratio | higher |
+| `mmstar_accuracy` | multiple-choice questions about images on MMStar, by a vision-language model | ratio | higher |
 
 ## Language model metrics
 
-Language and vision-language models report these per workload instead:
+For performance, language and vision-language models report these per workload instead:
 `ttft_ms` (time to first token, ms, lower), `prefill_tps` (tokens/s, higher),
 `decode_tps` (generation speed, tokens/s, higher), `draft_contribution_pct` (%,
 higher), and `decode_speedup` (×, higher).

@@ -154,14 +154,21 @@ visitor can see.
 - Show one whole-model result per build profile by default. When
   `performance.scope` is `components`, keep each component's measurements separate.
   A whole-model result of several components keeps its headline, and lists each
-  component measured on its own under the Throughput and Latency rows of its
-  Performance card.
+  component measured on its own under the Pipeline throughput and Pipeline
+  latency rows of its Performance card.
 - Show layer timings and execution plans per component. Never add component
   numbers together, and never mark one component best against a different component.
 - Render the current model report version, version 1. A metric with no tile or card
-  goes under Other measurements, so every reported metric stays visible.
+  goes under Other measurements, so every reported metric stays visible in the
+  developer view. `CUSTOMER_HIDDEN_METRICS` lists the metrics the customer view leaves out.
 - Add a new metric to `tools/model_report/metrics.json` and to `metrics.js` or
   `accuracy-metrics.js`. Tests keep their labels, units, and directions in step.
+- Name each pipeline and speech reading in the catalog table with its label in
+  `metrics.js`, as the model page does. The page's latency tile can show the
+  accelerator-only latency, so a reader takes an unnamed table latency for that reading.
+- Compute a value that a tile shows and no metric holds, such as SoC power or
+  Inferences/Watt, in one function that `performanceCsv` also calls, so the CSV
+  lists every value the page shows.
 
 **Downloads**
 
@@ -186,8 +193,9 @@ visitor can see.
 3. Run `npm run typecheck --prefix website`.
 4. Run `npm run build:portal --prefix website`.
 5. Run `npm run smoke:portal --prefix website`.
-6. Open each changed page in `preview.py` at desktop and phone width, in light and
-   dark.
+6. Open each changed page in `preview.py` at desktop, tablet (about 768 pixels) and
+   phone width, in light and dark. A table that fits the desktop and stacks on a phone
+   can still overflow between the two.
 
 `build:portal` and `smoke:portal` need a Python with the repository installed, as
 [Run the browser locally](#run-the-browser-locally) describes.
@@ -370,9 +378,8 @@ A build with no package falls back to a download button that includes every
 model-pack component from the selected variant's workflow build, commit, branch,
 target, and compiler. All
 variants show a confirmation dialog listing component names, actual archive filenames, and file sizes.
-Choose **Download N files** to start the transfers in parallel, or **Cancel**
-(or Escape) to leave without starting any downloads. Cancel also works while
-links are being prepared. Single-file variants require confirmation with **Download 1 file**.
+For multiple files, choose **Download** beside each component. For one file,
+choose **Download 1 file**. **Cancel** or Escape closes the dialog.
 Numerical-fidelity **Download JSON** remains a separate report download.
 
 **Download package** saves the published package under its registry filename:
@@ -380,10 +387,10 @@ a ZIP of the component MPKs and declared resources. A single-component build
 published before packages became ZIPs stays a bare MPK until its next compile.
 The dialog labels the file MPK or ZIP.
 
-All temporary URLs are prepared before any transfer starts. If preparation
-fails, the dialog reports the error and allows retrying. Files stream directly
-to the browser's download manager, which may request permission for multiple
-downloads; use that manager to monitor or cancel transfers once started.
+Each click requests a fresh temporary URL. If that request fails, the dialog
+reports the error and lets you retry. Files stream directly
+to the browser's download manager. Use direct links because the deployed site's
+`frame-src 'none'` policy blocks iframe downloads.
 
 For a local preview using live staging data:
 
@@ -402,10 +409,9 @@ or `<model_id>_<profile_id>_<component_id>_mpk.tar.gz`, and downloads it unchang
 Registry run timestamps cover artifact publication, which happens after compilation.
 The UI labels this interval **Registry publication duration**. **Compile recipe
 duration** comes from `metadata.compile_timing`, captured around the compilation
-recipe by the compile workflow. It includes surgery and any validation performed
-inside that recipe; it excludes runner queue/setup, separate accuracy jobs,
-publication, and subsequent benchmarks. Components compiled together share this
-invocation timing.
+recipe by the compile workflow. It includes any validation performed inside that
+recipe, and excludes runner queue/setup, separate accuracy jobs, publication, and
+subsequent benchmarks. Components compiled together share this invocation timing.
 
 The publisher requires `compile-timing.json` alongside `compile-outputs.json`,
 validates its timezone-aware start/end timestamps before any registry writes,
@@ -429,9 +435,11 @@ The view and the environment are independent. Customer view hides contributor
 navigation, the branch filter, build history and the Details section while
 retaining browsing, comparison, measurements and downloads.
 `customerPerformanceReport` in `model-report.js` also
-removes the board's Linux memory from each performance report as it is loaded,
-so no view of the customer page shows it. The registry still serves that reading;
-the customer page only leaves it out.
+removes MLA power, the SoM temperature, and the board's Linux memory from each
+performance report as it is loaded, so no view of the customer page shows them.
+The SoM rails stay in the report, because the page adds up SoC power from them,
+and `performance-section.js` draws them only in the developer view. The registry
+still serves every reading; the customer page only leaves them out.
 
 For a local customer build, use `MODEL_BROWSER_UI_MODE=customer` with
 `npm run build:portal --prefix website`; pass the same variable to
@@ -476,31 +484,32 @@ the next run publishes its portal. To publish it sooner, run
 and the `developer` audience.
 
 A manual dispatch of the orchestrator on either branch also republishes it.
-The frontend build and publication always use staging, independently of
+The staging jobs always use staging settings, independently of
 `VULCAN_ENV` and the selected model build/registry environment. The separate
 `resolve-staging-browser-config` job resolves the bucket, publisher role, KMS key,
 and CloudFront distribution from the shared staging Vulcan configuration.
 [agents/references/ci-flow.md](../agents/references/ci-flow.md#model-browser-publication)
 lists the jobs of both publication paths.
 
-Every push and pull request builds the developer view,
-so staging always shows it after a push to Main or Develop. Only a manual
-[**Deploy Model Browser & Docs**](#deploy-from-github-actions) dispatch with the
-`customer` audience builds the
-customer view, of the dispatched branch's catalog on staging and of Main's in production. A
+Every push and pull request builds the developer view. A push to `main` or `develop`
+publishes that view to staging. To show the customer view on staging, dispatch
+[**Deploy Model Browser & Docs**](#deploy-from-github-actions) with the `customer`
+audience. It shows the dispatched branch's catalog. A
 staging customer deployment from `develop` shows what customers will see once `develop` merges
 into `main`, with `develop`'s own platform and Core instead of the selections `main` published. Both use the same staging API and
 publication URL. The last publication wins; the catalog branch selector does not
 change the site's view.
 
-### Staging release notice
+### Staging environment notice
 
-Staging builds show an unofficial-release notice above the browser navigation,
-including the connected backend environment and the frontend's source branch and
-commit. These are the browser build's details, independent of the selected model
-catalog branch. A staging browser previewing production data keeps the notice
-and identifies the production backend. Local builds with uncommitted changes
-say so beside the commit. Production builds omit the staging notice.
+The **Staging environment** notice above the browser navigation shows the
+connected backend and the browser's source branch and commit. Selecting another
+catalog branch leaves these details unchanged. A staging browser previewing
+production data keeps the notice and identifies the production backend. Local
+builds with uncommitted changes say so beside the commit.
+`website/scripts/assemble-portal.mjs` removes the notice
+from the HTML of a production build, because search engines and link previews read
+hidden text.
 
 ### Hero image CDN
 
@@ -562,8 +571,16 @@ production Main. That catalog must be published before it can display models.
 The production browser is hosted at <https://developer.sima.ai/models/> and reads
 `https://models-registry.neat.sima.ai`. Deploying the frontend does not publish,
 promote, or rebuild model catalogs. An unpublished branch remains empty, and the
-browser never substitutes staging data. No push publishes the production frontend.
-Deploy it from GitHub Actions or with the operator script.
+browser never substitutes staging data.
+
+On the first attempt of a push to `main` with `VULCAN_ENV=production`, the orchestrator
+deploys the customer browser once the site build and selection publication both succeed.
+Reruns skip production deployment to preserve any newer release or manual fix.
+
+If a release needs [manual recovery](../agents/references/ci-flow.md#model-browser-publication),
+check the live revision and any newer deployments first. To deploy the release browser,
+run **Deploy Model Browser & Docs** from `main` with `production` and `customer`.
+For a browser fix between releases, use GitHub Actions or the operator script.
 
 ### Deploy from GitHub Actions
 
@@ -614,8 +631,9 @@ portal, publishes only the production docs bucket's `models/` prefix, and
 invalidates only `/models` paths. It retains old assets and uploads the entry
 point last.
 
-Before deployment, record the prior root index object version and
-source revision. Roll back by restoring that index version and invalidating
+Before a manual deployment, record the prior root index object version and
+source revision. An automatic deployment from a push to `main` records neither; find
+the prior root index among the bucket's object versions. Roll back by restoring that index version and invalidating
 `/models` and `/models/*`; for a first deployment with no prior page, remove only
 the newly created root index to disable the entry point. Restore the previous
 full build from its source revision if documentation routes also need rollback.

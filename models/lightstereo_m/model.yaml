@@ -26,7 +26,6 @@ conversion:
     uri: hf://models/XiandaGuo/OpenStereo@cac6f81baeb0099522adc72859b1bda46bfcf6e7/checkpoint/LightStereo/LightStereo-M-SceneFlow.ckpt
     sha256: 82d9982b4c6e653d258f009ea9deb25cadd5a3ec6315e858dd0637d5ca58eca4
     size_bytes: 31319921
-  outputs: [weights.pth]
 
 compilation:
   format: onnx
@@ -40,7 +39,7 @@ calibrations:
 # INT8 lookup table even when activations are BF16.
 build_profiles:
   # No w8a8_mixed: it ran at 82.0 FPS on CI's DevKit against w16a16's 33.3, but scored 0.7128 px EPE against
-  # 0.6630; the catalog offers the more accurate w16a16 only. compile.py keeps its recipe.
+  # 0.6630; the catalog offers the more accurate w16a16 only. quantize.py retains the settings.
   # W8A8 whose read-out runs BF16: the two softmaxes, the disparity regression and the context upsampling. Their
   # INT8 rounding cost LightStereo-S most of the accuracy its plain W8A8 build lost, and every size shares them.
   # w8a8_mixed:
@@ -74,6 +73,16 @@ accuracy:
 performance: {}
 
 reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: scene-flow
+    split: test
+  conditions: FP32 ONNX Runtime, 4370 samples, each 960x540 view ImageNet-normalized,
+    pixels with true disparity above 0 and under 192
+  metrics:
+    epe: 0.62595001119157
+    d1_all: 2.264947805461859
 - source: https://github.com/XiandaGuo/OpenStereo/blob/23d71c92e33ad1f80dfc42bf29f5c6a914d38769/docs/1.model_zoo.md
   dataset: {id: scene-flow, split: test}
   conditions: Mixed precision (AMP), each view edge-padded above to 544x960, pixels with true disparity above 0 and under 192

@@ -5,9 +5,10 @@ result to report(), so every speech model's RTFx and latency mean the same.
 
 A pass transcribes every recording once, one after another, each from fresh model state. RTFx is the seconds of
 audio transcribed per second: above 1 is faster than real time. Latency is the time one step takes once its audio
-is ready, such as one chunk of a streaming model, and each stage's latency is its share of that time. A
-recording's first step also sets the model up, so it counts toward RTFx and not toward the latencies. The passes
-run unpaced, as fast as the model allows, with the model loaded and the audio already in memory.
+is ready, such as one chunk of a streaming model, and each stage's latency is its share of that time. A model that
+cannot time the stages apart reports none of them. A recording's first step usually also sets the model up, so it
+counts toward RTFx and not toward the latencies, unless the model's script says that it sets nothing up. The
+passes run unpaced, as fast as the model allows, with the model loaded and the audio already in memory.
 
 A speech report holds no throughput: the steps of two models hold different amounts of audio, and RTFx is the
 rate that compares.
@@ -49,11 +50,12 @@ class MeasuredTranscription:
     audio_seconds: float
     # The last pass's transcript of each recording.
     transcripts: list[str]
-    # What each recording's first step took, in the order measured.
+    # What each recording's first step took, in the order measured, when it includes setup. Otherwise empty.
     first_step_seconds: list[float]
-    # What every later step took, in the order measured. The latencies describe these steps.
+    # What every other step took, in the order measured. The latencies describe these steps.
     step_seconds: list[float]
-    # The seconds each of speech_transcript.STAGES took over those later steps together.
+    # The seconds each of speech_transcript.STAGES took over those steps together, or empty when the transcriber
+    # cannot time the stages apart.
     stage_seconds: dict[str, float]
     # What pyneat.TelemetryMonitor recorded over the measured passes.
     telemetry: Any
@@ -73,16 +75,22 @@ class ModelWithoutExecutionPlan:
         return json.dumps({"status": "unavailable", "reason": self.reason})
 
 
-def measure_transcription(transcribe: Transcribe, audio: Sequence[Any], *, sample_rate: int) -> MeasuredTranscription:
+def measure_transcription(
+    transcribe: Transcribe, audio: Sequence[Any], *, sample_rate: int, first_step_includes_setup: bool = True
+) -> MeasuredTranscription:
     """Time passes over the recordings after WARMUP_PASSES passes that are not timed.
 
     Args:
         transcribe: The model's transcriber, as speech_transcript describes it.
         audio: Each recording's samples, already in memory.
         sample_rate: The samples one second of audio holds.
+        first_step_includes_setup: Whether a recording's first step also sets the model up, such as resetting
+            its state. Such a step counts toward RTFx alone. Pass False for a model whose every step does the
+            same work, so its first steps count toward the latencies too.
 
     Raises:
         RuntimeError: a transcript holds no visible text.
+        ValueError: some steps time their stages and others do not.
     """
     import pyneat
 
@@ -90,8 +98,9 @@ def measure_transcription(transcribe: Transcribe, audio: Sequence[Any], *, sampl
         _transcribe_pass(transcribe, audio)
     monitor = pyneat.TelemetryMonitor()
     pass_seconds = []
+    setup_steps = 1 if first_step_includes_setup else 0
     first_steps: list[Step] = []
-    later_steps: list[Step] = []
+    latency_steps: list[Step] = []
     monitor.start()
     started = time.perf_counter()
     try:
@@ -100,8 +109,8 @@ def measure_transcription(transcribe: Transcribe, audio: Sequence[Any], *, sampl
             recordings = _transcribe_pass(transcribe, audio)
             pass_seconds.append(time.perf_counter() - pass_started)
             for steps in recordings:
-                first_steps.append(steps[0])
-                later_steps.extend(steps[1:])
+                first_steps.extend(steps[:setup_steps])
+                latency_steps.extend(steps[setup_steps:])
         span_seconds = time.perf_counter() - started
     finally:
         telemetry = monitor.stop()
@@ -110,9 +119,9 @@ def measure_transcription(transcribe: Transcribe, audio: Sequence[Any], *, sampl
         span_seconds=span_seconds,
         audio_seconds=sum(len(samples) for samples in audio) / sample_rate,
         transcripts=[steps[-1].text for steps in recordings],
-        first_step_seconds=[sum(step.stage_seconds.values()) for step in first_steps],
-        step_seconds=[sum(step.stage_seconds.values()) for step in later_steps],
-        stage_seconds={stage: sum(step.stage_seconds[stage] for step in later_steps) for stage in STAGES},
+        first_step_seconds=[step.seconds for step in first_steps],
+        step_seconds=[step.seconds for step in latency_steps],
+        stage_seconds=_stage_seconds(latency_steps),
         telemetry=telemetry,
     )
 
@@ -137,15 +146,18 @@ def report(
         mla_stage_stats: Each component's MLA stage stats, in the shape Core saves them.
 
     Raises:
-        ValueError: the recordings gave fewer than two steps after their first ones, too few for a percentile.
+        ValueError: the recordings gave fewer than two steps for the latencies, too few for a percentile.
     """
     import pyneat
 
     steps = len(measured.step_seconds)
     if steps < 2:
-        raise ValueError(f"the recordings gave {steps} steps after their first ones: measure longer recordings")
+        raise ValueError(f"the recordings gave {steps} steps for the latencies: measure longer recordings")
     passes = len(measured.pass_seconds)
     percentiles = statistics.quantiles(measured.step_seconds, n=100, method="inclusive")
+    # The workload names only what this measurement did.
+    stages = ", and the feature, encoder and decoder latencies are its stages" if measured.stage_seconds else ""
+    first_steps = " A recording's first step counts toward RTFx alone." if measured.first_step_seconds else ""
     # Core's report carries the latencies. Its throughput stays unset, so the report holds none.
     benchmark = pyneat.BenchmarkReport()
     benchmark.latency_ms = statistics.fmean(measured.step_seconds) * 1000
@@ -156,11 +168,10 @@ def report(
         benchmark,
         models,
         workload=(
-            f"{pipeline} One pass transcribes the {len(measured.transcripts)} recordings, "
+            f"{pipeline} One pass transcribes all {len(measured.transcripts)} of them, "
             f"{measured.audio_seconds:.3f} s of audio, one after another, each from fresh model state. RTFx is "
-            "seconds of audio transcribed per second. Latency is the time for one step whose audio is ready, and "
-            "the feature, encoder and decoder latencies are its stages. A recording's first step counts toward "
-            "RTFx alone. The passes run unpaced with the models loaded and the audio in memory, after warm-up "
+            f"seconds of audio transcribed per second. Latency is the time for one step whose audio is ready{stages}."
+            f"{first_steps} The passes run unpaced with the models loaded and the audio in memory, after warm-up "
             "passes that are not timed"
         ),
         telemetry=measured.telemetry,
@@ -169,8 +180,8 @@ def report(
     )
     metrics = performance.document["metrics"]
     metrics["rtfx"] = passes * measured.audio_seconds / measured.span_seconds
-    for stage, metric in STAGE_METRICS.items():
-        metrics[metric] = measured.stage_seconds[stage] / steps * 1000
+    for stage, seconds in measured.stage_seconds.items():
+        metrics[STAGE_METRICS[stage]] = seconds / steps * 1000
     performance.evidence[TIMINGS_FILE] = {
         "audio_seconds": measured.audio_seconds,
         "pass_seconds": measured.pass_seconds,
@@ -180,6 +191,20 @@ def report(
         "transcripts": dict(zip(recordings, measured.transcripts, strict=True)),
     }
     return performance
+
+
+def _stage_seconds(steps: Sequence[Step]) -> dict[str, float]:
+    """The seconds each stage took over the steps together, or nothing when no step times its stages.
+
+    Raises:
+        ValueError: some steps time their stages and others do not, so the stages cover only part of the latency.
+    """
+    staged = [step for step in steps if step.stage_seconds]
+    if not staged:
+        return {}
+    if len(staged) != len(steps):
+        raise ValueError(f"{len(staged)} of {len(steps)} steps time their stages: a transcriber times all or none")
+    return {stage: sum(step.stage_seconds[stage] for step in steps) for stage in STAGES}
 
 
 def _transcribe_pass(transcribe: Transcribe, audio: Sequence[Any]) -> list[list[Step]]:

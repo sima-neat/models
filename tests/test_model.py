@@ -137,8 +137,10 @@ def test_build_profile_calibrates_its_first_component_on_a_declared_dataset() ->
     with pytest.raises(ValidationError, match="names unknown calibration_dataset 'missing'"):
         validate_model(FIXTURE, authored, SCHEMA)
 
-    calibration = {"id": "fixture-set-cal",
-                   "dataset": {"id": "fixture-set", "variant": "cal", "sha256": "a" * 64, "size_bytes": 1}}
+    calibration = {
+        "id": "fixture-set-cal",
+        "dataset": {"id": "fixture-set", "variant": "cal", "sha256": "a" * 64, "size_bytes": 1},
+    }
     authored["calibrations"] = [calibration]
     authored["build_profiles"]["fixture"]["calibration_dataset"] = "fixture-set-cal"
     model = validate_model(FIXTURE, authored, SCHEMA)
@@ -155,6 +157,15 @@ def test_pipeline_is_read_as_declared() -> None:
 
     assert component_pipelines({"fixture_model": model}) == {"fixture_model": authored["pipeline"]}
     assert component_pipelines({"fixture_model": validate_model(FIXTURE, _two_component_model(), SCHEMA)}) == {}
+
+
+@pytest.mark.parametrize("samples", [None, 0, "20", True, 1.5])
+def test_declared_calibration_samples_must_be_a_positive_integer(samples: object) -> None:
+    authored = _two_component_model()
+    components = authored["build_profiles"]["fixture"]["components"]
+    components["decoder"] = {"parameters": {"calibration_samples": samples}}
+    with pytest.raises(ValidationError, match="fixture/decoder: calibration_samples must be a positive integer"):
+        validate_model(FIXTURE, authored, SCHEMA)
 
 
 @pytest.mark.parametrize(
@@ -180,11 +191,14 @@ def test_unapproved_https_host_is_a_validation_error() -> None:
         validate_model(FIXTURE, authored, SCHEMA)
 
 
-@pytest.mark.parametrize("model_card", (
-    "https://huggingface.co/example/model",
-    "https://github.com/example/model",
-    "https://docs.example.org/model.html",
-))
+@pytest.mark.parametrize(
+    "model_card",
+    (
+        "https://huggingface.co/example/model",
+        "https://github.com/example/model",
+        "https://docs.example.org/model.html",
+    ),
+)
 def test_model_card_accepts_any_https_page(model_card: str) -> None:
     authored = _authored()
     authored["upstream"]["model_card"] = model_card
@@ -205,13 +219,16 @@ def test_example_app_accepts_an_apps_portal_page() -> None:
     assert validate_model(FIXTURE, authored, SCHEMA)["example_app"] == authored["example_app"]
 
 
-@pytest.mark.parametrize("example_app", (
-    "https://developer.sima.ai/examples",
-    "https://developer.sima.ai/examples/app/",
-    "https://developer.sima.ai/examples/app/yolo26?next=https://example.org",
-    "https://example.org/examples/app/yolo26",
-    "http://developer.sima.ai/examples/app/yolo26",
-))
+@pytest.mark.parametrize(
+    "example_app",
+    (
+        "https://developer.sima.ai/examples",
+        "https://developer.sima.ai/examples/app/",
+        "https://developer.sima.ai/examples/app/yolo26?next=https://example.org",
+        "https://example.org/examples/app/yolo26",
+        "http://developer.sima.ai/examples/app/yolo26",
+    ),
+)
 def test_example_app_must_be_an_apps_portal_application_page(example_app: str) -> None:
     authored = _authored()
     authored["example_app"] = example_app
@@ -236,14 +253,18 @@ def test_hugging_face_model_is_one_component_compiled_from_its_config() -> None:
 
 def test_only_an_onnx_model_declares_resources() -> None:
     authored = _authored(ROOT / "models" / "qwen3_5_0_8b")
-    authored["resources"] = {"runtime": {
-        "source": {"uri": "hf://models/example/runtime@" + "0" * 40 + "/tables.json", "sha256": "b" * 64,
-                   "size_bytes": 1},
-        "install_path": "runtime/tables.json",
-    }}
+    authored["resources"] = {
+        "runtime": {
+            "source": {
+                "uri": "hf://models/example/runtime@" + "0" * 40 + "/tables.json",
+                "sha256": "b" * 64,
+                "size_bytes": 1,
+            },
+            "install_path": "runtime/tables.json",
+        }
+    }
     with pytest.raises(ValidationError, match="compilation.format.*'onnx' was expected"):
         validate_model(ROOT / "models" / "qwen3_5_0_8b", authored, SCHEMA)
-
 
 
 def test_a_resource_file_set_names_no_main_file() -> None:
@@ -314,6 +335,12 @@ def test_benchmark_declaration_requires_its_script(tmp_path: Path, stage: str) -
         ("accuracy", {"required_metrics": ["top1_accuracy"]}, "'required_metrics' was unexpected"),
         ("accuracy", {"build_profiles": ["other"]}, "accuracy names unknown build profiles: other"),
         ("accuracy", {"datasets": [DATASET, DATASET]}, "accuracy lists a dataset twice"),
+        # A PyNeat accuracy.py takes one --limit, so the datasets that set samples share one value.
+        (
+            "accuracy",
+            {"datasets": [{**DATASET, "samples": 50}, {**DATASET, "variant": "val", "samples": 20}]},
+            r"accuracy datasets declare different samples \(imagenet-2012-mini: 50, imagenet-2012-val: 20\)",
+        ),
         # Published scores live in the top-level reference_metrics.
         ("accuracy", {"reference": {"top1_accuracy": 0.5}}, "'reference' was unexpected"),
         # metrics.json says which metrics every performance report holds.
@@ -344,21 +371,29 @@ def _repository_requiring(tmp_path: Path, requirements: dict | None) -> Path:
 def test_accuracy_requires_the_union_of_what_its_datasets_require_for_the_model_tasks(tmp_path: Path) -> None:
     directory, authored = _benchmarked_model(tmp_path, "accuracy")
     authored["tasks"] = ["image_classification", "object_detection"]
-    schema = _repository_requiring(tmp_path, {
-        "image_classification": ["top1_accuracy", "top5_accuracy"],
-        "object_detection": ["top1_accuracy", "coco_map"],
-        "pose_estimation": ["coco_keypoint_map"],
-    })
+    schema = _repository_requiring(
+        tmp_path,
+        {
+            "image_classification": ["top1_accuracy", "top5_accuracy"],
+            "object_detection": ["top1_accuracy", "coco_map"],
+            "pose_estimation": ["coco_keypoint_map"],
+        },
+    )
     expected = {"top1_accuracy": 0.5, "top5_accuracy": 0.9, "coco_map": 0.3}
-    _write_model_tests(directory, {
-        "compile": RUN_TESTS,
-        "accuracy": {"run_tests": True, "expected": {"fixture": {"imagenet-2012-mini": expected}}},
-    })
+    _write_model_tests(
+        directory,
+        {
+            "compile": RUN_TESTS,
+            "accuracy": {"run_tests": True, "expected": {"fixture": {"imagenet-2012-mini": expected}}},
+        },
+    )
 
     model = validate_model(directory, authored, schema, TAXONOMY)
 
     assert model["accuracy"]["datasets"]["imagenet-2012-mini"]["required_metrics"] == [
-        "top1_accuracy", "top5_accuracy", "coco_map",
+        "top1_accuracy",
+        "top5_accuracy",
+        "coco_map",
     ]
 
 
@@ -373,8 +408,14 @@ def test_accuracy_requires_the_union_of_what_its_datasets_require_for_the_model_
         ({"image_classification": ["Score"]}, "does not match"),
         ({"image_classification": []}, "should be non-empty"),
     ],
-    ids=["no requirements file", "no entry for the model's tasks", "unknown metric", "performance metric",
-         "malformed metric", "no metrics"],
+    ids=[
+        "no requirements file",
+        "no entry for the model's tasks",
+        "unknown metric",
+        "performance metric",
+        "malformed metric",
+        "no metrics",
+    ],
 )
 def test_accuracy_dataset_requirements_are_validated(tmp_path: Path, requirements: dict | None, expected: str) -> None:
     directory, authored = _benchmarked_model(tmp_path, "accuracy")
@@ -440,10 +481,10 @@ def _reference_metrics(**settings) -> dict:
     }
 
 
-def _fp32_baseline(**settings) -> dict:
+def _baseline(**settings) -> dict:
     return {
-        "origin": "fp32_baseline",
-        "script": "scripts/fp32_baseline_accuracy.py",
+        "origin": "baseline",
+        "script": "scripts/baseline_accuracy.py",
         "dataset": {"id": "imagenet-2012", "split": "mini"},
         "conditions": "FP32 ONNX on the host",
         "metrics": {"top1_accuracy": 0.5},
@@ -451,32 +492,42 @@ def _fp32_baseline(**settings) -> dict:
     }
 
 
-def test_an_fp32_baseline_sits_beside_a_published_score_of_its_dataset(tmp_path: Path) -> None:
+@pytest.mark.parametrize("baseline", [_baseline(), _baseline(conditions="BF16 on GPU")], ids=["FP32", "BF16"])
+def test_a_baseline_sits_beside_a_published_score_of_its_dataset(tmp_path: Path, baseline: dict) -> None:
     directory, authored = _benchmarked_model(tmp_path, "accuracy")
-    (directory / "scripts" / "fp32_baseline_accuracy.py").write_text("", encoding="utf-8")
+    (directory / baseline["script"]).write_text("", encoding="utf-8")
     published = _reference_metrics(dataset={"id": "imagenet-2012", "split": "mini"}, metrics={"top1_accuracy": 0.6})
-    authored["reference_metrics"] = [published, _fp32_baseline()]
+    authored["reference_metrics"] = [published, baseline]
 
     model = validate_model(directory, authored, SCHEMA)
 
-    assert model["reference_metrics"] == [published, _fp32_baseline()]
+    assert model["reference_metrics"] == [published, baseline]
 
 
 @pytest.mark.parametrize(
     ("baseline", "script", "expected"),
     [
-        (_fp32_baseline(), False, "needs scripts/fp32_baseline_accuracy.py"),
-        (_fp32_baseline(dataset={"id": "coco-2017", "split": "val"}), True, "coco-2017 is not an accuracy dataset"),
+        (_baseline(), False, "needs scripts/baseline_accuracy.py"),
+        (_baseline(dataset={"id": "coco-2017", "split": "val"}), True, "coco-2017 is not an accuracy dataset"),
     ],
 )
-def test_an_fp32_baseline_needs_its_script_and_an_accuracy_dataset(
+def test_a_baseline_needs_its_script_and_an_accuracy_dataset(
     tmp_path: Path, baseline: dict, script: bool, expected: str
 ) -> None:
     directory, authored = _benchmarked_model(tmp_path, "accuracy")
     if script:
-        (directory / "scripts" / "fp32_baseline_accuracy.py").write_text("", encoding="utf-8")
+        (directory / baseline["script"]).write_text("", encoding="utf-8")
     authored["reference_metrics"] = [baseline]
     with pytest.raises(ValidationError, match=expected):
+        validate_model(directory, authored, SCHEMA)
+
+
+def test_only_one_baseline_can_decide_the_reference_for_a_dataset(tmp_path: Path) -> None:
+    directory, authored = _benchmarked_model(tmp_path, "accuracy")
+    authored["reference_metrics"] = [_baseline(), _baseline()]
+    for entry in authored["reference_metrics"]:
+        (directory / entry["script"]).write_text("", encoding="utf-8")
+    with pytest.raises(ValidationError, match="imagenet-2012 already has a baseline"):
         validate_model(directory, authored, SCHEMA)
 
 
@@ -484,9 +535,14 @@ def test_reference_metrics_accept_scores_of_known_metrics() -> None:
     authored = _authored()
     authored["reference_metrics"] = [
         _reference_metrics(note="The card does not name the split."),
-        _reference_metrics(dataset={"id": "coco-2014", "split": "minival"}),
+        _reference_metrics(dataset={"id": "coco-2014", "split": "minival"}, accuracy_gate=True),
         # Disparity errors keep the units their source publishes: EPE in pixels, D1-all in percent.
-        _reference_metrics(dataset={"id": "scene-flow", "split": "test"}, metrics={"epe": 0.73, "d1_all": 2.5}),
+        _reference_metrics(
+            dataset={"id": "scene-flow", "split": "test"},
+            accuracy_gate=False,
+            note="Published score uses a different decoding protocol.",
+            metrics={"epe": 0.73, "d1_all": 2.5},
+        ),
     ]
     validate_model(FIXTURE, authored, SCHEMA)
 
@@ -504,9 +560,14 @@ def test_reference_metrics_accept_scores_of_known_metrics() -> None:
         ),
         ([_reference_metrics(source="http://example.com/card")], "does not match"),
         ([{key: value for key, value in _reference_metrics().items() if key != "conditions"}], "'conditions'"),
-        ([_reference_metrics(script="scripts/fp32_baseline_accuracy.py")], "should not be valid"),
-        ([_fp32_baseline(source="https://example.com/card")], "should not be valid"),
-        ([_fp32_baseline(origin="measured")], "'measured' is not one of"),
+        ([_reference_metrics(script="scripts/baseline_accuracy.py")], "should not be valid"),
+        ([_baseline(source="https://example.com/card")], "should not be valid"),
+        ([_baseline(script="scripts/other.py")], "scripts/baseline_accuracy.py"),
+        ([_baseline(script="scripts/fp32_baseline_accuracy.py")], "scripts/baseline_accuracy.py"),
+        ([_baseline(origin="fp32_baseline")], "'fp32_baseline' is not one of"),
+        ([_baseline(origin="measured")], "'measured' is not one of"),
+        ([_reference_metrics(accuracy_gate=False)], "'note' is a required property"),
+        ([_reference_metrics(accuracy_gate="no", note="Different decoder.")], "is not of type 'boolean'"),
     ],
 )
 def test_reference_metrics_are_validated(entries: list[dict], expected: str) -> None:
@@ -639,16 +700,25 @@ def test_model_tests_set_up_every_stage_the_model_has(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("stage", "entry", "expected"),
     [
-        ("accuracy", {**EXPECTED["accuracy"], "expected": {"fixture": {"imagenet-2012-mini": {"top5_accuracy": 0.5}}}},
-         "accuracy.expected.fixture.imagenet-2012-mini lacks top1_accuracy"),
-        ("accuracy", {**EXPECTED["accuracy"], "expected": {"fixture": {"other": {"top1_accuracy": 0.5}}}},
-         "accuracy.expected.fixture names undeclared datasets: other"),
+        (
+            "accuracy",
+            {**EXPECTED["accuracy"], "expected": {"fixture": {"imagenet-2012-mini": {"top5_accuracy": 0.5}}}},
+            "accuracy.expected.fixture.imagenet-2012-mini lacks top1_accuracy",
+        ),
+        (
+            "accuracy",
+            {**EXPECTED["accuracy"], "expected": {"fixture": {"other": {"top1_accuracy": 0.5}}}},
+            "accuracy.expected.fixture names undeclared datasets: other",
+        ),
         ("accuracy", {**EXPECTED["accuracy"], "expected": {"fixture": {}}}, "accuracy.expected.fixture"),
         ("accuracy", {"run_tests": True}, "'expected' is a required"),
         ("accuracy", {**EXPECTED["accuracy"], "allowed_drop": "50%"}, "accuracy: Unevaluated properties"),
         ("accuracy", {**EXPECTED["accuracy"], "unknown": 1}, "accuracy: Unevaluated properties"),
-        ("performance", {**EXPECTED["performance"], "expected": {"fixture": {"latency_avg_ms": 1.0}}},
-         "performance.expected.fixture lacks throughput_fps"),
+        (
+            "performance",
+            {**EXPECTED["performance"], "expected": {"fixture": {"latency_avg_ms": 1.0}}},
+            "performance.expected.fixture lacks throughput_fps",
+        ),
         (
             "performance",
             {**EXPECTED["performance"], "expected": {"fixture": {"throughput_fps": 9.0, "top1_accuracy": 0.5}}},

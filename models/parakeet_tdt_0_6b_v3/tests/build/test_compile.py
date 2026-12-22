@@ -1,18 +1,14 @@
 """surgery.py's window sizes and rewrites, and compile.py's quantization, package audit and outputs."""
 
-import io
 import json
 import math
 import shutil
-import tarfile
+import sys
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from model_registry.conversion import conversion_fingerprint
-from model_registry.errors import ValidationError
-from model_registry.fingerprints import COMPILE_TOOLING, compile_fingerprint
-from model_registry.model import load_model
+from model_registry.model import conversion_outputs
 from model_registry.runtime_files import read_runtime_files
 
 # A window short enough for a random model: 200 log-mel frames and 25 encoder rows.
@@ -21,76 +17,10 @@ SMALL_WINDOW = {"left_seconds": 0, "chunk_seconds": 1, "right_seconds": 1}
 VALID_FRAMES = [200, 83]
 
 
-def small_model():
-    """A random two-block Parakeet TDT model from the upstream classes."""
-    torch = pytest.importorskip("torch")
-    transformers = pytest.importorskip("transformers")
-    encoder = transformers.ParakeetEncoderConfig(
-        hidden_size=32,
-        intermediate_size=64,
-        num_attention_heads=4,
-        num_hidden_layers=2,
-        num_mel_bins=16,
-        subsampling_conv_channels=8,
-    )
-    config = transformers.ParakeetTDTConfig(
-        encoder_config=encoder, decoder_hidden_size=24, num_decoder_layers=2, vocab_size=11, blank_token_id=10
-    )
-    torch.manual_seed(0)
-    model = transformers.ParakeetForTDT(config).eval()
-    # Upstream starts these biases at zero, which would leave their part of the attention untested.
-    for block in model.encoder.layers:
-        torch.nn.init.normal_(block.self_attn.bias_u)
-        torch.nn.init.normal_(block.self_attn.bias_v)
-    return torch, model
-
-
-def padded_features(torch, surgery, window, valid, bins):
-    """Seeded features with zeros after the valid frames, and the upstream and exported forms of the padding."""
-    features = torch.from_numpy(np.random.default_rng(valid).normal(size=(1, window.mel_frames, bins))).float()
-    features[:, valid:] = 0
-    masks, bias = (torch.from_numpy(value) for value in surgery.padding_inputs(window, valid))
-    return features, (torch.arange(window.mel_frames)[None] < valid).long(), masks, bias
-
-
-def mpk_manifest(window, surgery):
-    """The manifest a BF16 build of the encoder carries: a cast per input, the MLA segment, a cast back."""
-    inputs = [
-        {"name": name, "size": math.prod(shape) * 4} for name, shape in window.input_shapes.items()
-    ]
-    casts = [
-        {"processor": "EV74", "config_params": {"kernel": "cast_transform", "params": {"out_dtype": "bfloat16"}}}
-        for _ in inputs
-    ]
-    output = {"name": surgery.OUTPUT, "size": math.prod(window.output_shape) * 4}
-    return {
-        "input_nodes": inputs,
-        "plugins": [
-            *casts,
-            {"processor": "MLA", "config_params": {}},
-            {
-                "processor": "EV74",
-                "config_params": {"kernel": "cast_transform", "params": {"in_dtype": "bfloat16"}},
-                "output_nodes": [output],
-            },
-        ],
-    }
-
-
-def write_mpk(path, manifest, members=("model.elf",)):
-    with tarfile.open(path, "w:gz") as archive:
-        for name, data in [("model_mpk.json", json.dumps(manifest).encode()), *((name, b"") for name in members)]:
-            info = tarfile.TarInfo(name)
-            info.size = len(data)
-            archive.addfile(info, io.BytesIO(data))
-    return path
-
-
-def test_window_sizes_follow_the_declared_build_parameters(load_script, model_dir):
+def test_the_window_gives_the_shipped_encoder_interface(load_script):
     surgery = load_script("surgery")
-    parameters = surgery.component_parameters(model_dir, "w8a16", surgery.COMPONENT_ID)
 
-    window = surgery.Window.from_parameters(parameters)
+    window = surgery.WINDOW
 
     assert (window.mel_frames, window.encoded_frames) == (1400, 175)
     assert (window.stage_frames, window.mask_offsets) == ((700, 350, 175), (0, 704, 1056))
@@ -100,22 +30,6 @@ def test_window_sizes_follow_the_declared_build_parameters(load_script, model_di
         "attention_bias": [1, 1, 1, 176],
     }
     assert window.output_shape == [1, 175, 640]
-
-
-@pytest.mark.parametrize(
-    "parameters",
-    [
-        {"left_seconds": 10, "chunk_seconds": 0, "right_seconds": 2},
-        {"left_seconds": -1, "chunk_seconds": 2, "right_seconds": 2},
-        {"left_seconds": 10, "chunk_seconds": 2},
-        {"left_seconds": 10.5, "chunk_seconds": 2, "right_seconds": 2},
-    ],
-)
-def test_window_rejects_parameters_that_are_not_whole_seconds(load_script, parameters):
-    surgery = load_script("surgery")
-
-    with pytest.raises(ValueError, match="must be whole seconds"):
-        surgery.Window.from_parameters(parameters)
 
 
 def test_padding_inputs_mark_the_rows_that_hold_audio(load_script):
@@ -130,12 +44,45 @@ def test_padding_inputs_mark_the_rows_that_hold_audio(load_script):
     assert set(bias.ravel().tolist()) == {0.0, surgery.MASKED_ATTENTION_BIAS}
 
 
+def _small_model():
+    """Build a random two-block Parakeet TDT model from the upstream classes, returned with torch."""
+    torch = pytest.importorskip("torch")
+    transformers = pytest.importorskip("transformers")
+    encoder = transformers.ParakeetEncoderConfig(
+        hidden_size=32,
+        intermediate_size=64,
+        num_attention_heads=4,
+        num_hidden_layers=2,
+        num_mel_bins=16,
+        subsampling_conv_channels=8,
+        scale_input=True,
+    )
+    config = transformers.ParakeetTDTConfig(
+        encoder_config=encoder, decoder_hidden_size=24, num_decoder_layers=2, vocab_size=11, blank_token_id=10
+    )
+    torch.manual_seed(0)
+    model = transformers.ParakeetForTDT(config).eval()
+    # Upstream starts these biases at zero, which would leave their part of the attention untested.
+    for block in model.encoder.layers:
+        torch.nn.init.normal_(block.self_attn.bias_u)
+        torch.nn.init.normal_(block.self_attn.bias_v)
+    return torch, model
+
+
+def _padded_features(torch, surgery, window, valid):
+    """Build seeded features with zeros after `valid` frames, and upstream and exported padding inputs."""
+    features = torch.from_numpy(np.random.default_rng(valid).normal(size=(1, window.mel_frames, 16))).float()
+    features[:, valid:] = 0
+    masks, bias = (torch.from_numpy(value) for value in surgery.padding_inputs(window, valid))
+    return features, (torch.arange(window.mel_frames)[None] < valid).long(), masks, bias
+
+
 @pytest.mark.parametrize("valid", VALID_FRAMES)
 def test_subsampling_rewrite_matches_upstream(load_script, valid):
-    torch, model = small_model()
+    torch, model = _small_model()
     surgery = load_script("surgery")
     window = surgery.Window(**SMALL_WINDOW)
-    features, attention_mask, masks, _ = padded_features(torch, surgery, window, valid, 16)
+    features, attention_mask, masks, _ = _padded_features(torch, surgery, window, valid)
     subsampling, _, _ = surgery.encoder_parts(model, window)
 
     with torch.inference_mode():
@@ -147,10 +94,10 @@ def test_subsampling_rewrite_matches_upstream(load_script, valid):
 
 @pytest.mark.parametrize("valid", VALID_FRAMES)
 def test_block_rewrite_matches_upstream_on_the_rows_that_hold_audio(load_script, valid):
-    torch, model = small_model()
+    torch, model = _small_model()
     surgery = load_script("surgery")
     window = surgery.Window(**SMALL_WINDOW)
-    _, _, masks, bias = padded_features(torch, surgery, window, valid, 16)
+    _, _, masks, bias = _padded_features(torch, surgery, window, valid)
     rows = math.ceil(valid / 8)
     hidden = torch.from_numpy(np.random.default_rng(valid).normal(size=(1, window.encoded_frames, 32))).float()
     held = torch.arange(window.encoded_frames) < rows
@@ -169,10 +116,10 @@ def test_block_rewrite_matches_upstream_on_the_rows_that_hold_audio(load_script,
 
 @pytest.mark.parametrize("valid", VALID_FRAMES)
 def test_rewritten_encoder_matches_upstream_on_the_rows_that_hold_audio(load_script, valid):
-    torch, model = small_model()
+    torch, model = _small_model()
     surgery = load_script("surgery")
     window = surgery.Window(**SMALL_WINDOW)
-    features, attention_mask, masks, bias = padded_features(torch, surgery, window, valid, 16)
+    features, attention_mask, masks, bias = _padded_features(torch, surgery, window, valid)
     rows = math.ceil(valid / 8)
     subsampling, blocks, projection = surgery.encoder_parts(model, window)
 
@@ -187,7 +134,7 @@ def test_rewritten_encoder_matches_upstream_on_the_rows_that_hold_audio(load_scr
 
 
 def test_predictor_and_joiner_match_the_upstream_decoder_step(load_script):
-    torch, model = small_model()
+    torch, model = _small_model()
     surgery = load_script("surgery")
     predictor, joiner = surgery.decoder_parts(model)
     token = torch.tensor([[3]])
@@ -210,8 +157,12 @@ def test_runtime_config_declares_the_encoder_tensors_channels_last(load_script):
     surgery = load_script("surgery")
     window = surgery.Window(left_seconds=10, chunk_seconds=2, right_seconds=2)
     config = SimpleNamespace(
-        decoder_hidden_size=640, num_decoder_layers=2, vocab_size=8193, durations=[0, 1, 2, 3, 4],
-        blank_token_id=8192, max_symbols_per_step=10,
+        decoder_hidden_size=640,
+        num_decoder_layers=2,
+        vocab_size=8193,
+        durations=[0, 1, 2, 3, 4],
+        blank_token_id=8192,
+        max_symbols_per_step=10,
     )
 
     runtime = surgery.runtime_config(SimpleNamespace(config=config), window)
@@ -241,7 +192,7 @@ def test_validate_graph_requires_the_declared_interface(tmp_path, load_script, c
     from model_registry.dependencies import onnx_opset_version
     from onnx import TensorProto, helper
 
-    surgery = load_script("surgery")
+    graph_helpers = load_script("utils.surgery_helpers")
     inputs, outputs = {"left": [1, 2], "right": [1, 2]}, {"sum": [1, 2]}
     names = ["right", "left"] if change == "input order" else ["left", "right"]
     graph = helper.make_graph(
@@ -255,29 +206,57 @@ def test_validate_graph_requires_the_declared_interface(tmp_path, load_script, c
     onnx.save(helper.make_model(graph, opset_imports=[helper.make_opsetid("", opset)], ir_version=8), path)
 
     if error is None:
-        surgery.validate_graph(path, inputs, outputs)
+        graph_helpers.validate_graph(path, inputs, outputs)
     else:
         with pytest.raises(ValueError, match=error):
-            surgery.validate_graph(path, inputs, outputs)
+            graph_helpers.validate_graph(path, inputs, outputs)
 
 
-def test_quantization_skips_calibration_and_scales_each_token(load_script):
+@pytest.mark.parametrize("profile_id", ["w8a16"])
+def test_quantization_skips_calibration_and_scales_each_token(model_dir, load_script, profile_id):
+    quantize = load_script("quantize")
     recipe = load_script("compile")
+    defines = sys.modules["afe.apis.defines"]
+    parameters = recipe.component_parameters(model_dir, profile_id, recipe.COMPONENT_ID)
 
-    recipe._quantization("w8a16")
+    config = quantize.quantization_config(parameters)
 
-    arguments = recipe.QuantizationParams.call_args.kwargs
-    assert arguments["calibration_method"] is recipe.SkipCalibration.return_value
-    assert arguments["activation_quantization_scheme"] is recipe.bfloat16_scheme.return_value
+    assert "calibration_samples" not in parameters
+    assert config is defines.QuantizationParams.return_value
+    arguments = defines.QuantizationParams.call_args.kwargs
+    assert arguments["calibration_method"] is defines.SkipCalibration.return_value
+    assert arguments["activation_quantization_scheme"] is defines.bfloat16_scheme.return_value
     assert arguments["per_token_quant"] is True
-    recipe.quantization_scheme.assert_called_once_with(asymmetric=False, per_channel=True, bits=8)
+    defines.quantization_scheme.assert_called_once_with(asymmetric=False, per_channel=True, bits=8)
 
 
 def test_quantization_rejects_a_precision_no_profile_declares(load_script):
-    recipe = load_script("compile")
+    quantize = load_script("quantize")
 
     with pytest.raises(ValueError, match="unsupported precision: w8a8"):
-        recipe._quantization("w8a8")
+        quantize.quantization_config({"precision": "w8a8"})
+
+
+def _encoder_mpk_manifest(window, surgery):
+    """Build the manifest a BF16 encoder build carries: a cast per input, the MLA segment, a cast back."""
+    inputs = [{"name": name, "size": math.prod(shape) * 4} for name, shape in window.input_shapes.items()]
+    casts = [
+        {"processor": "EV74", "config_params": {"kernel": "cast_transform", "params": {"out_dtype": "bfloat16"}}}
+        for _ in inputs
+    ]
+    output = {"name": surgery.OUTPUT, "size": math.prod(window.output_shape) * 4}
+    return {
+        "input_nodes": inputs,
+        "plugins": [
+            *casts,
+            {"processor": "MLA", "config_params": {}},
+            {
+                "processor": "EV74",
+                "config_params": {"kernel": "cast_transform", "params": {"in_dtype": "bfloat16"}},
+                "output_nodes": [output],
+            },
+        ],
+    }
 
 
 @pytest.mark.parametrize(
@@ -286,6 +265,7 @@ def test_quantization_rejects_a_precision_no_profile_declares(load_script):
         (None, None),
         ("second MLA segment", "invalid MPK"),
         ("host plugin", "invalid MPK"),
+        ("CPU plugin", "invalid MPK"),
         ("shared object", "invalid MPK"),
         ("missing input cast", "unexpected host stages"),
         ("other host kernel", "unexpected host stages"),
@@ -293,16 +273,20 @@ def test_quantization_rejects_a_precision_no_profile_declares(load_script):
         ("output size", "MPK output interface"),
     ],
 )
-def test_audit_mpk_requires_one_mla_segment_the_casts_and_the_interface(tmp_path, load_script, change, error):
+def test_audit_mpk_requires_one_mla_segment_the_casts_and_the_interface(
+    tmp_path, load_script, write_mpk, change, error
+):
     recipe, surgery = load_script("compile"), load_script("surgery")
-    window = recipe.Window(left_seconds=10, chunk_seconds=2, right_seconds=2)
-    manifest = mpk_manifest(window, surgery)
+    window = surgery.Window(left_seconds=10, chunk_seconds=2, right_seconds=2)
+    manifest = _encoder_mpk_manifest(window, surgery)
     plugins = manifest["plugins"]
     members = ["model.elf"]
     if change == "second MLA segment":
         plugins.insert(-1, {"processor": "MLA", "config_params": {}})
     if change == "host plugin":
         plugins.insert(0, {"processor": "A65", "config_params": {"kernel": "cast_transform", "params": {}}})
+    if change == "CPU plugin":
+        plugins.insert(0, {"processor": "CPU", "config_params": {"kernel": "cast_transform", "params": {}}})
     if change == "shared object":
         members.append("libcast.so")
     if change == "missing input cast":
@@ -322,60 +306,13 @@ def test_audit_mpk_requires_one_mla_segment_the_casts_and_the_interface(tmp_path
             recipe.audit_mpk(archive, window)
 
 
-def test_encoder_compiles_without_calibration_data(tmp_path, load_script):
-    recipe = load_script("compile")
-    quantized = recipe.load_model.return_value.quantize.return_value
-    build_dir = tmp_path / "compiled"
-
-    def write_archive(**_):
-        (build_dir / "nested").mkdir(parents=True)
-        (build_dir / "nested" / "encoder_mpk.tar.gz").write_bytes(b"mpk")
-
-    quantized.compile.side_effect = write_archive
-    quantization = recipe._quantization("w8a16")
-
-    archive = recipe._compile_encoder(tmp_path / "model.onnx", build_dir, "encoder", quantization)
-
-    quantize = recipe.load_model.return_value.quantize.call_args.kwargs
-    assert quantize["calibration_data"] is None and quantize["quantization_config"] is quantization
-    assert quantize["model_name"] == "encoder" and quantize["log_level"] == recipe.compiler_log_level()
-    assert quantized.compile.call_args.kwargs["log_level"] == recipe.compiler_log_level()
-    assert archive == build_dir / "nested" / "encoder_mpk.tar.gz"
-
-
-def test_export_phase_quantizes_the_cpu_graphs_and_keeps_the_runtime_files(tmp_path, load_script, monkeypatch):
-    recipe = load_script("compile")
-    graphs_dir, runtime_dir = tmp_path / "graphs", tmp_path / "model"
-    runtime_dir.mkdir()
-    window = recipe.Window(left_seconds=10, chunk_seconds=2, right_seconds=2)
-
-    def prepare_model(source, output_dir, given):
-        assert (source, given) == (tmp_path / "weights.pth", window)
-        output_dir.mkdir()
-        for filename in recipe.SURGERY_RUNTIME_FILES:
-            (output_dir / filename).write_text(filename)
-        return {name: output_dir / filename for name, filename in recipe.GRAPHS.items()}
-
-    quantized = []
-    monkeypatch.setattr(recipe, "prepare_model", prepare_model)
-    monkeypatch.setattr(recipe, "quantize_cpu_graph", lambda *paths: quantized.append(paths))
-
-    recipe._export_phase(tmp_path / "weights.pth", graphs_dir, runtime_dir, window)
-
-    assert quantized == [
-        (graphs_dir / "predictor.onnx", runtime_dir / "predictor_cpu_int8.onnx"),
-        (graphs_dir / "joiner.onnx", runtime_dir / "joiner_cpu_int8.onnx"),
-    ]
-    assert sorted(path.name for path in runtime_dir.iterdir()) == sorted(recipe.SURGERY_RUNTIME_FILES)
-
-
 def test_cpu_quantization_keeps_the_graph_interface(tmp_path, load_script):
     onnx = pytest.importorskip("onnx")
     ort = pytest.importorskip("onnxruntime")
     from model_registry.dependencies import onnx_opset_version
     from onnx import TensorProto, helper, numpy_helper
 
-    recipe = load_script("compile")
+    quantize = load_script("quantize")
     source, destination = tmp_path / "joiner.onnx", tmp_path / "joiner_cpu_int8.onnx"
     weights = np.random.default_rng(440).normal(size=(32, 16)).astype(np.float32)
     graph = helper.make_graph(
@@ -388,7 +325,7 @@ def test_cpu_quantization_keeps_the_graph_interface(tmp_path, load_script):
     opset = [helper.make_opsetid("", onnx_opset_version())]
     onnx.save(helper.make_model(graph, opset_imports=opset, ir_version=8), source)
 
-    recipe.quantize_cpu_graph(source, destination)
+    quantize.quantize_cpu_graph(source, destination)
 
     session = ort.InferenceSession(str(destination), providers=["CPUExecutionProvider"])
     assert [item.name for item in session.get_inputs()] == ["encoder_frame"]
@@ -400,32 +337,46 @@ def test_cpu_quantization_keeps_the_graph_interface(tmp_path, load_script):
     np.testing.assert_allclose(restored, weights, atol=float(stored["weight_scale"].max()) / 2 + 1e-6, rtol=0)
 
 
+def write_conversion_outputs(directory, model_dir):
+    """Write a stand-in for each file the conversion publishes, holding its own name, and return each by name."""
+    directory.mkdir()
+    for name in conversion_outputs(model_dir):
+        (directory / name).write_bytes(name.encode())
+    return {name: directory / name for name in conversion_outputs(model_dir)}
+
+
 @pytest.mark.parametrize("profile_id", ["w8a16"])
-def test_recipe_writes_the_package_of_each_declared_build_profile(tmp_path, load_script, monkeypatch, profile_id):
+def test_recipe_writes_the_package_of_each_declared_build_profile(
+    tmp_path, model_dir, load_script, write_mpk, monkeypatch, profile_id
+):
     from model_registry.artifact import validate_compile_outputs
 
     recipe = load_script("compile")
-    phases = []
+    compiled, quantized, audited = [], [], []
 
-    def run_phase(name, target, *, source, graphs_dir, runtime_dir, window):
-        phases.append((target, source, window))
-        for filename in (*recipe.CPU_GRAPHS.values(), *recipe.SURGERY_RUNTIME_FILES):
-            (runtime_dir / filename).write_bytes(filename.encode())
+    def quantize_cpu_graph(graph, int8_graph):
+        quantized.append((graph.name, int8_graph.name))
+        shutil.copyfile(graph, int8_graph)
 
     def compile_encoder(graph, build_dir, name, quantization):
+        compiled.append(graph)
         build_dir.mkdir()
         return write_mpk(build_dir / f"{name}_mpk.tar.gz", {})
 
-    monkeypatch.setattr(recipe, "_run_phase", run_phase)
-    monkeypatch.setattr(recipe, "_compile_encoder", compile_encoder)
-    monkeypatch.setattr(recipe, "audit_mpk", lambda archive, window: None)
+    monkeypatch.setattr(recipe, "quantize_cpu_graph", quantize_cpu_graph)
+    monkeypatch.setattr(recipe, "compile_encoder", compile_encoder)
+    monkeypatch.setattr(recipe, "audit_mpk", lambda archive, window: audited.append(window))
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
-    output_dir = tmp_path / "output"
+    converted, output_dir = write_conversion_outputs(tmp_path / "converted", model_dir), tmp_path / "output"
+    converted_files = sorted(path.name for path in (tmp_path / "converted").iterdir())
 
-    archive = recipe.compile_model(tmp_path / "weights.pth", output_dir, profile_id)
+    archive = recipe.compile_model(converted, output_dir, profile_id)
 
     assert archive == output_dir / "model" / f"{recipe.MODEL_ID}_{profile_id}_mpk.tar.gz"
-    assert phases == [(recipe._export_phase, tmp_path / "weights.pth", recipe.Window(10, 2, 2))]
+    assert compiled == [converted["model.onnx"]] and audited == [recipe.WINDOW]
+    assert quantized == [("predictor.onnx", "predictor_cpu_int8.onnx"), ("joiner.onnx", "joiner_cpu_int8.onnx")]
+    # Each --model is a fetched conversion output, which the next build profile reads again.
+    assert sorted(path.name for path in (tmp_path / "converted").iterdir()) == converted_files
     manifest = validate_compile_outputs(
         output_dir / "compile-outputs.json",
         output_dir,
@@ -437,67 +388,30 @@ def test_recipe_writes_the_package_of_each_declared_build_profile(tmp_path, load
     assert sorted(item["path"] for item in manifest["runtime_files"]) == sorted(
         f"model/{filename}" for filename in recipe.RUNTIME_FILES
     )
+    for name in recipe.SURGERY_RUNTIME_FILES:
+        assert (output_dir / "model" / name).read_bytes() == converted[name].read_bytes()
     notice = (output_dir / "model" / recipe.NOTICE_FILE).read_text()
     assert "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3" in notice and "{" not in notice
     assert sorted(path.name for path in output_dir.iterdir()) == ["compile-outputs.json", "model"]
 
 
-def test_recipe_rejects_an_undeclared_build_profile(tmp_path, load_script):
+def test_a_failed_cpu_graph_quantization_stops_before_the_compile_and_leaves_no_output(
+    tmp_path, model_dir, load_script, monkeypatch
+):
     recipe = load_script("compile")
+    compiled = []
 
-    with pytest.raises(ValidationError, match="unknown build profile: w32a32"):
-        recipe.compile_model(tmp_path / "weights.pth", tmp_path / "output", "w32a32")
+    def quantize_cpu_graph(graph, int8_graph):
+        raise RuntimeError(f"cannot quantize {graph.name}")
 
+    monkeypatch.setattr(recipe, "quantize_cpu_graph", quantize_cpu_graph)
+    monkeypatch.setattr(recipe, "compile_encoder", lambda *arguments: compiled.append(arguments))
+    converted, output_dir = write_conversion_outputs(tmp_path / "converted", model_dir), tmp_path / "output"
 
-@pytest.mark.parametrize(
-    ("change", "error"),
-    [
-        (None, None),
-        ("invocation", "one invocation named after it"),
-        ("suffix", "must be the verified weights.pth"),
-        ("missing", "model does not exist"),
-    ],
-)
-def test_command_line_accepts_only_what_the_runner_passes(tmp_path, load_script, capsys, change, error):
-    recipe = load_script("compile")
-    source = tmp_path / ("model.onnx" if change == "suffix" else "weights.pth")
-    if change != "missing":
-        source.write_bytes(b"checkpoint")
-    invocation = "other" if change == "invocation" else "w8a16"
-    argv = ["--model", str(source), "--output-dir", str(tmp_path / "out"), "--build-profile", "w8a16"]
-    argv += ["--compile-invocation", invocation]
+    with pytest.raises(RuntimeError, match="cannot quantize predictor.onnx"):
+        recipe.compile_model(converted, output_dir, "w8a16")
 
-    if error is None:
-        args = recipe.parse_arguments(argv)
-        assert (args.model, args.output_dir, args.build_profile) == (source.resolve(), tmp_path / "out", "w8a16")
-    else:
-        with pytest.raises(SystemExit):
-            recipe.parse_arguments(argv)
-        assert error in capsys.readouterr().err
-
-
-@pytest.mark.parametrize("changed_file", ["performance.py", "accuracy.py"])
-def test_benchmark_script_changes_do_not_recompile(tmp_path, model_dir, changed_file):
-    root = model_dir.parents[1]
-    for name in ("schemas", "taxonomies", "datasets", "deps"):
-        shutil.copytree(root / name, tmp_path / name)
-    target = tmp_path / "models" / model_dir.name
-    shutil.copytree(model_dir, target)
-    for name in COMPILE_TOOLING:
-        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(root / name, tmp_path / name)
-    conversion = conversion_fingerprint(tmp_path, load_model(target))
-    selected = {model_dir.name: {"conversion_fingerprint": conversion, "sha256": "a" * 64}}
-
-    def compiled():
-        return compile_fingerprint(tmp_path, model_dir.name, "w8a16", "w8a16", "test", conversion_sources=selected)
-
-    before = compiled()
-
-    with (target / "scripts" / changed_file).open("a", encoding="utf-8") as script:
-        script.write("\n# changed\n")
-
-    assert compiled() == before
+    assert compiled == [] and not output_dir.exists()
 
 
 def test_compiled_package_holds_the_encoder_and_its_runtime_files(compiled):

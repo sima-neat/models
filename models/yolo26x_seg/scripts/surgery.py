@@ -1,10 +1,11 @@
-"""Cut YOLO26x-seg at its raw one-to-one Segment heads and mask prototypes, before the in-graph decode and TopK."""
+"""Cut YOLO26x-seg at its raw one-to-one Segment heads and mask prototypes for convert.py."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
 import onnx
+from model_utils.onnx_graph import finalize_graph, prune, rename_value, shapes
 
 IMAGE_SIZE = 640
 CLASS_COUNT = 80
@@ -39,62 +40,40 @@ OUTPUT_SHAPES = {
 OUTPUTS = list(OUTPUT_SHAPES)
 
 
-def _require(condition, message):
+def _require(condition: bool, message: str) -> None:
     if not condition:
         raise ValueError(f"Unsupported YOLO26x-seg graph: {message}")
 
 
-def _shapes(values) -> dict[str, list[int]]:
-    return {value.name: [dimension.dim_value for dimension in value.type.tensor_type.shape.dim] for value in values}
-
-
-def _rename_value(model: onnx.ModelProto, old: str, new: str) -> None:
-    for node in model.graph.node:
-        for values in (node.input, node.output):
-            for index, value in enumerate(values):
-                if value == old:
-                    values[index] = new
-
-
-def _prune(model: onnx.ModelProto) -> None:
-    """Drop nodes and initializers that no longer reach a graph output."""
-    needed = {value.name for value in model.graph.output}
-    kept = []
-    for node in reversed(model.graph.node):
-        if any(name in needed for name in node.output):
-            kept.append(node)
-            needed.update(node.input)
-    del model.graph.node[:]
-    model.graph.node.extend(reversed(kept))
-    initializers = [value for value in model.graph.initializer if value.name in needed]
-    del model.graph.initializer[:]
-    model.graph.initializer.extend(initializers)
-
-
 def prepare_model(source: Path, output_dir: Path) -> Path:
     output_dir.mkdir(parents=True, exist_ok=True)
+
     model = onnx.load(source)
     onnx.checker.check_model(model)
-    _require(_shapes(model.graph.input) == {INPUT: INPUT_SHAPE}, f"inputs {_shapes(model.graph.input)}")
-    _require(_shapes(model.graph.output) == SOURCE_OUTPUT_SHAPES, f"outputs {_shapes(model.graph.output)}")
+    _require(shapes(model.graph.input) == {INPUT: INPUT_SHAPE}, f"inputs {shapes(model.graph.input)}")
+    _require(shapes(model.graph.output) == SOURCE_OUTPUT_SHAPES, f"outputs {shapes(model.graph.output)}")
+
+    cut_at_raw_heads(model)
+    model = finalize_graph(model)
+
+    path = output_dir / "yolo26x_seg_heads.onnx"
+    onnx.save(model, path)
+
+    return path
+
+
+def cut_at_raw_heads(model: onnx.ModelProto) -> None:
     producers = {name: node for node in model.graph.node for name in node.output}
     for name, head in HEADS.items():
         _require(head in producers and producers[head].op_type == "Conv", f"no Conv produces {head}")
-        _rename_value(model, head, name)
+        rename_value(model, head, name)
+
     # The exported prototype output is already raw: the SiLU (Mul) closing the Proto module.
     _require(PROTO in producers and producers[PROTO].op_type == "Mul", f"no SiLU Mul produces {PROTO}")
-    _rename_value(model, PROTO, "mask_proto")
+    rename_value(model, PROTO, "mask_proto")
+
     del model.graph.output[:]
     model.graph.output.extend(
         onnx.helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape) for name, shape in OUTPUT_SHAPES.items()
     )
-    _prune(model)
-    # convert.py folds the export with onnxsim; the kept graph must hold no static-value computation.
-    unfolded = sorted({node.op_type for node in model.graph.node} & {"Constant", "Shape"})
-    _require(not unfolded, f"heads still depend on {unfolded} nodes; fold the source with onnxsim first")
-    del model.graph.value_info[:]
-    model = onnx.shape_inference.infer_shapes(model, strict_mode=True)
-    onnx.checker.check_model(model, full_check=True)
-    path = output_dir / "yolo26x_seg_heads.onnx"
-    onnx.save(model, path)
-    return path
+    prune(model)
