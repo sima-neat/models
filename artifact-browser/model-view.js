@@ -56,7 +56,7 @@ function originalModelLink(input = {}) {
 function paperLink(paperUrl) {
   const url = trustedHttpsUrl(paperUrl);
   if (!url) return "";
-  const label = "Open research paper";
+  const label = "Open research paper or technical report";
   return `<a class="paper-link" href="${escapeHtml(url.href)}" target="_blank" rel="noreferrer" aria-label="${label}" data-tooltip="${label}">${icons.paper}</a>`;
 }
 

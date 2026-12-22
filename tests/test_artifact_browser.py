@@ -1527,7 +1527,7 @@ def test_model_page_links_the_research_paper_model_yaml_names() -> None:
     assert '${paperLink(variant.paperUrl)}${sourceUrl ? `<a class="model-source-link"' in script
     assert "const url = trustedHttpsUrl(paperUrl);" in paper_link
     assert 'if (!url) return "";' in paper_link
-    assert 'const label = "Open research paper";' in paper_link
+    assert 'const label = "Open research paper or technical report";' in paper_link
     assert 'target="_blank" rel="noreferrer"' in paper_link
     assert 'data-tooltip="${label}"' in paper_link
     assert "${icons.paper}" in paper_link

@@ -67,7 +67,7 @@ test('a model with a paper links it from its page', async () => {
   assert.equal(variant.paperUrl, PAPER);
   assert.ok(link.includes(`href="${PAPER}"`));
   assert.ok(link.includes('target="_blank"'));
-  assert.ok(link.includes('data-tooltip="Open research paper"'));
+  assert.ok(link.includes('data-tooltip="Open research paper or technical report"'));
   assert.match(link, /<svg .*<\/svg>/);
 });
 
