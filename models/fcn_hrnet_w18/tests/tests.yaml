@@ -2,6 +2,7 @@ conversion:
   run_tests: true
 compile:
   run_tests: true
+# Modalix measurements from CI run 51151748017; shared regression limits apply.
 accuracy:
   run_tests: true
   expected:
@@ -15,6 +16,6 @@ performance:
   run_tests: true
   expected:
     w16a16:
-      throughput_fps: 97.5
+      throughput_fps: 97.8
     w8a8:
-      throughput_fps: 308.3
+      throughput_fps: 308.2

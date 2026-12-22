@@ -82,7 +82,7 @@ reference_metrics:
 - origin: baseline
   script: scripts/baseline_accuracy.py
   dataset: {id: ade20k, split: val}
-  conditions: FP32 ONNX on ONNX Runtime CPU with host OpenCV preprocessing; each image stretched to 512x512, ImageNet-normalized; single scale; 2000 images
+  conditions: FP32 ONNX Runtime, 2000 samples, 512x512 OpenCV bilinear stretch, ImageNet-normalized; single scale; logits interpolated bilinearly to 1280x720 before argmax, then nearest-neighbor to each label map
   metrics: {miou: 0.4112}
 - source: https://github.com/open-mmlab/mmsegmentation/blob/b040e147adfa027bbc071b624bedf0ae84dfc922/configs/hrnet/README.md
   dataset: {id: ade20k, split: val}

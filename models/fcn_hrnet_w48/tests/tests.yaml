@@ -2,12 +2,13 @@ conversion:
   run_tests: true
 compile:
   run_tests: true
+# Modalix measurements from CI run 51151748017; shared regression limits apply.
 accuracy:
   run_tests: true
   expected:
     w16a16:
       ade20k-val:
-        miou: 0.4115
+        miou: 0.4114
     w8a8:
       ade20k-val:
         miou: 0.4097
