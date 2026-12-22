@@ -123,8 +123,8 @@ the introduction says, and check the change against every requirement they state
 - **Paper.** For a new model or a change to `upstream`, open `upstream.paper_url` and
   confirm that it resolves, comes from the original authors, and meets the rule for
   [paper links](../../../docs/metadata-schema.md#paper-links). When the field is
-  absent, search the authors' repository, model card, and publications for an official paper.
-  Report a missing or incorrect paper link as a finding.
+  absent, search the authors' repository, model card, and publications for an official paper or
+  technical report. Report a missing or incorrect paper link as a finding.
 - **License.** For a new model or a change to the source, weights, license, or packaged
   resources, open the license file at the pinned upstream revision and the model card. Check
   the terms for each resource the package ships. `license.spdx` names the weights' license,
