@@ -15,7 +15,6 @@ import numpy as np
 import onnxruntime as ort
 from afe.apis.defines import InputName, gen2_target
 from afe.apis.loaded_net import load_model
-from afe.apis.model import L2CachingMode
 from afe.core.utils import convert_data_generator_to_iterable
 from afe.load.importers.general_importer import onnx_source
 from calibration import fidelity_samples, prepare_calibration_data
@@ -82,14 +81,7 @@ def compile_model(
         compared = fidelity_pairs(source, quantized, fidelity_samples(fidelity_dataset))
         write_fidelity_report(MODEL_DIR, profile_id, compared, output_dir, reference=REFERENCE)
 
-        quantized.compile(
-            output_path=str(build_dir / "mpk"),
-            batch_size=1,
-            compress=True,
-            log_level=compiler_log_level(),
-            tessellate_parameters=None,
-            l2_caching_mode=L2CachingMode.NONE,
-        )
+        quantized.compile(output_path=str(build_dir / "mpk"), log_level=compiler_log_level())
 
         compiled = find_one_mpk(build_dir / "mpk")
         # The whole network on one MLA segment, with no host code, and the converted graph's float32 interface.
