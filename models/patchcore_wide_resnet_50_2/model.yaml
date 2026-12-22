@@ -16,8 +16,8 @@ license:
 
 # The network is the patch feature extractor of anomalib's PatchCore: the layer2 and layer3 maps of Wide ResNet-50-2,
 # each averaged over a 3x3 neighbourhood, with layer3 upsampled to layer2's 28x28 grid and the two concatenated. The
-# weights are torchvision's IMAGENET1K_V1, which the patchcore-anomaly-detector example in sima-neat/apps names;
-# timm's tv_in1k file is byte for byte that release (wide_resnet50_2-95faca4d.pth).
+# weights are torchvision's IMAGENET1K_V1, which the patchcore-anomaly-detector example in sima-neat/apps names, and
+# timm's tv_in1k file holds the same tensors as that release (wide_resnet50_2-95faca4d.pth).
 upstream:
   repository: https://huggingface.co/timm/wide_resnet50_2.tv_in1k
   revision: 343c5fa59ca8a131e0cdf42144a641b36a0387c2
