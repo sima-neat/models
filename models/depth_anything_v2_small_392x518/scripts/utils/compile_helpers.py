@@ -1,31 +1,11 @@
-"""Check the compiled MPK interface and annotate or inspect ONNX precision marks for compile.py and quantize.py."""
+"""Annotate and inspect ONNX precision marks for compile.py and quantize.py."""
 
 from __future__ import annotations
 
-import math
 from collections import defaultdict
-from pathlib import Path
 
 import onnx
-from model_utils.compile import read_mpk_manifest
 from onnx import helper
-from surgery import INPUT, INPUT_SHAPE, OUTPUT_SHAPE
-
-
-def audit_mpk(archive: Path) -> None:
-    """Require one MLA segment, I/O transforms, and the full-resolution float32 depth output."""
-    names, manifest = read_mpk_manifest(archive)
-    plugins = sorted(manifest["plugins"], key=lambda plugin: plugin["sequence"])
-    processors = [str(plugin.get("processor", "")).upper() for plugin in plugins]
-    if processors.count("MLA") != 1 or set(processors) - {"MLA", "EV74"}:
-        raise RuntimeError(f"expected one MLA segment and I/O transforms, found {processors}")
-    if len([name for name in names if name.endswith(".elf")]) != 1 or any(".so" in name for name in names):
-        raise RuntimeError("expected one ELF without host-compute libraries")
-    input_bytes = math.prod(INPUT_SHAPE) * 4
-    if [(value["name"], value["size"]) for value in manifest["input_nodes"]] != [(INPUT, input_bytes)]:
-        raise RuntimeError("unexpected MPK image input")
-    if [value["size"] for value in plugins[-1]["output_nodes"]] != [math.prod(OUTPUT_SHAPE) * 4]:
-        raise RuntimeError("expected one float32 depth map")
 
 
 def boundary_precision_marks(model: onnx.ModelProto, selected: set[str], layout_ops: set[str]) -> dict[str, str]:

@@ -26,7 +26,7 @@ LAYOUT = {"Reshape", "Transpose", "Slice", "Gather", "Concat", "Squeeze", "Ident
 def quantization_config(parameters: dict[str, Any]) -> QuantizationParams:
     """The compiler's activation and weight formats for the model. Only INT8 activations calibrate."""
     from afe.apis.defines import (
-        CalibrationMethod,
+        MinMaxMethod,
         QuantizationParams,
         SkipCalibration,
         bfloat16_scheme,
@@ -35,8 +35,10 @@ def quantization_config(parameters: dict[str, Any]) -> QuantizationParams:
 
     precision = parameters["precision"]
     if precision == "w8a8":
+        # The first backbone layers' ranges vary widely, and mse clips them: on the same calibration images it scores
+        # AbsRel 0.0596 on NYU Depth V2 where min-max scores 0.0576.
         return QuantizationParams(
-            calibration_method=CalibrationMethod.from_str("mse"),
+            calibration_method=MinMaxMethod(),
             activation_quantization_scheme=quantization_scheme(asymmetric=True, per_channel=False, bits=8),
             weight_quantization_scheme=quantization_scheme(asymmetric=False, per_channel=True, bits=8),
             per_token_quant=False,

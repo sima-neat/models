@@ -20,6 +20,7 @@ from afe.load.importers.general_importer import onnx_source
 from calibration import HEIGHT, WIDTH, fidelity_samples, prepare_calibration_data
 from model_registry.model import load_model as load_metadata
 from model_utils.compile import (
+    audit_float32_single_mla_mpk,
     compiler_log_level,
     component_parameters,
     find_one_mpk,
@@ -30,7 +31,8 @@ from model_utils.fidelity import measure_fidelity
 from quantize import apply_mixed_precision, bf16_regions, quantization_config, require_mixed_precision
 from quantize import regions as region_operations
 from sima_utils.data.data_generator import DataGenerator
-from utils.compile_helpers import annotated_precisions, audit_mpk
+from surgery import OUTPUT_SHAPE
+from utils.compile_helpers import annotated_precisions
 
 LOG = logging.getLogger("depth_anything_v2_small_392x518.compile")
 MODEL_DIR = Path(__file__).resolve().parents[1]
@@ -97,7 +99,9 @@ def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path
             raise RuntimeError(f"Model Compiler failed for {model_name}") from error
 
         compiled = find_one_mpk(build_dir / "mpk")
-        audit_mpk(compiled)
+        # INT8 activations end in a dequantization, BF16 ones in a cast to float32.
+        output_kernel = "dequantization_transform" if parameters["precision"] == "w8a8" else "cast_transform"
+        audit_float32_single_mla_mpk(compiled, {input_name: input_shape}, [OUTPUT_SHAPE], output_kernel=output_kernel)
         archive = component_dir / compiled.name
         shutil.copyfile(compiled, archive)
 

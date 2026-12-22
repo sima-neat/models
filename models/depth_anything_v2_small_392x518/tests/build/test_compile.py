@@ -17,7 +17,15 @@ import onnx
 import pytest
 from model_registry.conversion import conversion_outputs
 from model_registry.model import load_model as load_metadata
+from model_utils.compile import audit_float32_single_mla_mpk
 from onnx import helper, numpy_helper
+
+# The last EV74 step of each package: a dequantization after INT8 activations, a cast after BF16 ones.
+OUTPUT_KERNELS = {
+    "w16a16": "cast_transform",
+    "w8a8_mixed": "dequantization_transform",
+    "w8a16": "cast_transform",
+}
 
 
 def _image(width: int, height: int, colour: tuple[int, int, int] = (255, 0, 0)) -> bytes:
@@ -53,27 +61,52 @@ def test_preprocessing_resizes_to_392x518_and_normalizes_with_imagenet_statistic
     np.testing.assert_allclose(result[196, 259], red, atol=1e-5)
 
 
-def test_calibration_takes_the_first_cal_images_from_the_archive(
+def test_preprocessing_clamps_the_bicubic_overshoot_to_the_pixel_range(
+    load_script: Callable[[str], ModuleType],
+) -> None:
+    import cv2
+
+    calibration = load_script("calibration")
+    # Black and white stripes, enlarged: bicubic resizing overshoots both ends at every edge.
+    stripes = np.zeros((96, 128, 3), np.uint8)
+    stripes[:, ::16] = stripes[:, 1::16] = 255
+    ok, encoded = cv2.imencode(".png", stripes)
+    raw = cv2.resize(stripes / np.float32(255), (518, 392), interpolation=cv2.INTER_CUBIC)
+
+    result = calibration.preprocess_image(encoded.tobytes())
+
+    assert ok and raw.min() < -0.01 and raw.max() > 1.01
+    pixels = result * calibration.STD + calibration.MEAN
+    np.testing.assert_allclose(pixels, np.clip(raw, 0, 1), atol=1e-6)
+
+
+def test_calibration_draws_seeded_cal_images_from_the_archive(
     tmp_path: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
     calibration = load_script("calibration")
+    images = {
+        f"nyu_depth_v2/cal/rgb_{index:05d}.jpg": _image(64, 48, (index * 40, 0, 0)) for index in (5, 3, 0, 4, 2, 1)
+    }
     archive = _write_archive(
         tmp_path / "cal.tgz",
         {
-            "nyu_depth_v2/cal/rgb_00009.jpg": _image(64, 48),
-            "nyu_depth_v2/cal/rgb_00002.jpg": _image(64, 48),
+            **images,
+            "nyu_depth_v2/test/rgb_00006.jpg": _image(64, 48),
             "nyu_depth_v2/annotations/depth_cal/sync_depth_00002.png": b"depth",
-            "nyu_depth_v2/cal.txt": b"00009\n00002\n",
+            "nyu_depth_v2/cal.txt": b"00005\n00003\n",
         },
     )
 
-    assert calibration.split_names(archive, "cal") == [
-        "nyu_depth_v2/cal/rgb_00002.jpg",
-        "nyu_depth_v2/cal/rgb_00009.jpg",
-    ]
-    assert calibration.prepare_calibration_data(archive, 1).shape == (1, 392, 518, 3)
-    with pytest.raises(ValueError, match="cannot take 3 calibration images from 2"):
-        calibration.prepare_calibration_data(archive, 3)
+    names = calibration.calibration_names(archive, 4)
+    batch = calibration.prepare_calibration_data(archive, 4)
+
+    assert [int(Path(name).stem.removeprefix("rgb_")) for name in names] == [3, 1, 0, 2]
+    assert batch.shape == (4, 392, 518, 3)
+    # One image per name, in the order drawn.
+    red = batch[:, 196, 259, 0] * calibration.STD[0] + calibration.MEAN[0]
+    np.testing.assert_allclose(red * 255, [120, 40, 0, 80], atol=0.5)
+    with pytest.raises(ValueError, match="cannot take 7 calibration images from 6"):
+        calibration.prepare_calibration_data(archive, 7)
 
 
 def test_fidelity_selection_is_the_declared_seeded_sample(
@@ -153,12 +186,12 @@ def test_only_int8_activations_need_calibration(load_script, monkeypatch, profil
     monkeypatch.setattr(defines, "bfloat16_scheme", lambda: "bf16")
     monkeypatch.setattr(defines, "quantization_scheme", lambda **kwargs: kwargs)
     monkeypatch.setattr(defines, "SkipCalibration", lambda: "skip")
-    monkeypatch.setattr(defines, "CalibrationMethod", SimpleNamespace(from_str=lambda name: name))
+    monkeypatch.setattr(defines, "MinMaxMethod", lambda: "min-max")
     parameters = quantize.component_parameters(quantize.MODEL_DIR, profile_id, quantize.COMPONENT_ID)
 
     config = quantize.quantization_config(parameters)
 
-    assert config.calibration_method == ("mse" if profile_id == "w8a8_mixed" else "skip")
+    assert config.calibration_method == ("min-max" if profile_id == "w8a8_mixed" else "skip")
     assert ("calibration_samples" in parameters) == (profile_id == "w8a8_mixed")
     assert config.per_token_quant == (profile_id == "w8a16")
     assert config.activation_quantization_scheme == (
@@ -268,7 +301,9 @@ def test_compile_model_quantizes_and_compiles_the_profile_graph(
     monkeypatch.setattr(recipe, "InputName", str)
     monkeypatch.setattr(recipe, "DataGenerator", dict)
     monkeypatch.setattr(recipe, "convert_data_generator_to_iterable", lambda generator: generator)
-    monkeypatch.setattr(recipe, "audit_mpk", lambda archive: seen.setdefault("audited", archive))
+    monkeypatch.setattr(
+        recipe, "audit_float32_single_mla_mpk", lambda *args, **kwargs: seen.update(audit=(args, kwargs))
+    )
     monkeypatch.setattr(recipe, "region_operations", boundary_quantize.regions)
     monkeypatch.setattr(
         recipe, "require_mixed_precision", lambda model, marks, regions: seen.update(checked=(marks, regions))
@@ -278,8 +313,11 @@ def test_compile_model_quantizes_and_compiles_the_profile_graph(
 
     assert archive == tmp_path / f"build/model/depth_anything_v2_small_392x518_{profile_id}_mpk.tar.gz"
     # The audited MPK, compiled in a temporary directory, is the only file published.
-    assert seen["audited"].name == archive.name and seen["audited"].parent.name == "mpk"
-    assert not seen["audited"].exists() and archive.read_bytes() == b"mpk"
+    (audited, *interface), audit_options = seen["audit"]
+    assert audited.name == archive.name and audited.parent.name == "mpk"
+    assert not audited.exists() and archive.read_bytes() == b"mpk"
+    assert interface == [{"pixel_values": (1, 3, 392, 518)}, [recipe.OUTPUT_SHAPE]]
+    assert audit_options == {"output_kernel": OUTPUT_KERNELS[profile_id]}
     assert list((tmp_path / "build").rglob("*")) == [archive.parent, archive]
     assert seen["importer"] == ({"pixel_values": (1, 3, 392, 518)}, {"pixel_values": recipe.ScalarType.float32})
     precision = profile_id.removesuffix("_mixed")
@@ -318,23 +356,21 @@ def _failing_compile(recipe, monkeypatch, tmp_path, stage: str) -> tuple[Path, d
             for name in names:
                 (Path(output_path) / name).write_bytes(b"mpk")
 
-    def audit(archive):
-        raise RuntimeError("expected one float32 depth map")
+    def audit(*args, **kwargs):
+        if stage == "audit":
+            raise RuntimeError("MPK output interface mismatch")
 
     monkeypatch.setattr(recipe, "onnx_source", lambda path, shapes, types: "importer")
     monkeypatch.setattr(recipe, "load_model", lambda imported, target: Loaded())
     monkeypatch.setattr(recipe, "quantization_config", lambda parameters: "config")
-    if stage != "audit":
-        monkeypatch.setattr(recipe, "audit_mpk", lambda archive: None)
-    else:
-        monkeypatch.setattr(recipe, "audit_mpk", audit)
+    monkeypatch.setattr(recipe, "audit_float32_single_mla_mpk", audit)
     return source, calls
 
 
 @pytest.mark.parametrize(
     ("stage", "error", "message"),
     [
-        ("audit", RuntimeError, "expected one float32 depth map"),
+        ("audit", RuntimeError, "MPK output interface mismatch"),
         ("find", RuntimeError, "expected one MPK"),
         ("compile", RuntimeError, "Model Compiler failed for depth_anything_v2_small_392x518_w16a16"),
     ],
@@ -638,7 +674,13 @@ def test_compiled_package_keeps_the_full_resolution_depth_map_and_its_declared_f
     declared = load_metadata(model_dir)["numerical_fidelity"]
     fidelity = json.loads((compiled / "fidelity.json").read_text(encoding="utf-8"))
 
-    load_script("compile").audit_mpk(archive)
+    surgery = load_script("surgery")
+    audit_float32_single_mla_mpk(
+        archive,
+        {surgery.INPUT: surgery.INPUT_SHAPE},
+        [surgery.OUTPUT_SHAPE],
+        output_kernel=OUTPUT_KERNELS[build_profile],
+    )
     assert (fidelity["model_id"], fidelity["build_profile_id"], fidelity["status"]) == (
         model_dir.name,
         build_profile,
