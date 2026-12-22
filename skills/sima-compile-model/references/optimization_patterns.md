@@ -167,6 +167,31 @@
   indivisible shapes, fan-out, or convolution folding that changes padding,
   grouping, dilation, or boundary behavior.
 
+## `sequential-shift-stack`
+
+- **Match:** Many shifted copies of one feature map, each used once, such as a stereo cost
+  volume that multiplies the left features with the right features moved by every disparity.
+  The shifts are constant and evenly spaced.
+- **Rewrite:** Make each copy from the one before it with a depthwise convolution whose
+  kernel is one-hot, so it moves the features by one step and fills with zeros:
+
+  ```text
+  shifted[0] = right
+  shifted[d] = Conv(shifted[d-1], kernel=[1,0,0], pads=[0,1,0,1], group=C)
+  ```
+
+  Do not slice every copy from one padded tensor. The Model Compiler runs all slices of a
+  tensor right after it, so all copies exist at once, and those that do not fit on chip go
+  through DRAM. A `DEBUG` compile log lists each tensor's `live_range` and whether it is in
+  `L1`, `L2` or `DRAM`. For 48 shifts of a `[1,24,136,240]` tensor in LightStereo-S
+  `w8a8_mixed`, a DevKit ran 72.4 FPS with two slices and a `Concat` per shift, 73.3 FPS with
+  one slice per shift, and 86.9 FPS with the convolutions. LightStereo-M rose from 66.4 to
+  78.6 FPS and LightStereo-L from 46.0 to 51.4 FPS.
+- **Guards:** The zero fill must match the original's border. In INT8 every step can round
+  again, so compare task accuracy. The `w8a8_mixed` loss against FP32 went from 4.5% to 5.2%
+  for LightStereo-S, 4.0% to 3.9% for M and 4.3% to 4.5% for L. The `w16a16` accuracy of S
+  and M did not change.
+
 ## `finite-domain-subgraph-externalization`
 
 - **Match:** Timestep, RoPE, schedule, or similar deterministic preprocessing
