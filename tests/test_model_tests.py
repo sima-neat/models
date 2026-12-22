@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -13,6 +14,8 @@ import yaml
 from model_registry.errors import ValidationError
 from model_registry.model_tests import (
     accuracy_sample_shortfalls,
+    baseline_exceedances,
+    baseline_shortfalls,
     measured_shortfalls,
     require_reference_accuracy,
     validate_model_tests,
@@ -362,7 +365,7 @@ def test_sample_check_leaves_window_exclusions_to_the_deployment() -> None:
     result = {"evaluated_samples": 1999, "available_samples": 2939, "details": {"longer_than_window": 1}}
     report = {"datasets": {"librispeech-val": result}}
 
-    assert accuracy_sample_shortfalls(ROOT / "models/whisper_small", report) == []
+    assert accuracy_sample_shortfalls(ROOT / "models/whisper_large_v3_turbo", report) == []
 
 
 ACCURACY_MODEL = {
@@ -740,3 +743,374 @@ def test_performance_expectations_follow_the_models_scope(model_dir, model, valu
     else:
         with pytest.raises(ValidationError, match=error):
             validate_model_tests(model_dir, model, schema)
+
+
+def test_baseline_limit_applies_only_to_the_primary_metric():
+    model = {
+        "components": [{"interface": {"format": "onnx"}}],
+        "accuracy": {
+            "datasets": {"val": {"id": "coco", "variant": "val", "required_metrics": ["coco_map", "coco_ap_small"]}}
+        },
+        "reference_metrics": [_reference("baseline", "val", coco_map=0.5, coco_ap_small=0.3)],
+    }
+    metrics = {"coco_map": 0.46, "coco_ap_small": 0.20}
+    report = {"datasets": {"val": {"metrics": metrics}}}
+    assert not baseline_shortfalls(model, report)
+    metrics["coco_map"] = 0.45
+    assert "gap 10.00%, limit 8%" in baseline_shortfalls(model, report)[0]
+    model["reference_metrics"] = [_reference("published", "val", coco_map=0.5)]
+    assert baseline_shortfalls(model, report) == ["val: missing measured baseline"]
+    model["reference_metrics"] = [_reference("baseline", "val", accuracy_gate=False, coco_map=0.5)]
+    assert baseline_shortfalls(model, report) == []
+
+
+def test_reused_report_checks_disabled_accuracy_but_never_uses_pending_package(tmp_path):
+    check = runpy.run_path(str(ROOT / "scripts/check_onnx_regressions.py"))["check_profiles"]
+    directory = tmp_path / "models" / "demo"
+    accuracy_model_dir(directory, {}, [_reference("baseline", "val", epe=0.59)])
+    model = yaml.safe_load((directory / "model.yaml").read_text())
+    model["accuracy"]["datasets"] = [{"id": "coco", "variant": "val"}]
+    (directory / "model.yaml").write_text(yaml.safe_dump(model))
+    (directory / "tests/tests.yaml").write_text("accuracy: {run_tests: false, skip_reason: awaiting investigation}")
+    (tmp_path / "schemas").symlink_to(ROOT / "schemas", target_is_directory=True)
+    (tmp_path / "datasets").mkdir()
+    (tmp_path / "datasets/coco.yaml").write_text("name: Demo\nrequired_metrics: {image_classification: [epe]}")
+    catalog = {
+        "models": [
+            {
+                "id": "demo",
+                "packages": [{"build_profile_id": "w8a8"}],
+                "benchmark_fingerprints": {"w8a8": {"accuracy": "abc"}},
+            }
+        ]
+    }
+    report = {
+        "stage": "accuracy",
+        "datasets": {"coco-val": {"metrics": {"epe": 0.67}, "evaluated_samples": 10, "available_samples": 10}},
+    }
+
+    def read(url):
+        if url.endswith("/test-results"):
+            return {"test_results": [{"suite": "accuracy", "name": "model", "status": "skipped", "summary": report}]}
+        assert "fingerprint=abc" in url
+        return {"run": {"id": "saved", "run_fingerprint": "abc", "status": "completed"}}
+
+    scope = [("demo", "w8a8")]
+    issues, warnings = check(tmp_path, scope, catalog, read, "")
+    assert warnings == []
+    assert any("disabled: awaiting investigation" in message for message in issues)
+    assert any("missing expectations" in message for message in issues)
+    assert any("epe 0.67 vs baseline 0.59, gap 13.56%, limit 8%" in message for message in issues)
+    catalog["pending_builds"] = [
+        {"model_id": "demo", "build_profile_id": "w8a8", "component_ids": ["model"], "compile_fingerprint": "new"}
+    ]
+    pending_issues, _ = check(tmp_path, scope, catalog, pytest.fail, "")
+    assert any("pending" in message for message in pending_issues)
+
+
+def test_pending_target_fails_only_its_profile(model_dir):
+    model = {
+        "tasks": ["image_classification"],
+        "components": [{"id": "model"}],
+        "build_profiles": [{"id": "w8a8"}, {"id": "w16a16"}],
+        "performance": {},
+    }
+    tests = model_dir / "tests"
+    (tests / "build").mkdir()
+    (tests / "build/test_compile.py").touch()
+    config = yaml.safe_load(PERFORMANCE_EXPECTED)
+    config["compile"] = {"run_tests": True}
+    config["performance"]["pending"] = {"w16a16": "Awaiting new timing #123"}
+    (tests / "tests.yaml").write_text(yaml.safe_dump(config))
+    schema = ROOT / "schemas/model-tests.schema.json"
+    validate_model_tests(model_dir, model, schema)
+    report = {"metrics": {"throughput_fps": 100}}
+    assert not measured_shortfalls(model_dir, "performance", "w8a8", report)
+    assert "Awaiting new timing #123" in measured_shortfalls(model_dir, "performance", "w16a16", report)[0]
+    config["performance"]["pending"]["w8a8"] = "Already measured #123"
+    (tests / "tests.yaml").write_text(yaml.safe_dump(config))
+    with pytest.raises(ValidationError, match="without expectations"):
+        validate_model_tests(model_dir, model, schema)
+
+
+def test_baseline_exceedances_flag_higher_and_lower_metrics_better_than_fp32() -> None:
+    higher_model = {
+        "components": [{"interface": {"format": "onnx"}}],
+        "accuracy": {"datasets": {"val": {"id": "coco", "variant": "val", "required_metrics": ["coco_map"]}}},
+        "reference_metrics": [_reference("baseline", "val", coco_map=0.50)],
+    }
+    assert not baseline_exceedances(higher_model, {"datasets": {"val": {"metrics": {"coco_map": 0.50}}}})
+    assert not baseline_exceedances(higher_model, {"datasets": {"val": {"metrics": {"coco_map": 0.49}}}})
+    assert baseline_exceedances(higher_model, {"datasets": {"val": {"metrics": {"coco_map": 0.505}}}}) == [
+        "val: coco_map 0.505 is better (above) than FP32 baseline 0.5 by +1.00%"
+    ]
+
+    lower_model = {
+        "components": [{"interface": {"format": "onnx"}}],
+        "accuracy": {"datasets": {"val": {"id": "coco", "variant": "val", "required_metrics": ["abs_rel"]}}},
+        "reference_metrics": [_reference("baseline", "val", abs_rel=0.08)],
+    }
+    assert not baseline_exceedances(lower_model, {"datasets": {"val": {"metrics": {"abs_rel": 0.08}}}})
+    assert not baseline_exceedances(lower_model, {"datasets": {"val": {"metrics": {"abs_rel": 0.081}}}})
+    assert baseline_exceedances(lower_model, {"datasets": {"val": {"metrics": {"abs_rel": 0.0792}}}}) == [
+        "val: abs_rel 0.0792 is better (below) than FP32 baseline 0.08 by +1.00%"
+    ]
+
+
+def test_check_profiles_flags_better_and_worse_than_fp32_across_all_variants(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = runpy.run_path(str(ROOT / "scripts/check_onnx_regressions.py"))
+    check = module["check_profiles"]
+    active_onnx_profiles = module["active_onnx_profiles"]
+    directory = tmp_path / "models" / "demo"
+    (directory / "tests" / "build").mkdir(parents=True)
+    (directory / "tests" / "benchmark").mkdir(parents=True)
+    (directory / "tests" / "build" / "test_compile.py").touch()
+    (directory / "tests" / "benchmark" / "test_accuracy.py").touch()
+
+    model = {
+        "architecture": "demo",
+        "tasks": ["image_classification"],
+        "compilation": {"format": "onnx", "source": "conversion"},
+        "build_profiles": {
+            "w16a16": {"components": {"model": {"parameters": {"precision": "w16a16"}}}},
+            "w8a16": {"components": {"model": {"parameters": {"precision": "w8a16"}}}},
+            "w8a8_mixed": {"components": {"model": {"parameters": {"precision": "w8a8", "calibration_samples": 20}}}},
+            "w8a8": {"components": {"model": {"parameters": {"precision": "w8a8", "calibration_samples": 20}}}},
+        },
+        "accuracy": {"datasets": [{"id": "coco", "variant": "val"}]},
+        "reference_metrics": [_reference("baseline", "val", coco_map=0.50)],
+    }
+    (directory / "model.yaml").write_text(yaml.safe_dump(model), encoding="utf-8")
+    (directory / "tests" / "tests.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "compile": {"run_tests": True},
+                "accuracy": {
+                    "run_tests": True,
+                    "expected": {
+                        "w16a16": {"coco-val": {"coco_map": 0.50}},
+                        "w8a16": {"coco-val": {"coco_map": 0.49}},
+                        "w8a8_mixed": {"coco-val": {"coco_map": 0.50}},
+                        "w8a8": {"coco-val": {"coco_map": 0.45}},
+                    },
+                },
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "schemas").symlink_to(ROOT / "schemas", target_is_directory=True)
+    (tmp_path / "datasets").mkdir()
+    (tmp_path / "datasets" / "coco.yaml").write_text("name: Demo\nrequired_metrics: {image_classification: [coco_map]}")
+
+    assert active_onnx_profiles(tmp_path) == [
+        ("demo", "w16a16"),
+        ("demo", "w8a16"),
+        ("demo", "w8a8"),
+        ("demo", "w8a8_mixed"),
+    ]
+    # On-demand and non-ONNX models stay out of the ONNX regression scope.
+    on_demand = tmp_path / "models" / "on_demand_demo"
+    on_demand.mkdir()
+    (on_demand / "model.yaml").write_text(yaml.safe_dump({**model, "build-on-demand": True}), encoding="utf-8")
+    hf_dir = tmp_path / "models" / "hf_demo"
+    hf_dir.mkdir()
+    (hf_dir / "model.yaml").write_text(
+        yaml.safe_dump({**model, "compilation": {"format": "huggingface", "source": "conversion"}}),
+        encoding="utf-8",
+    )
+    assert active_onnx_profiles(tmp_path) == [
+        ("demo", "w16a16"),
+        ("demo", "w8a16"),
+        ("demo", "w8a8"),
+        ("demo", "w8a8_mixed"),
+    ]
+
+    catalog = {
+        "models": [
+            {
+                "id": "demo",
+                "packages": [
+                    {"build_profile_id": "w16a16"},
+                    {"build_profile_id": "w8a16"},
+                    {"build_profile_id": "w8a8_mixed"},
+                    {"build_profile_id": "w8a8"},
+                ],
+                "benchmark_fingerprints": {
+                    "w16a16": {"accuracy": "fp_w16a16"},
+                    "w8a16": {"accuracy": "fp_w8a16"},
+                    "w8a8_mixed": {"accuracy": "fp_w8a8_mixed"},
+                    "w8a8": {"accuracy": "fp_w8a8"},
+                },
+            }
+        ]
+    }
+    # +1.60% stays a warning (within 2% allowed gain), +3.00% fails, -10.00% fails, and -2.00% is clean.
+    scores = {"fp_w16a16": 0.508, "fp_w8a16": 0.49, "fp_w8a8_mixed": 0.515, "fp_w8a8": 0.45}
+
+    def read(url: str) -> dict:
+        if url.endswith("/test-results"):
+            fp = url.split("/runs/")[1].split("/")[0]
+            return {
+                "test_results": [
+                    {
+                        "suite": "accuracy",
+                        "name": "model",
+                        "status": "passed",
+                        "summary": {
+                            "stage": "accuracy",
+                            "datasets": {
+                                "coco-val": {
+                                    "metrics": {"coco_map": scores[fp]},
+                                    "evaluated_samples": 100,
+                                    "available_samples": 100,
+                                }
+                            },
+                        },
+                    }
+                ]
+            }
+        fp = url.split("fingerprint=")[1]
+        return {"run": {"id": fp, "run_fingerprint": fp, "status": "completed"}}
+
+    monkeypatch.setitem(module["check_profiles"].__globals__, "replay_tests", lambda *_args: True)
+    issues, warnings = check(
+        tmp_path,
+        [("demo", "w16a16"), ("demo", "w8a16"), ("demo", "w8a8_mixed"), ("demo", "w8a8")],
+        catalog,
+        read,
+        "",
+    )
+    assert warnings == [
+        "demo/w16a16 accuracy coco-val: coco_map 0.508 is better (above) than FP32 baseline 0.5 by +1.60%"
+    ]
+    assert not any("demo/w16a16" in i for i in issues)
+    assert any(
+        "demo/w8a8_mixed accuracy coco-val: coco_map 0.515 is better (above) than FP32 baseline 0.5 by +3.00%" in i
+        for i in issues
+    )
+    assert any("demo/w8a8 accuracy coco-val: coco_map 0.45 vs baseline 0.5, gap 10.00%, limit 8%" in i for i in issues)
+    assert not any("demo/w8a16" in i for i in issues)
+
+
+def test_check_onnx_regressions_replays_failed_reports_and_cli_all_onnx(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = runpy.run_path(str(ROOT / "scripts/check_onnx_regressions.py"))
+    directory = tmp_path / "models" / "demo"
+    (directory / "tests" / "build").mkdir(parents=True)
+    (directory / "tests" / "benchmark").mkdir(parents=True)
+    (directory / "tests" / "build" / "test_compile.py").touch()
+    (directory / "tests" / "benchmark" / "test_performance.py").write_text(
+        "def test_ok(performance, build_profile):\n    assert performance['metrics']['throughput_fps'] >= 100\n",
+        encoding="utf-8",
+    )
+    for name in ("pyproject.toml", "conftest.py"):
+        shutil.copy(ROOT / name, tmp_path / name)
+    (tmp_path / "scripts").mkdir()
+    shutil.copy(RUN_MODEL_TESTS, tmp_path / "scripts" / "run_model_tests.sh")
+    (tmp_path / "schemas").symlink_to(ROOT / "schemas", target_is_directory=True)
+    model = {
+        "architecture": "demo",
+        "tasks": ["image_classification"],
+        "compilation": {"format": "onnx", "source": "conversion"},
+        "build_profiles": {"w8a8": {"components": {"model": {"parameters": {"precision": "w8a8"}}}}},
+        "performance": {},
+    }
+    (directory / "model.yaml").write_text(yaml.safe_dump(model), encoding="utf-8")
+    (directory / "tests" / "tests.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "compile": {"run_tests": True},
+                "performance": {"run_tests": True, "expected": {"w8a8": {"throughput_fps": 100.0}}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    catalog = {
+        "catalog_revision": "a" * 40,
+        "models": [
+            {
+                "id": "demo",
+                "packages": [{"build_profile_id": "w8a8"}],
+                "benchmark_fingerprints": {"w8a8": {"performance": "fp_perf"}},
+            }
+        ],
+    }
+    measured_fps = 120.0
+
+    def fake_read(url: str) -> dict:
+        if "catalogs/current" in url:
+            return {"catalog": catalog, "snapshot": catalog}
+        if url.endswith("/test-results"):
+            return {
+                "test_results": [
+                    {
+                        "suite": "performance",
+                        "name": "model",
+                        "status": "failed",
+                        "summary": {"stage": "performance", "metrics": {"throughput_fps": measured_fps}},
+                    }
+                ]
+            }
+        return {"run": {"id": "perf-run", "run_fingerprint": "fp_perf", "status": "completed"}}
+
+    # Previously failed report that now passes both numerical checks and replayed model tests succeeds.
+    issues, warnings = module["check_profiles"](
+        tmp_path, [("demo", "w8a8")], catalog, fake_read, "https://example.test"
+    )
+    assert issues == [] and warnings == []
+
+    # When the replayed model test fails (fps < 100 while expected is 100), check_profiles flags it even if the
+    # recorded verdict was passed (for example after a test assertion tightens without a new benchmark).
+    measured_fps = 95.0
+    issues, _ = module["check_profiles"](tmp_path, [("demo", "w8a8")], catalog, fake_read, "https://example.test")
+    assert issues == ["demo/w8a8 performance saved report failed the current model tests"]
+
+    def fake_read_previously_passed(url: str) -> dict:
+        payload = fake_read(url)
+        if url.endswith("/test-results"):
+            payload["test_results"][0]["status"] = "passed"
+        return payload
+
+    issues, _ = module["check_profiles"](
+        tmp_path, [("demo", "w8a8")], catalog, fake_read_previously_passed, "https://example.test"
+    )
+    assert issues == ["demo/w8a8 performance saved report failed the current model tests"]
+
+    # CLI --all-onnx writes GITHUB_STEP_SUMMARY and exits non-zero on catalog SHA mismatch or failure.
+    measured_fps = 120.0
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    monkeypatch.setitem(module["main"].__globals__, "read_registry_json_authenticated", fake_read)
+    module["main"](
+        [
+            "--repository",
+            str(tmp_path),
+            "--all-onnx",
+            "--branch",
+            "develop",
+            "--sha",
+            "a" * 40,
+            "--api-url",
+            "https://example.test",
+        ]
+    )
+    assert "ONNX profiles checked: 1. Regression issues: 0. Baseline exceedance notes: 0." in summary.read_text()
+
+    with pytest.raises(SystemExit, match="not " + "b" * 40):
+        module["main"](
+            [
+                "--repository",
+                str(tmp_path),
+                "--all-onnx",
+                "--branch",
+                "develop",
+                "--sha",
+                "b" * 40,
+                "--api-url",
+                "https://example.test",
+            ]
+        )

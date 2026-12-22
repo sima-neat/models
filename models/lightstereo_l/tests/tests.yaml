@@ -3,8 +3,10 @@ conversion:
 compile:
   run_tests: true
 accuracy:
-  run_tests: false
-  skip_reason: On 4,370 Scene Flow pairs, the measured EPE of 0.67176 px exceeds the FP32 baseline of 0.59135 px by 13.60%, above the 8% limit.
+  run_tests: true
+  expected: {}
+  pending:
+    w8a8_mixed: "Scene Flow EPE exceeded the 8% baseline limit. See #1686."
 performance:
   run_tests: true
   expected:

@@ -208,6 +208,7 @@ def test_compile_workflow_has_independent_build_stages() -> None:
         "publish-candidates",
         "benchmark",
         "benchmark-without-compiles",
+        "check-regressions",
         "publish-selection",
         "production-portal",
         "publish-production-model-browser",
@@ -469,6 +470,7 @@ def test_plan_compares_fingerprints_with_the_environment_registry() -> None:
     assert "--force-rebuild-all" in plan["run"]
     assert plan_job["outputs"] == {
         "conversion_sources": "${{ steps.plan.outputs.conversion_sources }}",
+        "regression_profiles": "${{ steps.plan.outputs.regression_profiles }}",
         "compile_count": "${{ steps.plan.outputs.compile_count }}",
         "compile_matrix_artifact": "${{ steps.plan.outputs.compile_matrix_artifact }}",
         "benchmark_count": "${{ steps.plan.outputs.benchmark_count }}",
@@ -876,13 +878,50 @@ def test_catalog_snapshot_publishes_even_when_builds_fail(
 def test_main_publishes_its_selection_after_the_catalog_and_benchmarks(branch, catalog_result, expected) -> None:
     job = load(WORKFLOW)["jobs"]["publish-selection"]
     publish = step(job, "Publish the selection and the platform default")
-    values = {"!cancelled()": True, "github.ref_name": branch, "needs.publish-catalog.result": catalog_result}
+    values = {
+        "!cancelled()": True,
+        "github.ref_name": branch,
+        "needs.publish-catalog.result": catalog_result,
+        "needs.check-regressions.result": "success",
+    }
 
     assert {"publish-catalog", "benchmark", "benchmark-without-compiles"} <= set(job["needs"])
     assert evaluate(job["if"], values) is expected
+    assert not evaluate(job["if"], {**values, "needs.check-regressions.result": "failure"})
     assert job["permissions"]["id-token"] == "write"
     assert "model-registry publish-selection" in publish["run"]
     assert '--git-sha "$GITHUB_SHA"' in publish["run"]
+
+
+@pytest.mark.parametrize(
+    ("plan_result", "catalog_result", "expected"),
+    [
+        ("success", "success", True),
+        ("failure", "success", False),
+        ("success", "skipped", False),
+        ("success", "failure", False),
+    ],
+)
+def test_check_regressions_runs_after_catalog_and_requires_public_read_url(
+    plan_result: str, catalog_result: str, expected: bool
+) -> None:
+    job = load(WORKFLOW)["jobs"]["check-regressions"]
+    check = step(job, "Check new and reused measurements")
+    values = {
+        "!cancelled()": True,
+        "needs.plan.result": plan_result,
+        "needs.publish-catalog.result": catalog_result,
+    }
+
+    assert set(job["needs"]) == {"select", "plan", "publish-catalog", "benchmark", "benchmark-without-compiles"}
+    assert job["permissions"] == {"contents": "read"}
+    assert evaluate(job["if"], values) is expected
+    assert check["env"] == {
+        "REGISTRY_READ_API_URL": "${{ vars.VULCAN_ARTIFACT_REGISTRY_PUBLIC_READ_URL }}",
+        "REGRESSION_PROFILES": "${{ needs.plan.outputs.regression_profiles }}",
+    }
+    assert "scripts/check_onnx_regressions.py" in check["run"]
+    assert "REGISTRY_READ_API_URL:?VULCAN_ARTIFACT_REGISTRY_PUBLIC_READ_URL is required" in check["run"]
 
 
 @pytest.mark.parametrize(
@@ -1389,7 +1428,10 @@ def test_build_publication_runner_and_steps(runner_script: str, runner_environme
     assert "validate-compile-outputs" in verify
     assert "compile-result.json" in verify
     credentials = step(publish, "Configure artifact-registry publisher credentials")
-    assert credentials["with"]["role-to-assume"] == "${{ vars.VULCAN_ARTIFACT_REGISTRY_PUBLISHER_ROLE_ARN }}"
+    assert credentials["with"]["role-to-assume"] == (
+        "${{ github.ref == 'refs/heads/develop' && vars.VULCAN_ARTIFACT_REGISTRY_DEVELOP_PUBLISHER_ROLE_ARN "
+        "|| vars.VULCAN_ARTIFACT_REGISTRY_PUBLISHER_ROLE_ARN }}"
+    )
     assert "model-registry publish" in step(publish, "Publish the complete component set")["run"]
     order = [
         step_index(publish, name)

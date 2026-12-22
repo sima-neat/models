@@ -91,16 +91,21 @@ pipelines. Isolate a step in a separate run before attributing a change to it.
 For detection, compare precision and recall by object size as well as overall
 mAP. A small change in mAP can hide a larger loss on small objects.
 
-Check `tests/tests.yaml` for `run_tests`. A disabled stage gives a `skip_reason`.
+Check `tests/tests.yaml` for `run_tests` and `pending`. A disabled stage gives
+a `skip_reason`, and a profile under `pending` fails its check until comparable
+DevKit measurements are recorded under `expected`.
 For a stage with tests enabled, compare each result with the right number.
 
 - **DevKit regression.** Each accuracy metric can get up to 5% worse than
   that build's expected value. Throughput and `rtfx` can fall by up to 10%.
 - **Reference accuracy.** The first metric in the reference that
   the build expects can get up to 8% worse. For ONNX, the only reference is the
-  measured FP32 baseline on that dataset. Other formats can fall back to a
-  published score for the evaluated split. The check skips entries with
-  `accuracy_gate: false`. The model page shows only measured baselines.
+  measured FP32 baseline on that dataset, and CI also flags a quantized score
+  more than 2% better than the FP32 baseline (noting smaller gains up to 2%) so
+  baseline or preprocessing mismatches are caught before release. Other formats
+  can fall back to a published score for the evaluated split. The check skips
+  entries with `accuracy_gate: false`. The model page shows only measured
+  baselines.
 
 For lower-is-better metrics such as depth error, a rise is a regression.
 A model's performance test can check more,

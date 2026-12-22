@@ -26,6 +26,9 @@ PERFORMANCE_ALLOWED_DROP = 0.10
 # relative to that score. A profile further below fails model-registry validate and its DevKit accuracy test, so
 # model.yaml comments it out.
 ACCURACY_ALLOWED_REFERENCE_DROP = 0.08
+# How far a quantized ONNX build profile's primary accuracy metric may beat its measured FP32 baseline before
+# check_onnx_regressions fails. Smaller gains are still reported as warnings in CI summaries.
+ACCURACY_ALLOWED_BASELINE_GAIN = 0.02
 
 TESTS_DIR = "tests"
 TESTS_FILE = "tests.yaml"
@@ -79,7 +82,10 @@ def measured_shortfalls(model_dir: str | Path, stage: str, profile_id: str, repo
     drop. Accuracy expects values per dataset, named as in model.yaml, and a dataset's measured score also misses
     when it falls below the model's reference score by more than ACCURACY_ALLOWED_REFERENCE_DROP. An ONNX model's
     report also misses when it scored another sample than the live run accepts (accuracy_sample_shortfalls)."""
-    expected = load_model_tests(model_dir)[stage]["expected"].get(profile_id, {})
+    config = load_model_tests(model_dir)[stage]
+    if reason := config.get("pending", {}).get(profile_id):
+        return [f"{profile_id} missing {stage} expectations: {reason}"]
+    expected = config["expected"].get(profile_id, {})
     if not expected:
         return [f"{TESTS_FILE} expects no {stage} values of {profile_id}"]
     if stage == "performance":
@@ -105,16 +111,23 @@ def measured_shortfalls(model_dir: str | Path, stage: str, profile_id: str, repo
     from .model import load_model
 
     model = load_model(model_dir)
+    shortfalls = accuracy_regressions(model, expected, report)
+    for dataset, values in expected.items():
+        metrics = report["datasets"].get(dataset, {}).get("metrics", {})
+        if reference := _reference_shortfall(model, dataset, values, metrics):
+            shortfalls.append(f"{dataset}: {reference}")
+    return shortfalls
+
+
+def accuracy_regressions(model: dict[str, Any], expected: dict[str, Any], report: dict[str, Any]) -> list[str]:
+    """Compare measured accuracy with the previous DevKit results and verify sample counts."""
     measured = report["datasets"]
     shortfalls = []
     for dataset, values in expected.items():
         if dataset not in measured:
             shortfalls.append(f"{dataset} was not evaluated")
             continue
-        metrics = measured[dataset]["metrics"]
-        shortfalls += _shortfalls(f"{dataset}: ", values, metrics, ACCURACY_ALLOWED_DROP)
-        if reference := _reference_shortfall(model, dataset, values, metrics):
-            shortfalls.append(f"{dataset}: {reference}")
+        shortfalls += _shortfalls(f"{dataset}: ", values, measured[dataset]["metrics"], ACCURACY_ALLOWED_DROP)
     if model["components"][0]["interface"]["format"] == "onnx":
         shortfalls += _sample_shortfalls(model, report)
     return shortfalls
@@ -186,7 +199,9 @@ def _reference_shortfall(
     return f"{name} {metrics[name]:g} is {side} the reference {score:g} by more than {drop:.0%}" if side else None
 
 
-def _reference_score(model: dict[str, Any], dataset_name: str, expected: dict[str, float]) -> tuple[str, float] | None:
+def _reference_score(
+    model: dict[str, Any], dataset_name: str, expected: dict[str, float] | list[str]
+) -> tuple[str, float] | None:
     """Use the first baseline metric the build expects on this dataset.
 
     Only non-ONNX formats can fall back to a published score for the evaluated split.
@@ -212,6 +227,57 @@ def _reference_score(model: dict[str, Any], dataset_name: str, expected: dict[st
 
     name = next((name for name in reference["metrics"] if name in expected), None)
     return (name, reference["metrics"][name]) if name else None
+
+
+def baseline_shortfalls(model: dict[str, Any], report: dict[str, Any]) -> list[str]:
+    """Check each ONNX dataset's primary score even when its DevKit expectations are disabled."""
+    issues = []
+    for name, dataset in model["accuracy"]["datasets"].items():
+        reference = _reference_score(model, name, dataset["required_metrics"])
+        if reference is None:
+            ungated = any(
+                entry["dataset"]["id"] == dataset["id"]
+                and entry.get("origin") == "baseline"
+                and entry.get("accuracy_gate") is False
+                for entry in model.get("reference_metrics", [])
+            )
+            if not ungated:
+                issues.append(f"{name}: missing measured baseline")
+            continue
+        metric, target = reference
+        value = report["datasets"].get(name, {}).get("metrics", {}).get(metric)
+        if value is None:
+            issues.append(f"{name}: missing {metric}")
+        elif _missed_side(metric, value, target, ACCURACY_ALLOWED_REFERENCE_DROP):
+            gap = f"{abs(value - target) / target:.2%}" if target else "undefined for zero baseline"
+            issues.append(
+                f"{name}: {metric} {value:g} vs baseline {target:g}, gap {gap}, "
+                f"limit {ACCURACY_ALLOWED_REFERENCE_DROP:.0%}"
+            )
+    return issues
+
+
+def baseline_exceedances(model: dict[str, Any], report: dict[str, Any], *, allowed_gain: float = 0.0) -> list[str]:
+    """Flag any dataset whose primary score beats its measured FP32 baseline beyond allowed_gain."""
+    issues = []
+    for name, dataset in model["accuracy"]["datasets"].items():
+        reference = _reference_score(model, name, dataset["required_metrics"])
+        if reference is None:
+            continue
+        metric, target = reference
+        value = report["datasets"].get(name, {}).get("metrics", {}).get(metric)
+        if value is None:
+            continue
+        if METRICS[metric]["direction"] == "lower":
+            better = value < target * (1 - allowed_gain)
+            side = "below"
+        else:
+            better = value > target * (1 + allowed_gain)
+            side = "above"
+        if better:
+            gain = f"+{abs(value - target) / target:.2%}" if target else "undefined for zero baseline"
+            issues.append(f"{name}: {metric} {value:g} is better ({side}) than FP32 baseline {target:g} by {gain}")
+    return issues
 
 
 def validate_model_tests(model_dir: str | Path, model: dict[str, Any], schema_path: str | Path) -> None:
@@ -245,7 +311,7 @@ def validate_model_tests(model_dir: str | Path, model: dict[str, Any], schema_pa
         if not (tests_dir / stage_test_file(stage)).is_file():
             raise ValidationError(f"{directory}: {stage} tests run but {TESTS_DIR}/{stage_test_file(stage)} is missing")
         if stage in TEST_GROUPS["benchmark"]:
-            _require_expected_values(path, stage, tests[stage]["expected"], model)
+            _require_expected_values(path, stage, tests[stage], model)
 
     allowed = {
         tests_dir: TESTS_DIR_ENTRIES,
@@ -265,17 +331,23 @@ def validate_model_tests(model_dir: str | Path, model: dict[str, Any], schema_pa
         )
 
 
-def _require_expected_values(path: Path, stage: str, expected: dict[str, Any], model: dict[str, Any]) -> None:
+def _require_expected_values(path: Path, stage: str, config: dict[str, Any], model: dict[str, Any]) -> None:
     """Every benchmarked build profile expects its required metrics, for accuracy on each dataset (performance: its
     throughput), and no other declared profile expects any. A profile model.yaml leaves out, such as one commented
     out until it works, keeps its expectations unchecked."""
     profiles = benchmarked_profiles(model, stage)
+    expected = config["expected"]
+    pending = set(config.get("pending", {}))
+    if pending - set(profiles) or pending.intersection(expected):
+        raise ValidationError(f"{path}: {stage}.pending can only name benchmarked profiles without expectations")
     declared = {profile["id"] for profile in model["build_profiles"]}
     unknown_profiles = (set(expected) & declared) - set(profiles)
     if unknown_profiles:
         names = ", ".join(sorted(unknown_profiles))
         raise ValidationError(f"{path}: {stage}.expected names build profiles that are not benchmarked: {names}")
     for profile in profiles:
+        if profile in pending:
+            continue
         values = expected.get(profile, {})
         if stage == "performance":
             _require_performance_values(path, f"performance.expected.{profile}", values, model)
@@ -331,6 +403,8 @@ def require_reference_accuracy(model_dir: str | Path, model: dict[str, Any]) -> 
     path = Path(model_dir).expanduser().resolve() / TESTS_DIR / TESTS_FILE
     expected = tests["accuracy"]["expected"]
     for profile in benchmarked_profiles(model, "accuracy"):
+        if profile in tests["accuracy"].get("pending", {}):
+            continue
         for dataset, values in expected[profile].items():
             if shortfall := _reference_shortfall(model, dataset, values, values):
                 raise ValidationError(
