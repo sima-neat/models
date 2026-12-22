@@ -1,13 +1,6 @@
 name: Vulcan Model Reference Accuracy
 run-name: Reference accuracy (${{ inputs.model }}, ${{ inputs.mode }})
 on:
-  # Temporary: lets patchcore-reference-tmp.yml call this before it is on the default branch. Removed before merge.
-  workflow_call:
-    inputs:
-      environment: {type: string, default: production}
-      model: {type: string, required: true}
-      mode: {type: string, default: validate}
-      large_gpu: {type: boolean, default: false}
   workflow_dispatch:
     inputs:
       environment:
