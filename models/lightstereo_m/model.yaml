@@ -38,15 +38,18 @@ calibrations:
 # Every profile calibrates: each instance normalization ends in a square root, which the Model Compiler runs as an
 # INT8 lookup table even when activations are BF16.
 build_profiles:
-  # No w8a8_mixed: it ran at 82.0 FPS on CI's DevKit against w16a16's 33.3, but scored 0.7128 px EPE against
-  # 0.6630; the catalog offers the more accurate w16a16 only. quantize.py retains the settings.
-  # W8A8 whose read-out runs BF16: the two softmaxes, the disparity regression and the context upsampling. Their
-  # INT8 rounding cost LightStereo-S most of the accuracy its plain W8A8 build lost, and every size shares them.
-  # w8a8_mixed:
-  #   calibration_dataset: scene-flow-cal
-  #   components:
-  #     model:
-  #       parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 16, bf16_regions: [readout]}
+  # W8A8 with two BF16 regions:
+  # - readout: the two softmaxes, the disparity regression and the context upsampling. Their INT8 rounding cost
+  #   LightStereo-S most of the accuracy its plain W8A8 build lost, and every size shares them.
+  # - backbone_stem: the backbone's first five operations for each view. Some filters of its first depthwise
+  #   convolution have weights near 10 that sum to about 0. INT8 rounds each weight alone, which moves that sum and
+  #   shifts the filter's output in proportion to the brightness.
+  w8a8_mixed:
+    calibration_dataset: scene-flow-cal
+    components:
+      model:
+        parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 16,
+                     bf16_regions: [readout, backbone_stem]}
 
   w16a16:
     calibration_dataset: scene-flow-cal
@@ -54,8 +57,8 @@ build_profiles:
       model:
         parameters: {precision: w16a16, calibration_bins: 2048, calibration_samples: 16}
 
-  # No w8a8 or w8a16: on LightStereo-S, w8a8_mixed replaced w8a8 and w8a16 offered no trade-off
-  # (models/lightstereo_s/model.yaml).
+  # No w8a8 or w8a16: the read-out needs BF16 weights, so quantize.py refuses a build that gives it INT8 weights.
+  # models/lightstereo_s/model.yaml holds the measurements of both with an earlier graph.
 
 numerical_fidelity:
   # Mean absolute error of the disparity output is its end-point error against the ONNX source, in pixels.

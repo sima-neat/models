@@ -26,7 +26,7 @@ Preprocessing:
 
 ## Outputs
 
-`disparity` holds one value per pixel of the 960×540 left image, in pixels, from 0 to 188.
+`disparity` holds one value per pixel of the 960×540 left image, in pixels, from about 0 to 188. Rounding can make a value slightly negative.
 
 Postprocessing:
 

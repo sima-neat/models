@@ -6,9 +6,9 @@ accuracy:
   run_tests: true
   expected: {}
   pending:
-    w8a8_mixed: "Scene Flow EPE exceeded the 8% baseline limit. See #1686."
+    w8a8_mixed: "The new recipe needs a DevKit measurement. See #1702."
 performance:
   run_tests: true
-  expected:
-    w8a8_mixed:
-      throughput_fps: 56.2
+  expected: {}
+  pending:
+    w8a8_mixed: "The new recipe needs a DevKit measurement. See #1702."

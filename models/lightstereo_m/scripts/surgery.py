@@ -62,6 +62,41 @@ def prepare_model(checkpoint: Path, output_dir: Path) -> Path:
     return output_path
 
 
+def centred_readout(prob: Any, weights: Any) -> Any:
+    """Turn bin probabilities and upsampling weights into the full-resolution disparity.
+
+    BF16 keeps 8 significant bits, so a disparity of 50 px is rounded to a step of 0.25 px, and a softmax computed in
+    it sums to 1 only approximately, which rescales the disparity. The coarse disparity carries both errors, and the
+    correction added at the end makes up for them. Where neighbouring disparities are similar the correction is small,
+    so rounding barely touches it. At depth edges and image borders it is large, and the final sum is still rounded to
+    BF16. The read-out needs BF16 weights, because minus_coarse holds 188 and -1 in one channel, and the single scale
+    INT8 gives a channel would turn the -1 into about -1.5.
+    """
+    import torch
+    from torch.nn import functional as F
+
+    # Each bin counts in full-resolution pixels.
+    regression = (torch.arange(BINS, dtype=torch.float32) * 4).view(1, BINS, 1, 1)
+    minus_coarse = torch.cat([regression, -torch.ones(1, 1, 1, 1)], 1)
+    bin_sum, minus_one = torch.ones(1, BINS, 1, 1), -torch.ones(1)
+    # Neighbour i of the 3x3 patch: its coarse disparity minus the centre's, plus its residual.
+    pick = torch.eye(9).view(9, 1, 3, 3)
+    neighbour_offsets = torch.cat([pick - pick[4], pick], 1)
+    neighbour_sum = torch.ones(1, 9, 1, 1)
+
+    coarse = F.conv2d(prob, regression)
+    # What rounding took from coarse, less the part that comes from prob summing to 1 + excess.
+    lost = F.conv2d(torch.cat([prob, coarse], 1), minus_coarse)
+    excess = F.conv2d(prob, bin_sum, minus_one)
+    residual = lost - coarse * excess
+
+    offsets = F.conv2d(torch.cat([coarse, residual], 1), neighbour_offsets, padding=1)
+    weighted = F.interpolate(offsets, scale_factor=4, mode="nearest") * weights
+    correction = F.conv2d(weighted, neighbour_sum)
+
+    return F.interpolate(coarse, scale_factor=4, mode="nearest") + correction
+
+
 def build_network(export: bool) -> Any:
     """Build LightStereo-M with OpenStereo's module names and timm's MobileNetV2 names, so its weights load strictly.
 
@@ -270,13 +305,8 @@ def build_network(export: bool) -> Any:
             )
             self.refine_2 = FPNLayer(24, 16)
             self.refine_3 = deconv(16, 9, kernel_size=4, stride=2, padding=1)
-            # Fixed 1x1 and 3x3 kernels for the export: disparity regression at full-resolution scale, the 3x3
-            # neighbourhood unfold, and the sum over the neighbourhood. They are not checkpoint weights.
             bins = torch.arange(BINS, dtype=torch.float32)
             self.register_buffer("bins", bins.view(1, BINS, 1, 1), persistent=False)
-            self.register_buffer("regression", (bins * 4).view(1, BINS, 1, 1), persistent=False)
-            self.register_buffer("neighbours", torch.eye(9).view(9, 1, 3, 3), persistent=False)
-            self.register_buffer("neighbour_sum", torch.ones(1, 9, 1, 1), persistent=False)
 
         def forward(self, left: torch.Tensor, right: torch.Tensor) -> torch.Tensor:
             features_left, features_right = self.backbone(left), self.backbone(right)
@@ -288,8 +318,7 @@ def build_network(export: bool) -> Any:
                 b, _, h, w = disp.shape
                 unfolded = F.unfold(disp, kernel_size=3, padding=1).reshape(b, 9, h, w)
                 return (F.interpolate(unfolded, (h * 4, w * 4), mode="nearest") * weights).sum(1).unsqueeze(1)
-            unfolded = F.conv2d(F.conv2d(prob, self.regression), self.neighbours, padding=1)
-            return F.conv2d(F.interpolate(unfolded, scale_factor=4, mode="nearest") * weights, self.neighbour_sum)
+            return centred_readout(prob, weights)
 
     return LightStereo()
 
