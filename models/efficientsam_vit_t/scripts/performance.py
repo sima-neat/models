@@ -165,15 +165,17 @@ def decoder_embeddings(embeddings: pyneat.Tensor) -> pyneat.Tensor:
     return embeddings.cvu()
 
 
-def build_runners(models: dict[str, pyneat.Model],
-                  image: pyneat.Tensor) -> tuple[pyneat.ModelRunner, pyneat.ModelRunner]:
+def build_runners(
+    models: dict[str, pyneat.Model], image: pyneat.Tensor
+) -> tuple[pyneat.ModelRunner, pyneat.ModelRunner]:
     run_options = pyneat.RunOptions()
     run_options.queue_depth = QUEUE_DEPTH
     run_options.overflow_policy = pyneat.OverflowPolicy.Block
     image_encoder = models["image_encoder"].build([image], run_options=run_options)
     (embeddings,) = image_encoder.run([image], timeout_ms=TIMEOUT_MS)
-    prompt_decoder = models["prompt_decoder"].build([decoder_embeddings(embeddings), *prompt_tensors()],
-                                                    run_options=run_options)
+    prompt_decoder = models["prompt_decoder"].build(
+        [decoder_embeddings(embeddings), *prompt_tensors()], run_options=run_options
+    )
     return image_encoder, prompt_decoder
 
 
@@ -196,8 +198,9 @@ def infer_one(image_encoder: pyneat.ModelRunner, prompt_decoder: pyneat.ModelRun
     frame_mask(prompt_decoder.run([decoder_embeddings(embeddings), *prompt_tensors()], timeout_ms=TIMEOUT_MS))
 
 
-def measure_latency(image_encoder: pyneat.ModelRunner, prompt_decoder: pyneat.ModelRunner,
-                    image: pyneat.Tensor) -> list[float]:
+def measure_latency(
+    image_encoder: pyneat.ModelRunner, prompt_decoder: pyneat.ModelRunner, image: pyneat.Tensor
+) -> list[float]:
     """Seconds per frame through all four stages with nothing else in flight, after the warm-up."""
     for _ in range(WARMUP_FRAMES):
         infer_one(image_encoder, prompt_decoder, image)
@@ -266,8 +269,9 @@ def run_together(*stages: Callable[[], None], runners: tuple[pyneat.ModelRunner,
         raise errors[0]
 
 
-def measure_throughput(image_encoder: pyneat.ModelRunner, prompt_decoder: pyneat.ModelRunner,
-                       image: pyneat.Tensor) -> Throughput:
+def measure_throughput(
+    image_encoder: pyneat.ModelRunner, prompt_decoder: pyneat.ModelRunner, image: pyneat.Tensor
+) -> Throughput:
     """Frames per second and board telemetry with every stage busy, each on a different frame. The measured span
     starts after WARMUP_FRAMES outputs and lasts at least MEASURED_FRAMES frames and MIN_DURATION_S seconds."""
     monitor = pyneat.TelemetryMonitor()
@@ -367,8 +371,9 @@ def benchmark_pipeline(mpks: dict[str, Path], output: Path) -> None:
         "image_encoder": pyneat.Model(str(mpks["image_encoder"]), image_options()),
         "prompt_decoder": pyneat.Model(str(mpks["prompt_decoder"]), tensor_options()),
     }
-    image = pyneat.Tensor.from_numpy(synthetic_frame(), copy=True, image_format=pyneat.PixelFormat.RGB,
-                                     memory=pyneat.TensorMemory.EV74)
+    image = pyneat.Tensor.from_numpy(
+        synthetic_frame(), copy=True, image_format=pyneat.PixelFormat.RGB, memory=pyneat.TensorMemory.EV74
+    )
     image_encoder, prompt_decoder = build_runners(models, image)
     print(f"Mask IoU with the frame's object: {check_mask(image_encoder, prompt_decoder, image):.3f}")
     latencies = measure_latency(image_encoder, prompt_decoder, image)

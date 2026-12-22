@@ -88,9 +88,14 @@ def _session(model: Path) -> ort.InferenceSession:
     return ort.InferenceSession(str(model), providers=["CPUExecutionProvider"])
 
 
-def _prepare_phase(source_dir: Path, temporary_dir: Path, calibration_dataset: Path,
-                   calibration: list[tuple[str, list[float]]], fidelity_dataset: Path,
-                   fidelity: list[tuple[str, list[float]]]) -> None:
+def _prepare_phase(
+    source_dir: Path,
+    temporary_dir: Path,
+    calibration_dataset: Path,
+    calibration: list[tuple[str, list[float]]],
+    fidelity_dataset: Path,
+    fidelity: list[tuple[str, list[float]]],
+) -> None:
     """Build and check both graphs, and save the float32 references the later phases need."""
     paths = prepare_model(source_dir / SOURCE_FILES["image_encoder"], temporary_dir / "graphs")
     encoder = _session(source_dir / SOURCE_FILES["image_encoder"])
@@ -146,8 +151,9 @@ def _afe_layout(array: np.ndarray) -> np.ndarray:
     return np.ascontiguousarray(array.transpose(0, 2, 3, 1) if array.ndim == 4 else array)
 
 
-def _quantize_component(graph: Path, name: str, component_id: str, parameters: dict[str, Any],
-                        calibration: dict[str, np.ndarray]) -> Any:
+def _quantize_component(
+    graph: Path, name: str, component_id: str, parameters: dict[str, Any], calibration: dict[str, np.ndarray]
+) -> Any:
     shapes = COMPONENT_GRAPHS[component_id]["inputs"]
     importer = onnx_source(str(graph), shape_dict=shapes, layout="NCHW", flexible_batch_size=True)
     loaded = load_model(importer, target=gen2_target)
@@ -287,23 +293,39 @@ def _by_shape(outputs: list[np.ndarray], component_id: str, name: str) -> np.nda
     )
 
 
-def _encoder_phase(graph: Path, temporary_dir: Path, profile_id: str, parameters: dict[str, Any],
-                   calibration_dataset: Path, calibration: list[tuple[str, list[float]]], fidelity_dataset: Path,
-                   fidelity: list[tuple[str, list[float]]]) -> None:
+def _encoder_phase(
+    graph: Path,
+    temporary_dir: Path,
+    profile_id: str,
+    parameters: dict[str, Any],
+    calibration_dataset: Path,
+    calibration: list[tuple[str, list[float]]],
+    fidelity_dataset: Path,
+    fidelity: list[tuple[str, list[float]]],
+) -> None:
     """Compile the encoder, and save its embeddings of the fidelity images for the decoder phase."""
     images = np.stack([image for image, _ in load_samples(calibration_dataset, calibration)])
     name = _component_name(profile_id, "image_encoder")
     encoder = _quantize_component(graph, name, "image_encoder", parameters, {"batched_images": images})
     _skip_simulator_check()
     _compile_component(encoder, temporary_dir / name, "image_encoder", parameters["precision"])
-    embeddings = [_by_shape(_execute(encoder, {"batched_images": image[None]}), "image_encoder", "image_embeddings")
-                  for image, _ in load_samples(fidelity_dataset, fidelity)]
+    embeddings = [
+        _by_shape(_execute(encoder, {"batched_images": image[None]}), "image_encoder", "image_embeddings")
+        for image, _ in load_samples(fidelity_dataset, fidelity)
+    ]
     np.savez(temporary_dir / QUANTIZED_EMBEDDINGS, embeddings=np.concatenate(embeddings))
 
 
-def _decoder_phase(graph: Path, temporary_dir: Path, profile_id: str, parameters: dict[str, Any],
-                   calibration_dataset: Path, calibration: list[tuple[str, list[float]]], fidelity_dataset: Path,
-                   fidelity: list[tuple[str, list[float]]]) -> None:
+def _decoder_phase(
+    graph: Path,
+    temporary_dir: Path,
+    profile_id: str,
+    parameters: dict[str, Any],
+    calibration_dataset: Path,
+    calibration: list[tuple[str, list[float]]],
+    fidelity_dataset: Path,
+    fidelity: list[tuple[str, list[float]]],
+) -> None:
     """Compile the decoder on the float32 encoder's embeddings, then run it on the quantized encoder's embeddings of
     the fidelity images and compare every output with the float32 chain."""
     with np.load(temporary_dir / CALIBRATION_EMBEDDINGS) as saved:
@@ -384,8 +406,9 @@ def _copy_component_archives(temporary_dir: Path, profile_id: str, output_dir: P
     return archives
 
 
-def _write_compile_outputs(output_dir: Path, profile_id: str, archives: dict[str, Path],
-                           graph_hashes: dict[str, str]) -> None:
+def _write_compile_outputs(
+    output_dir: Path, profile_id: str, archives: dict[str, Path], graph_hashes: dict[str, str]
+) -> None:
     """Write compile-outputs.json, which records each MPK and derived graph."""
     manifest = {
         "model_id": MODEL_ID,
@@ -403,8 +426,9 @@ def _write_compile_outputs(output_dir: Path, profile_id: str, archives: dict[str
             {"component_id": component_id, "sha256": graph_hashes[component_id]} for component_id in COMPONENT_IDS
         ],
     }
-    (output_dir / "compile-outputs.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n",
-                                                     encoding="utf-8")
+    (output_dir / "compile-outputs.json").write_text(
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
 
 
 def compile_model(
@@ -432,17 +456,38 @@ def compile_model(
     with tempfile.TemporaryDirectory(prefix=f"{MODEL_ID}-", dir=os.environ.get("RUNNER_TEMP")) as temporary:
         temporary_dir = Path(temporary)
         graphs = graph_paths(temporary_dir / "graphs")
-        datasets = {"calibration_dataset": calibration_dataset, "calibration": calibration,
-                    "fidelity_dataset": fidelity_dataset, "fidelity": fidelity}
-        _run_phase("EfficientSAM graph preparation", _prepare_phase, source_dir=source.parent,
-                   temporary_dir=temporary_dir, **datasets)
+        datasets = {
+            "calibration_dataset": calibration_dataset,
+            "calibration": calibration,
+            "fidelity_dataset": fidelity_dataset,
+            "fidelity": fidelity,
+        }
+        _run_phase(
+            "EfficientSAM graph preparation",
+            _prepare_phase,
+            source_dir=source.parent,
+            temporary_dir=temporary_dir,
+            **datasets,
+        )
         graph_hashes = {component_id: sha256_file(path)[0] for component_id, path in graphs.items()}
-        _run_phase("EfficientSAM image encoder compilation", _encoder_phase, graph=graphs["image_encoder"],
-                   temporary_dir=temporary_dir, profile_id=profile_id,
-                   parameters=component_parameters["image_encoder"], **datasets)
-        _run_phase("EfficientSAM prompt decoder compilation and fidelity", _decoder_phase,
-                   graph=graphs["prompt_decoder"], temporary_dir=temporary_dir, profile_id=profile_id,
-                   parameters=component_parameters["prompt_decoder"], **datasets)
+        _run_phase(
+            "EfficientSAM image encoder compilation",
+            _encoder_phase,
+            graph=graphs["image_encoder"],
+            temporary_dir=temporary_dir,
+            profile_id=profile_id,
+            parameters=component_parameters["image_encoder"],
+            **datasets,
+        )
+        _run_phase(
+            "EfficientSAM prompt decoder compilation and fidelity",
+            _decoder_phase,
+            graph=graphs["prompt_decoder"],
+            temporary_dir=temporary_dir,
+            profile_id=profile_id,
+            parameters=component_parameters["prompt_decoder"],
+            **datasets,
+        )
         _write_fidelity(temporary_dir, profile_id, fidelity_config, precision)
         output_dir.mkdir(parents=True)
         archives = _copy_component_archives(temporary_dir, profile_id, output_dir)

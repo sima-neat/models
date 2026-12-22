@@ -46,8 +46,9 @@ def _mpk(path: Path, plugins: list[str], inputs: dict[str, int], outputs: list[i
 def test_a_prompt_becomes_normalized_corners_and_one_hot_types(load_script: Callable[[str], ModuleType]) -> None:
     calibration = load_script("calibration")
     # A box on a 480x640 image: x scales by 1024/640 and y by 1024/480 before the half-pixel shift.
-    points = calibration.prompt_inputs([(64.0, 48.0), (320.0, 240.0)], ["box_top_left", "box_bottom_right"],
-                                       (480, 640))["points"]
+    points = calibration.prompt_inputs(
+        [(64.0, 48.0), (320.0, 240.0)], ["box_top_left", "box_bottom_right"], (480, 640)
+    )["points"]
 
     assert points.shape == (1, 6, 8)
     np.testing.assert_allclose(points[0, 0, :2], [(64 * 1.6 + 0.5) / 1024, (48 * 1024 / 480 + 0.5) / 1024])

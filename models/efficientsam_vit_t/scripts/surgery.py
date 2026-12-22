@@ -44,8 +44,11 @@ CHECK_PROMPTS = [
     ([(40.0, 30.0), (600.0, 420.0)], ["box_top_left", "box_bottom_right"], (480, 640)),
     ([(320.0, 240.0)], ["positive"], (480, 640)),
     ([(100.0, 700.0), (500.0, 200.0)], ["positive", "negative"], (900, 600)),
-    ([(10.0, 20.0), (30.0, 40.0), (50.0, 60.0), (70.0, 80.0), (90.0, 99.0), (5.0, 9.0)],
-     ["positive", "negative", "positive", "positive", "negative", "positive"], (100, 120)),
+    (
+        [(10.0, 20.0), (30.0, 40.0), (50.0, 60.0), (70.0, 80.0), (90.0, 99.0), (5.0, 9.0)],
+        ["positive", "negative", "positive", "positive", "negative", "positive"],
+        (100, 120),
+    ),
 ]
 # The inputs of the authors' files; the decoder's prompt inputs become the folding prompt's constants.
 SOURCE_INPUTS = {"image_encoder": ["batched_images"], "prompt_decoder": ["image_embeddings", *FOLDING_PROMPT]}
@@ -107,9 +110,10 @@ def _fold(model: onnx.ModelProto, shapes: dict[str, list[int]] | None = None) ->
                 attributes = {
                     attribute.name: onnx.helper.get_attribute_value(attribute) for attribute in node.attribute
                 }
-                value = known[node.input[0]][attributes.get("start", 0):attributes.get("end", None)]
-                constant = onnx.helper.make_node("Constant", [], list(node.output),
-                                                 value=numpy_helper.from_array(np.asarray(value, np.int64)))
+                value = known[node.input[0]][attributes.get("start", 0) : attributes.get("end", None)]
+                constant = onnx.helper.make_node(
+                    "Constant", [], list(node.output), value=numpy_helper.from_array(np.asarray(value, np.int64))
+                )
                 folded.graph.node.insert(list(folded.graph.node).index(node), constant)
                 folded.graph.node.remove(node)
                 replaced += 1
@@ -204,9 +208,17 @@ def _group_norms_as_pools(model: onnx.ModelProto) -> onnx.ModelProto:
         scale, bias = constants.get(norm.input[1]), constants.get(norm.input[2])
         # The rewrite is exact only when the first Reshape folds every channel into one group: [N, 1, -1].
         grouped = constants.get(flatten.input[1]) if flatten.op_type == "Reshape" else None
-        if flatten.op_type != "Reshape" or restore.op_type != "Reshape" or scale is None or bias is None or \
-                grouped is None or grouped.shape != (3,) or grouped[1] != 1 or \
-                not np.all(scale == 1) or not np.all(bias == 0):
+        if (
+            flatten.op_type != "Reshape"
+            or restore.op_type != "Reshape"
+            or scale is None
+            or bias is None
+            or grouped is None
+            or grouped.shape != (3,)
+            or grouped[1] != 1
+            or not np.all(scale == 1)
+            or not np.all(bias == 0)
+        ):
             raise RuntimeError(f"{norm.name} is not the one-group normalization this recipe rewrites")
         epsilon = next(onnx.helper.get_attribute_value(item) for item in norm.attribute if item.name == "epsilon")
         source, target, prefix = flatten.input[0], restore.output[0], norm.name.replace("/", "_")
@@ -268,8 +280,13 @@ def _original_decoder(source: Path, extra_outputs: tuple[str, ...] = ()) -> tupl
     return _session(model), low_res
 
 
-def _original_decode(session: ort.InferenceSession, embeddings: np.ndarray, points: list[tuple[float, float]],
-                     types: list[str], size: tuple[int, int]) -> dict[str, np.ndarray]:
+def _original_decode(
+    session: ort.InferenceSession,
+    embeddings: np.ndarray,
+    points: list[tuple[float, float]],
+    types: list[str],
+    size: tuple[int, int],
+) -> dict[str, np.ndarray]:
     """The original decoder's outputs for a prompt; it takes labels -1 to 3 for padding, negative, positive and the
     two box corners, and pads the prompt itself."""
     feeds = {
@@ -287,8 +304,11 @@ def prompt_constants(source: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     The export folds the type embeddings into constants, so they are read back from the tokens it builds: for each
     point type, a token row minus the point encoding of its point.
     """
-    gaussian = next(numpy_helper.to_array(item) for item in onnx.load(source).graph.initializer
-                    if item.name.endswith("positional_encoding_gaussian_matrix"))
+    gaussian = next(
+        numpy_helper.to_array(item)
+        for item in onnx.load(source).graph.initializer
+        if item.name.endswith("positional_encoding_gaussian_matrix")
+    )
     session, _ = _original_decoder(source, (TOKENS,))
     embeddings = np.zeros(COMPONENT_GRAPHS["prompt_decoder"]["inputs"]["image_embeddings"], np.float32)
     point, size = (300.0, 200.0), (1024, 1024)
@@ -319,8 +339,9 @@ def decoder_graph(source: Path) -> onnx.ModelProto:
     graph.input.extend(kept)
     graph.initializer.extend(numpy_helper.from_array(value, name) for name, value in FOLDING_PROMPT.items())
     outputs = [value for value in graph.output if value.name == "iou_predictions"]
-    masks = onnx.helper.make_tensor_value_info(low_res, onnx.TensorProto.FLOAT,
-                                               list(COMPONENT_GRAPHS["prompt_decoder"]["outputs"]["low_res_masks"]))
+    masks = onnx.helper.make_tensor_value_info(
+        low_res, onnx.TensorProto.FLOAT, list(COMPONENT_GRAPHS["prompt_decoder"]["outputs"]["low_res_masks"])
+    )
     del graph.output[:]
     graph.output.extend([*outputs, masks])
     shapes = {
@@ -350,18 +371,23 @@ def decoder_graph(source: Path) -> onnx.ModelProto:
     coordinate_columns[0, 0] = coordinate_columns[1, 1] = 1.0
     type_embeddings = np.zeros((POINT_COLUMNS, table.shape[1]), np.float32)
     type_embeddings[2 : 2 + len(POINT_TYPES)] = table
-    graph.initializer.extend([
-        numpy_helper.from_array(coordinate_columns, "prompt_coordinate_columns"),
-        numpy_helper.from_array(np.asarray(2.0, np.float32), "prompt_two"),
-        numpy_helper.from_array(np.asarray(1.0, np.float32), "prompt_one"),
-        numpy_helper.from_array(np.asarray(2 * np.pi, np.float32), "prompt_two_pi"),
-        numpy_helper.from_array(gaussian.astype(np.float32), "prompt_gaussian"),
-        numpy_helper.from_array(type_embeddings, "prompt_type_embeddings"),
-        numpy_helper.from_array(output_tokens[None].astype(np.float32), "prompt_output_tokens"),
-    ])
+    graph.initializer.extend(
+        [
+            numpy_helper.from_array(coordinate_columns, "prompt_coordinate_columns"),
+            numpy_helper.from_array(np.asarray(2.0, np.float32), "prompt_two"),
+            numpy_helper.from_array(np.asarray(1.0, np.float32), "prompt_one"),
+            numpy_helper.from_array(np.asarray(2 * np.pi, np.float32), "prompt_two_pi"),
+            numpy_helper.from_array(gaussian.astype(np.float32), "prompt_gaussian"),
+            numpy_helper.from_array(type_embeddings, "prompt_type_embeddings"),
+            numpy_helper.from_array(output_tokens[None].astype(np.float32), "prompt_output_tokens"),
+        ]
+    )
     inputs = [value for value in graph.input if value.name != "tokens"]
-    inputs.append(onnx.helper.make_tensor_value_info("points", onnx.TensorProto.FLOAT,
-                                                     list(COMPONENT_GRAPHS["prompt_decoder"]["inputs"]["points"])))
+    inputs.append(
+        onnx.helper.make_tensor_value_info(
+            "points", onnx.TensorProto.FLOAT, list(COMPONENT_GRAPHS["prompt_decoder"]["inputs"]["points"])
+        )
+    )
     del graph.input[:]
     graph.input.extend(inputs)
     nodes = [*prompt_nodes, *graph.node]
