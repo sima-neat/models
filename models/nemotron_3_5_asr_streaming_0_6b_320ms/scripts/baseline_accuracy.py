@@ -75,8 +75,11 @@ def main(argv: list[str] | None = None) -> int:
             results[name] = accuracy.evaluate(name, recordings, available, transcripts, inference_seconds)
 
         if not args.validate_only:
-            conditions = "320 ms cached chunks, each dataset's language prompt (en-US, or ja-JP for FLEURS Japanese)"
-            speech_baseline.save(args, transcriber.graphs, samples, results, conditions, accuracy.TRANSCRIPT_LANGUAGES)
+            languages = {name: language for name, (_, language) in accuracy.DATASETS.items()}
+            conditions = {
+                name: f"320 ms cached chunks, {language} language prompt" for name, language in languages.items()
+            }
+            speech_baseline.save(args, transcriber.graphs, samples, results, conditions, languages)
 
     return 0
 

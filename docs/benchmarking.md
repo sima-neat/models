@@ -339,7 +339,7 @@ A speech recognition model, Whisper included, measures recordings of the first d
 others listed. MoLE measures neither. Every speech model times its recordings with the
 same shared code. Parakeet TDT 0.6B v3,
 Nemotron 3.5 ASR Streaming 0.6B 320 ms, Fluid Speech Pro, and the Whisper models
-read FLEURS en-US test here, and their accuracy also scores LibriSpeech test-other;
+read FLEURS en-US test here, and their accuracy also scores LibriSpeech test-other.
 Nemotron 80 ms scores FLEURS alone. Nemotron 320 ms and the Whisper models also
 score FLEURS Japanese test, by character error rate alone.
 For Parakeet, Nemotron and Fluid Speech Pro, `performance_recordings` in

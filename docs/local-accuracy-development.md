@@ -268,8 +268,8 @@ after the same normalization. Japanese first writes digits as kanji numerals and
 numerals in kanji is not counted wrong against a reference that writes digits.
 Its other choices between kanji, kana and Latin letters count as written. Any
 other language uses a plain rule: Unicode NFKC, lowercase, punctuation and
-symbols replaced by spaces, and whitespace collapsed. Japanese applies it after
-its numbers.
+symbols replaced by spaces, and whitespace collapsed. Japanese applies that
+rule after rewriting digits and "%".
 `wer_as_written` applies the plain rule in every language, so "15" and "fifteen"
 count as an error there. A published score is comparable only when its source
 used the same normalizer.
@@ -492,13 +492,14 @@ ResNet-50 already supplies an ONNX file. After installing the repository, use
 `model-registry fetch models/resnet_50 --json` and pass the reported `root` directory
 as `--model-dir`.
 
-For speech, pass both datasets. With Nemotron 320 ms's converted files in
-`converted/` and both datasets extracted, run
+For speech, pass each declared dataset. With Nemotron 320 ms's converted files in
+`converted/` and its datasets extracted, run
 
 ```bash
 python models/nemotron_3_5_asr_streaming_0_6b_320ms/scripts/baseline_accuracy.py \
   --model-dir converted --dataset "fleurs-en-us-test=$fleurs" \
-  --dataset "librispeech-val=$librispeech" --output results
+  --dataset "librispeech-val=$librispeech" --dataset "fleurs-ja-jp-test=$japanese" \
+  --output results
 ```
 
 A model packaged as a deployment folder, such as Whisper, has no graph to run on a
@@ -517,11 +518,10 @@ Copy the reviewed `reference-metrics.yaml` entry into `model.yaml`
 ([reference metrics](metadata-schema.md#reference-metrics)), and give the command and
 its output in the pull request. The DevKit regression values in `tests/tests.yaml`
 come from the compiled build's own reports, never from the baseline. When the baseline uses a different decoding
-protocol from the deployment (such as Whisper's OpenAI standard decoding beside
-a greedy deployment), record that protocol in `conditions`, set
-`accuracy_gate: false`, and explain the difference in `note` (which requires
-code owner approval) so the score displays without gating the 8% reference
-check. Automatic builds and benchmarks do not run these scripts or include
+protocol from the deployment (such as beam search beside a greedy deployment),
+record that protocol in `conditions`, set `accuracy_gate: false`, and explain
+the difference in `note` (which requires code owner approval) so the score
+displays without gating the 8% reference check. Automatic builds and benchmarks do not run these scripts or include
 them in their fingerprints.
 
 ### GenAI baseline

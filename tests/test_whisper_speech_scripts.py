@@ -234,6 +234,12 @@ def test_accuracy_scores_the_japanese_set_by_character_error_rate_alone(
 ):
     accuracy = load_script(model, "accuracy")
     write_silent_fleurs(tmp_path / "dataset", {"b.wav": 1, "a.wav": 1})
+    # Replace the default English text with Japanese digits and kanji to exercise normalize_japanese.
+    rows = [
+        "5\ta.wav\t水の20%は\t水の20%は\tx\t16000\tMALE",
+        "6\tb.wav\t今日は晴れ。\t今日は晴れ。\tx\t16000\tMALE",
+    ]
+    (tmp_path / "dataset/test.tsv").write_text("\n".join(rows) + "\n", encoding="utf-8")
     reported = {}
 
     def from_accuracy(datasets):
@@ -241,17 +247,17 @@ def test_accuracy_scores_the_japanese_set_by_character_error_rate_alone(
         return types.SimpleNamespace(save=lambda _: None, document={"datasets": datasets})
 
     monkeypatch.setattr(accuracy.model_report, "from_accuracy", from_accuracy)
-    # Every reference is "Sentence.", 8 characters. The model hears a.wav right and gives no text for b.wav.
-    served.transcripts = ["sentence", ""]
+    # a.wav matches after spelling "20%" as "二十パーセント" (10 chars, 0 edits). b.wav differs by 2 of 5 chars.
+    served.transcripts = ["水の二十パーセントは", "今日は雨"]
     arguments = ["--deployment", str(deployment), "--dataset", f"fleurs-ja-jp-test={tmp_path / 'dataset'}"]
 
     status = accuracy.main([*arguments, "--output", str(tmp_path)])
 
     result = reported["fleurs-ja-jp-test"]
-    assert result["metrics"] == {"cer": pytest.approx(0.5)}
+    assert result["metrics"] == {"cer": pytest.approx(2 / 15)}
     assert (result["split"], result["evaluated_samples"], result["available_samples"]) == ("test", 2, 2)
     assert status == 0
-    assert json.loads(capsys.readouterr().out.splitlines()[-1])["fleurs-ja-jp-test"] == {"cer": 0.5}
+    assert json.loads(capsys.readouterr().out.splitlines()[-1])["fleurs-ja-jp-test"] == {"cer": round(2 / 15, 4)}
 
 
 def test_accuracy_scores_each_dataset_and_leaves_out_recordings_longer_than_the_window(
@@ -459,7 +465,20 @@ def test_baseline_reproduces_the_published_reference_entries_apart_from_scores(m
         }
         written = baseline.reference_entry(name, pins[name], entry, selected, 30.0)
         assert "accuracy_gate" not in reference
-        assert {key: value for key, value in written.items() if key != "accuracy_gate"} == reference
+        assert written == reference
+
+    japanese_entry = {
+        "split": "test",
+        "metrics": {"cer": 0.05},
+        "available_samples": 650,
+        "evaluated_samples": 650,
+        "details": {"longer_than_window": 0},
+    }
+    written_japanese = baseline.reference_entry(
+        "fleurs-ja-jp-test", pins["fleurs-ja-jp-test"], japanese_entry, 650, 30.0
+    )
+    assert "Japanese normalization" in written_japanese["conditions"]
+    assert "accuracy_gate" not in written_japanese
 
 
 @pytest.fixture
@@ -519,7 +538,7 @@ def test_baseline_writes_aggregate_reference_scores(baseline_run, capsys):
     assert proposal == {"reference_metrics": report["reference_metrics"]}
     fleurs, librispeech = report["reference_metrics"]
     assert (fleurs["origin"], fleurs["script"]) == ("baseline", "scripts/baseline_accuracy.py")
-    assert fleurs["accuracy_gate"] is False
+    assert "accuracy_gate" not in fleurs
     assert fleurs["dataset"] == {"id": "fleurs", "split": "test"} and fleurs["metrics"]["wer"] == 0
     assert "the 2 recordings of the fleurs-en-us-test dataset;" in fleurs["conditions"]
     assert librispeech["dataset"] == {"id": "librispeech", "split": "test-other"}

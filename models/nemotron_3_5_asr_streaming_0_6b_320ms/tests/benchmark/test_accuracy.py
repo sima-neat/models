@@ -79,7 +79,7 @@ def test_accuracy_scores_each_transcript_against_its_own_raw_transcription(
         def transcribe(
             self, audio: np.ndarray, *, language: str, on_stage_end: Callable[[str], None] | None = None
         ) -> Any:
-            """What the model heard in the recording this sound belongs to; the Japanese one only with its prompt."""
+            """What the model heard in the recording this sound belongs to. The Japanese one needs its prompt."""
             opened.append(language)
             position = round(float(audio[0]) * 100)
             if position == 1 and language == "ja-JP":
@@ -286,11 +286,12 @@ def test_baseline_runs_each_recording_from_zero_states_with_its_dataset_prompt_a
     reference, japanese = report["reference_metrics"]
     assert reference["origin"] == "baseline" and reference["script"] == "scripts/baseline_accuracy.py"
     assert reference["dataset"] == {"id": "fleurs", "split": "test"}
-    assert "language prompt (en-US" in reference["conditions"]
+    assert "320 ms cached chunks, en-US language prompt" in reference["conditions"]
     assert set(reference["metrics"]) == {"wer", "wer_as_written", "cer"}
     assert reference["conditions"].endswith("wer and cer after Whisper's English text normalization")
-    # Japanese is scored by cer alone after its own normalization, and its conditions say so.
+    # Japanese runs with ja-JP and is scored by cer alone after its own normalization.
     assert japanese["dataset"] == {"id": "fleurs-ja-jp", "split": "test"}
+    assert "320 ms cached chunks, ja-JP language prompt" in japanese["conditions"]
     assert set(japanese["metrics"]) == {"cer"}
     assert "Japanese normalization" in japanese["conditions"] and "English" not in japanese["conditions"]
     # Aggregates only: no transcripts or references reach the report.

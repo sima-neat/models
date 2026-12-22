@@ -1,5 +1,5 @@
 # What every model evaluating its accuracy on FLEURS Japanese must report, by the model's task.
-# Japanese is written without spaces, so it is scored by character error rate; the English split is the
+# Japanese is written without spaces, so it is scored by character error rate. The English split uses the
 # dataset ID fleurs, which requires wer (see the comment there).
 name: FLEURS Japanese
 required_metrics:

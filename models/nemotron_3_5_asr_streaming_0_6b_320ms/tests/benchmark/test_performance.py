@@ -260,7 +260,7 @@ def test_performance_times_the_first_recordings_with_the_shared_speech_measureme
 
     # Every recording starts with the prompt the accuracy stage uses.
     assert (
-        set(languages) == {"en-US"} == {load_script("accuracy").PROMPT_LANGUAGES["fleurs-en-us-test"]}
+        set(languages) == {"en-US"} == {load_script("accuracy").DATASETS["fleurs-en-us-test"][1]}
         and len(languages) == 8
     )
     # 1.wav and 2.wav hold 31 s, so 3.wav is left out: two warm-up passes and two measured ones.

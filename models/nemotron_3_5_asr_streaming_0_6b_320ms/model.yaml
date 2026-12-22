@@ -101,8 +101,7 @@ reference_metrics:
     split: test-other
   conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CPU; 320 ms cached
     chunks, en-US language prompt; a seeded sample of 500 of the 2939 recordings of the
-    librispeech-val dataset, re-scored from a whole-split run; wer and cer after Whisper's
-    English text normalization
+    librispeech-val dataset; wer and cer after Whisper's English text normalization
   metrics:
     wer: 0.0756
     wer_as_written: 0.0789
@@ -114,9 +113,7 @@ reference_metrics:
     split: test
   conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CPU; 320 ms cached
     chunks, ja-JP language prompt; a seeded sample of 500 of the 650 recordings of the
-    fleurs-ja-jp-test dataset, re-scored from a whole-split run; cer after the shared
-    Japanese normalization (digits and the percent sign written as spoken, NFKC, punctuation
-    and whitespace removed), the character error rate alone since Japanese is written
-    without spaces
+    fleurs-ja-jp-test dataset; cer alone after the shared Japanese normalization (digits
+    and the percent sign written as spoken, NFKC, punctuation and whitespace removed)
   metrics:
     cer: 0.1197

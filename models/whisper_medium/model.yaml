@@ -44,9 +44,9 @@ build_profiles:
 
 accuracy:
   # A seeded 650 of LibriSpeech test-other's 2,939 keeps the job within its 45 minutes, and FLEURS English's 647 and
-  # FLEURS Japanese's 650 stay whole. The 650 lie within the seeded 2,000 scored before.
-  # Greedy FP32 wer 0.0816 on the split and 0.0965 on the sample, which holds more of the recordings greedy decoding
-  # loops on; the DevKit is judged on the sample.
+  # FLEURS Japanese's 650 stay whole.
+  # Greedy FP32 wer 0.0816 on the split and 0.0965 on the sample, which holds more recordings where greedy decoding
+  # loops. The DevKit is judged on the sample.
   datasets:
   - {id: fleurs, variant: en-us-test, sha256: c2b7984079a73f169b147f531699af5ffe0eb60bb071277ac9f4a455e786acb2, size_bytes: 289947446}
   - {id: librispeech, variant: val, sha256: bec1a9a3e49cc1dfee1411dac6f024aa832943e4cf15c7410b74bb91fd9e3778, size_bytes: 490029591, samples: 650}
@@ -60,7 +60,6 @@ performance: {}
 reference_metrics:
 - origin: baseline
   script: scripts/baseline_accuracy.py
-  # Re-scored from the transcripts of the seeded 2,000 scored before, which hold all 650.
   dataset: {id: librispeech, split: test-other}
   conditions: FP32 checkpoint on PyTorch through transformers; OpenAI standard decoding (beam size 5, timestamps, temperature fallback, automatic language detection); one 30-second window per recording; the 650 recordings of a seeded sample of 650 of the librispeech-val dataset's 2,939; wer and cer after Whisper's English text normalization
   note: The Modalix deployment uses greedy decoding without timestamps or temperature fallback, so the gap includes decoding differences as well as quantization.
@@ -68,14 +67,13 @@ reference_metrics:
 - origin: baseline
   script: scripts/baseline_accuracy.py
   dataset: {id: fleurs-ja-jp, split: test}
-  conditions: FP32 checkpoint on PyTorch through transformers; OpenAI standard decoding (beam size 5, timestamps, temperature fallback, automatic language detection); one 30-second window per recording; the 650 recordings of the fleurs-ja-jp-test dataset; cer after the shared Japanese normalization (digits and the percent sign written as spoken, NFKC, punctuation and whitespace removed), the character error rate alone since Japanese is written without spaces
+  conditions: FP32 checkpoint on PyTorch through transformers; OpenAI standard decoding (beam size 5, timestamps, temperature fallback, automatic language detection); one 30-second window per recording; the 650 recordings of the fleurs-ja-jp-test dataset; cer alone after the shared Japanese normalization (digits and the percent sign written as spoken, NFKC, punctuation and whitespace removed)
   note: The Modalix deployment uses greedy decoding without timestamps or temperature fallback, so the gap includes decoding differences as well as quantization.
   metrics: {cer: 0.0691}
 
-# FP32 rows not shown, as decided on the pull request that added FLEURS Japanese: where the DevKit scores more than
-# the gate's 8% from the beam-search FP32 score, the row is left out rather than shown ungated.
-# fleurs: the DevKit's greedy decoding scores +8.9% wer from this beam-search FP32 score, past the
-# 8% gate, so the row is left out of the model page:
+# FP32 rows where DevKit greedy decoding is more than 8% worse than OpenAI beam search are kept here for reference
+# and omitted from reference_metrics:
+# fleurs: DevKit greedy decoding scores +8.9% wer above this beam-search FP32 score:
 # - origin: baseline
 #   script: scripts/baseline_accuracy.py
 #   dataset: {id: fleurs, split: test}

@@ -96,7 +96,8 @@ def test_other_languages_and_the_as_written_rate_compare_numbers_as_written():
         ("人口は1億2,000万人", "人口は一億二千万人"),
         ("802.11nと6.5と0", "八百二点一一nと六点五と零"),
         ("十五キロと3km", "十五キロと三km"),
-        ("10000000000000000", "千兆零"),
+        ("1,2時間", "一 二時間"),
+        ("10000000000000000", "10000000000000000"),
     ],
 )
 def test_japanese_writes_digits_and_the_percent_sign_as_spoken_and_keeps_kanji_numerals(text, scored):
@@ -162,3 +163,12 @@ def test_error_rates_give_only_the_character_error_rate_for_an_unspaced_language
 
     assert rates == {"cer": char_error_rate(references, transcripts, language)}
     assert rates["cer"] == pytest.approx(1 / 11)
+
+
+def test_speech_baseline_scoring_conditions_normalizes_language_tags_and_rejects_unknown():
+    from model_report import speech_baseline
+
+    assert speech_baseline.scoring_conditions("en-US") == speech_baseline.SCORING["en"]
+    assert speech_baseline.scoring_conditions("ja-JP") == speech_baseline.SCORING["ja"]
+    with pytest.raises(ValueError, match="unsupported speech baseline language"):
+        speech_baseline.scoring_conditions("fr")

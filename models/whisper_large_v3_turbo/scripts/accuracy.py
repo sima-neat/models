@@ -1,23 +1,8 @@
-"""Score the Whisper Large v3 Turbo deployment's transcripts of FLEURS English and Japanese test and LibriSpeech
-test-other.
+"""Score Whisper Large v3 Turbo on FLEURS English and Japanese test and LibriSpeech test-other on a DevKit.
 
-Usage: PYTHONPATH=tools python accuracy.py --deployment <deployment folder> \
-    --dataset fleurs-en-us-test=<extracted dataset> --dataset librispeech-val=<extracted dataset> \
-    --dataset fleurs-ja-jp-test=<extracted dataset> \
-    --output <directory> [--limit 2000]
-
-Transcribes each recording of a split on its own, in filename order, and scores the transcripts against the
-dataset's own transcriptions, as every speech model does: model_inputs.fleurs and model_inputs.librispeech read the
-recordings, model_report.speech_accuracy runs them, and model_report.speech_error_rates gives the word and character
-error rates after the shared English normalization and the word error rate as written, and for Japanese, which is
-written without spaces, the character error rate alone. A recording longer than the
-deployment's window is left out and counted in the dataset's details, because the server would drop its audio past
-the window. --limit caps each dataset at a seeded sample, and a dataset with fewer recordings is scored whole.
-
-Transcriber runs the model: model_inputs.genai_transcription sends each recording to Neat's GenAI server as one
-PCM16 WAV upload, and the server detects the language. A recording the model gives no text for is scored as errors
-against its reference. performance.py runs the model with the same code, and tests/test_speech_models.py fails when
-the two differ.
+See docs/getting-started.md for DevKit setup. Transcribes each recording in one 30 s window via Neat's GenAI server,
+skips longer recordings (recorded in details), and scores English by WER/CER and Japanese by CER alone. --limit caps
+each dataset via seeded sampling.
 """
 
 from __future__ import annotations
@@ -35,14 +20,12 @@ from model_inputs import fleurs, genai_transcription, librispeech, subset
 from model_report import speech_accuracy, speech_error_rates
 from model_report.speech_transcript import StageClock, Step
 
-# The reader of each dataset model.yaml declares, by the dataset's name. FLEURS Japanese has the FLEURS layout.
-DATASETS: dict[str, ModuleType] = {
-    "fleurs-en-us-test": fleurs,
-    "librispeech-val": librispeech,
-    "fleurs-ja-jp-test": fleurs,
+# Reader and transcript language for each declared dataset.
+DATASETS: dict[str, tuple[ModuleType, str]] = {
+    "fleurs-en-us-test": (fleurs, "en"),
+    "librispeech-val": (librispeech, "en"),
+    "fleurs-ja-jp-test": (fleurs, "ja"),
 }
-# The language of each dataset's references, which the shared normalization and the choice of metrics need.
-TRANSCRIPT_LANGUAGES = {"fleurs-en-us-test": "en", "librispeech-val": "en", "fleurs-ja-jp-test": "ja"}
 
 # From here to Transcriber, the code that runs the model is the same as in performance.py.
 
@@ -109,10 +92,9 @@ def score(
     `transcriber` is a Transcriber, or baseline_accuracy.py's FP32Transcriber with the same window and
     transcribe().
     """
-    reader = DATASETS[name]
+    reader, language = DATASETS[name]
     available = reader.recordings(dataset)
-    # --limit caps each dataset, and one with fewer recordings is scored whole, so FLEURS stays whole beside a
-    # capped LibriSpeech.
+    # Clamp --limit to each dataset's size so a smaller split stays whole when --limit exceeds it.
     recordings = subset.sample(available, None if limit is None else min(limit, len(available)))
     # The server drops a recording's audio past the window, so a longer recording is left out and counted.
     window_samples = transcriber.window_seconds * reader.SAMPLE_RATE
@@ -123,7 +105,7 @@ def score(
     )
     references = [recording.transcription for recording in scored]
     entry = {
-        "metrics": speech_error_rates.error_rates(references, transcripts, TRANSCRIPT_LANGUAGES[name]),
+        "metrics": speech_error_rates.error_rates(references, transcripts, language),
         "split": reader.SPLIT,
         "evaluated_samples": len(scored),
         "available_samples": len(available),
