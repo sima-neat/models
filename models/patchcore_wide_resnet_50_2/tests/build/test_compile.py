@@ -17,10 +17,9 @@ from model_registry.errors import ValidationError
 from model_registry.model import load_model as load_metadata
 from PIL import Image
 
-# The least cosine with the converted model.onnx a build keeps on the 5 fidelity images. Model Compiler 3.0.1.0
-# measured w16a16 0.99992 and w8a8 0.99627 on 5 natural images standing in for the imagenet-2012 cal ones, with w8a8
-# calibrated on 20 of them, because the registry's archive was not available locally. A floor allows three times the
-# measured loss, 1 - cosine, rounded down to three decimals; check it against CI's first fidelity.json.
+# The least cosine with the converted model.onnx a build keeps on the 5 fidelity images. CI's first compile with Model
+# Compiler 3.0.1.0 measured w16a16 0.99994 and w8a8 0.99622. A floor allows three times the measured loss, 1 - cosine,
+# rounded down to three decimals.
 FIDELITY_FLOORS = {"w16a16": 0.999, "w8a8": 0.988}
 
 

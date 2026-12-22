@@ -72,8 +72,8 @@ numerical_fidelity:
 accuracy:
   datasets:
   # accuracy.py scores whole categories: it builds each one's memory bank from all of its train images on the board.
-  # A seeded 5 of the 15 categories, to stay inside the benchmark job's 45 minutes with the dataset unpack; on one x86
-  # core the bank of the largest of them, bottle, took 16 s to reduce. The board's time is not yet measured.
+  # A seeded 5 of the 15 categories, to stay inside the benchmark job's 45 minutes with the dataset unpack: scoring
+  # them takes 27 minutes on a DevKit.
   - {id: mvtec-ad, variant: full, sha256: 82306f0562ff650e5e85fd405d9ba871ffc91ddd68cfb0e4065ed08ec8f34a7f, size_bytes: 5267678508, samples: 5}
 
 performance: {}

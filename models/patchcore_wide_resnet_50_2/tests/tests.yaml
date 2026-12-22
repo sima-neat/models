@@ -3,8 +3,18 @@ conversion:
 compile:
   run_tests: true
 accuracy:
-  run_tests: false
-  skip_reason: No DevKit accuracy report has been published for this model yet.
+  run_tests: true
+  expected:
+    w16a16:
+      mvtec-ad-full:
+        image_auroc: 0.9939
+    w8a8:
+      mvtec-ad-full:
+        image_auroc: 0.9935
 performance:
-  run_tests: false
-  skip_reason: No DevKit performance report has been published for this model yet.
+  run_tests: true
+  expected:
+    w16a16:
+      throughput_fps: 393.4
+    w8a8:
+      throughput_fps: 898.3
