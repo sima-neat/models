@@ -81,8 +81,14 @@ Every output costs time and memory, even one the application never reads,
 because the model still computes and converts it. Restoring BlazePose GHUM
 Heavy's 256x256 mask and 64x64x39 heatmap beside its three small outputs
 lowered DevKit throughput from 416 to 369 fps, and raised latency from 4.4 to
-7.1 ms and MLA memory from 46 to 71 MiB. Drop an output only when no consumer
-needs it, and state that the package differs from the original model.
+7.1 ms and MLA memory from 46 to 71 MiB. Most of that latency is the
+conversion after the MLA, which the application can skip: with
+`inference_terminal.mla_only = true` it gets the MLA's BF16 outputs and
+converts only those it reads. That cut one call on a 256x256 crop from 6.4 to
+4.3 ms, against 4.0 ms for the three-output package. So keep the original
+model's outputs, and drop one only when no consumer needs it and the
+remaining cost matters. State that such a package differs from the original
+model.
 
 ## Outputs
 
