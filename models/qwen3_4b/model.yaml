@@ -19,6 +19,7 @@ license:
 upstream:
   repository: https://huggingface.co/simaai/Qwen3-4B-Autoround-Safetensors
   revision: 0f817a6534b786a6bdc5c5477b62c87a6a86de4c
+  paper_url: https://arxiv.org/abs/2505.09388
   derived_from: https://huggingface.co/Qwen/Qwen3-4B
 
 compilation:

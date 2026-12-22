@@ -24,6 +24,7 @@ license:
 upstream:
   repository: https://huggingface.co/viktor-zaritskyi-sima/lightglue-superpoint-open
   revision: 168f1fc3ce17e12cf7f6cfe78089621b96995242
+  paper_url: https://arxiv.org/abs/2306.13643
   derived_from: https://github.com/cvg/LightGlue/tree/5a650c444718caffc2669dc0094cde908f42dd73
 
 resources:

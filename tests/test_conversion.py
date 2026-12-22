@@ -415,6 +415,16 @@ def test_changing_outputs_invalidates_saved_selection(repository):
         conversion.apply_selection(model, {"yolo26x": {"conversion_fingerprint": original}}, root=repository)
 
 
+def test_conversion_fingerprint_ignores_the_paper_url(repository):
+    model = load_and_validate_model(repository / "models/yolo26x")
+    other_paper = {**model, "upstream": {**model["upstream"], "paper_url": "https://arxiv.org/abs/1512.03385"}}
+    assert other_paper != model
+
+    assert conversion.conversion_fingerprint(repository, other_paper) == conversion.conversion_fingerprint(
+        repository, model
+    )
+
+
 def test_publication_completes_only_after_validated_output(repository, tmp_path):
     directory = output(tmp_path / "output")
     registry = Registry()
