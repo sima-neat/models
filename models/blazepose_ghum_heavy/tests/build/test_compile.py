@@ -265,6 +265,13 @@ def test_surgery_keeps_three_outputs_and_turns_channel_pads_into_identity_convol
     assert weights[spatial.input[1]].tolist() == [0, 0, 1, 1, 0, 0, 1, 1]
 
 
+def test_inference_constants_match_the_converted_graph(load_script: Callable[[str], ModuleType]) -> None:
+    surgery, model = load_script("surgery"), load_script("inference").BlazeposeGhumHeavy
+
+    assert surgery.INPUT_SHAPE == [1, model.INPUT_SIZE, model.INPUT_SIZE, 3]
+    assert model.OUTPUT_SIZES == tuple(int(np.prod(shape)) for shape in surgery.OUTPUT_SHAPES.values())
+
+
 @pytest.mark.parametrize(
     ("case", "match"),
     [
