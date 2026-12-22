@@ -517,11 +517,11 @@ draw or decoding changed. Review those differences before recording a new score.
 Copy the reviewed `reference-metrics.yaml` entry into `model.yaml`
 ([reference metrics](metadata-schema.md#reference-metrics)), and give the command and
 its output in the pull request. The DevKit regression values in `tests/tests.yaml`
-come from the compiled build's own reports, never from the baseline. When the baseline uses a different decoding
-protocol from the deployment (such as beam search beside a greedy deployment),
-record that protocol in `conditions`, set `accuracy_gate: false`, and explain
-the difference in `note` (which requires code owner approval) so the score
-displays without gating the 8% reference check. Automatic builds and benchmarks do not run these scripts or include
+come from the compiled build's own reports, never from the baseline. When the baseline uses a different decoding protocol from the deployment (such as
+beam search beside a greedy deployment), record that protocol in `conditions` and
+explain the difference in `note`. Keep the 8% reference gate enabled where the
+deployment stays within 8%, and either omit datasets past 8% or set
+`accuracy_gate: false` with code owner approval so the score displays ungated. Automatic builds and benchmarks do not run these scripts or include
 them in their fingerprints.
 
 ### GenAI baseline
