@@ -1445,6 +1445,46 @@ def test_the_report_fails_when_a_selected_build_never_started(tmp_path: Path) ->
     assert "::error::1 build(s) never started; see the run's annotations." in result.stdout
 
 
+def test_the_report_fails_when_a_compile_job_is_skipped(tmp_path: Path) -> None:
+    pages = [
+        {
+            "jobs": [
+                {
+                    "name": "Compile 1/1 (m0 … m0) / m0/w8a8 (w8a8) / Compile",
+                    "conclusion": "skipped",
+                    "run_attempt": 1,
+                    "html_url": "https://example.test",
+                }
+            ]
+        }
+    ]
+
+    result, _ = run_report(tmp_path, pages, selected=1)
+
+    assert result.returncode == 1
+    assert "::error::1 model build job(s) did not publish." in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("compile_result", "expected"),
+    [("success", True), ("failure", True), ("cancelled", True), ("skipped", False)],
+)
+def test_the_report_runs_only_when_compile_was_not_skipped(compile_result: str, expected: bool) -> None:
+    condition = load(WORKFLOW)["jobs"]["report-partial-publication"]["if"]
+    assert (
+        evaluate(
+            condition,
+            {
+                "always()": True,
+                "needs.plan.result": "success",
+                "needs.plan.outputs.compile_count": "3",
+                "needs.compile.result": compile_result,
+            },
+        )
+        is expected
+    )
+
+
 # Reusable build workflow: compile on the self-hosted compiler
 
 

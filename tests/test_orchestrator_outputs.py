@@ -3,8 +3,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from model_registry.cli import main
-from model_registry.matrix_batches import MATRIX_BATCH_SIZE
+from model_registry.errors import ValidationError
+from model_registry.matrix_batches import MATRIX_BATCH_SIZE, job_output_bytes
 from model_registry.orchestrator_outputs import authorization_outputs, plan_outputs
 
 
@@ -164,3 +166,21 @@ def test_authorize_runner_matrix_writes_outputs_and_summary_when_requested(tmp_p
     assert summary.read_text(encoding="utf-8") == (
         "Authorized 1 compile invocation(s) in 1 batch(es), including 0 elevated runner request(s).\n"
     )
+
+
+def test_plan_outputs_rejects_combined_outputs_above_job_outputs_budget(monkeypatch) -> None:
+    plan = {
+        "conversion_sources": {"model_a": {"s3_key": "k" * 200}},
+        "regression_profiles": [["model_a", "w8a8"]],
+        "compile": {"include": []},
+        "benchmark": {"include": [build("model_a", target="modalix", stages=["accuracy"])]},
+    }
+    _, outputs, _ = plan_outputs(plan)
+    combined = sum(job_output_bytes(value) for value in outputs.values())
+    batches_only = job_output_bytes(outputs["benchmark_batches"])
+    assert combined > batches_only
+
+    # Between batches_only and combined: split_matrix passes, but the combined job-output check fails.
+    monkeypatch.setattr("model_registry.orchestrator_outputs.JOB_OUTPUTS_BUDGET", combined - 1)
+    with pytest.raises(ValidationError, match="plan job outputs take"):
+        plan_outputs(plan)

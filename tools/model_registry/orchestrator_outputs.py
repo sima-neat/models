@@ -10,7 +10,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from .matrix_batches import compact_json, split_matrix
+from .errors import ValidationError
+from .matrix_batches import JOB_OUTPUTS_BUDGET, compact_json, job_output_bytes, split_matrix
 
 # Benchmarks run on Modalix boards only.
 BENCHMARK_TARGET = "modalix"
@@ -23,6 +24,17 @@ LLIMA_RUNNER_SCRIPT = "scripts/run_llima_compilation.sh"
 def _unescaped_json(document: Any) -> str:
     """Compact JSON with non-ASCII characters kept, as `jq -c` wrote these outputs before."""
     return json.dumps(document, separators=(",", ":"), ensure_ascii=False)
+
+
+def _require_outputs_fit_budget(outputs: dict[str, str], job_name: str) -> None:
+    """Reject combined job outputs that exceed JOB_OUTPUTS_BUDGET counted as UTF-16."""
+    used = sum(job_output_bytes(value) for value in outputs.values())
+    if used > JOB_OUTPUTS_BUDGET:
+        raise ValidationError(
+            f"{job_name} job outputs take {used:,} bytes counted as UTF-16, above the budget of "
+            f"{JOB_OUTPUTS_BUDGET:,}: GitHub fails a job whose outputs exceed 1,048,576 bytes "
+            "(agents/rules.md#limits)"
+        )
 
 
 def plan_outputs(plan: dict[str, Any]) -> tuple[str, dict[str, str], list[str]]:
@@ -59,6 +71,7 @@ def plan_outputs(plan: dict[str, Any]) -> tuple[str, dict[str, str], list[str]]:
         "benchmark_batches": compact_json(split_matrix(benchmark_matrix)),
         "benchmark_count": str(benchmark_count),
     }
+    _require_outputs_fit_budget(outputs, "plan")
     summary = [
         f"Compile: {compile_count} invocation(s).",
         f"Benchmarks for reused builds: {benchmark_count} invocation(s).",
@@ -83,6 +96,7 @@ def authorization_outputs(authorized: dict[str, Any]) -> tuple[dict[str, str], l
         "compile_batches": compact_json(batches),
         "has_on_demand": "true" if any(entry.get("build_on_demand") is True for entry in entries) else "false",
     }
+    _require_outputs_fit_budget(outputs, "authorize-runner-classes")
     summary = [
         f"Authorized {len(entries)} compile invocation(s) in {len(batches['include'])} batch(es), including "
         f"{elevated} elevated runner request(s).",

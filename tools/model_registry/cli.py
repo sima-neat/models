@@ -62,6 +62,15 @@ AUTHOR_COMMANDS = frozenset(
     }
 )
 
+# The largest authorized entry, LLiMa's of 735 characters, with its comma and its share of the batch headers, as UTF-16.
+LARGEST_AUTHORIZED_ENTRY_BYTES = 1_475
+# validate-models fails above this many automatic invocations, so a run that builds them all fits one job's outputs.
+MAX_AUTOMATIC_INVOCATIONS = JOB_OUTPUTS_BUDGET // LARGEST_AUTHORIZED_ENTRY_BYTES
+# Linux refuses to start a process when one environment variable, NAME=value with its final NUL, holds more than
+# this many bytes (MAX_ARG_STRLEN). Every job that compiles or writes the catalog gets conversion_sources in one.
+ENVIRONMENT_VARIABLE_LIMIT = 131_072
+CONVERSIONS_VARIABLE = "MODEL_REGISTRY_CONVERSIONS"
+
 
 def tool_version() -> str:
     try:
@@ -562,16 +571,6 @@ def _validate(args: argparse.Namespace) -> int:
     result = {"model_id": model["id"], "model_dir": str(args.model_dir.resolve()), "valid": True}
     print(json.dumps(result, sort_keys=True) if args.json_output else f"Valid model: {model['id']}")
     return 0
-
-
-# The largest authorized entry, LLiMa's of 735 characters, with its comma and its share of the batch headers, as UTF-16.
-LARGEST_AUTHORIZED_ENTRY_BYTES = 1_475
-# validate-models fails above this many automatic invocations, so a run that builds them all fits one job's outputs.
-MAX_AUTOMATIC_INVOCATIONS = JOB_OUTPUTS_BUDGET // LARGEST_AUTHORIZED_ENTRY_BYTES
-# Linux refuses to start a process when one environment variable, NAME=value with its final NUL, holds more than
-# this many bytes (MAX_ARG_STRLEN). Every job that compiles or writes the catalog gets conversion_sources in one.
-ENVIRONMENT_VARIABLE_LIMIT = 131_072
-CONVERSIONS_VARIABLE = "MODEL_REGISTRY_CONVERSIONS"
 
 
 def _validate_models(args: argparse.Namespace) -> int:

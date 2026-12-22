@@ -32,9 +32,10 @@ for attempt in 1 2 3; do
   sleep $(( attempt * 15 ))
 done
 # A build's own jobs end in / Compile or / Publish; its nested benchmark jobs report their own failures.
+# Compile is never legitimately skipped; Publish skips when Compile fails or for non-LLiMa on-demand builds.
 jq '[.[].jobs[] | select(
-      (.name | test(" / (Compile|Publish)$")) and
-      .conclusion != "success" and .conclusion != "skipped"
+      ((.name | test(" / Compile$")) and .conclusion != "success") or
+      ((.name | test(" / Publish$")) and .conclusion != "success" and .conclusion != "skipped")
     ) | {name, conclusion, html_url}]' "$jobs" > "$failed"
 count="$(jq 'length' "$failed")"
 # A compile batch that fails before its builds start lists no job, only a run annotation.
