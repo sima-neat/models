@@ -422,6 +422,17 @@ def test_benchmark_fingerprints_ignore_the_license(stage: str) -> None:
 
 
 @pytest.mark.parametrize("stage", ["performance", "accuracy"])
+def test_benchmark_fingerprints_ignore_the_paper_url(stage: str) -> None:
+    model = load_and_validate_model(ROOT / "models" / "rf_detr_small", SCHEMA)
+    other_paper = {**model, "upstream": {**model["upstream"], "paper_url": "https://arxiv.org/abs/1512.03385"}}
+    assert other_paper != model
+
+    assert benchmark_fingerprint(
+        ROOT, other_paper, "w8a8_mixed_w16a16", RF_DETR_BUILDS, stage
+    ) == benchmark_fingerprint(ROOT, model, "w8a8_mixed_w16a16", RF_DETR_BUILDS, stage)
+
+
+@pytest.mark.parametrize("stage", ["performance", "accuracy"])
 def test_a_whole_model_benchmark_fingerprint_covers_every_component_build(stage: str) -> None:
     model = load_and_validate_model(ROOT / "models" / "rf_detr_small", SCHEMA)
     rebuilt = {**RF_DETR_BUILDS, "backbone": {"run_id": "run-backbone-2", "artifact_sha256": "b" * 64}}
