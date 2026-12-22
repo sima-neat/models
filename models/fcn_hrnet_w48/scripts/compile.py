@@ -30,9 +30,9 @@ from afe.core.utils import convert_data_generator_to_iterable
 from afe.load.importers.general_importer import onnx_source
 from calibration import calibration_samples, fidelity_names, preprocess_image
 from model_inputs.images import read_images
-from model_registry.compile_script import compiler_log_level, component_parameters, parse_arguments, read_mpk_manifest
-from model_registry.fidelity import fidelity_report
 from model_registry.model import load_model as load_metadata
+from model_utils.compile import compiler_log_level, component_parameters, parse_arguments, read_mpk_manifest
+from model_utils.fidelity import fidelity_report
 from sima_utils.data.data_generator import DataGenerator
 from surgery import CLASS_COUNT, INPUT, INPUT_SHAPE, LOGITS_SHAPE, prepare_model
 
@@ -170,18 +170,15 @@ def measure_fidelity(source: Path, candidate: Any, dataset: Path, config: dict[s
 
 def main() -> int:
     arguments = parse_arguments(__doc__, MODEL_DIR)
+    (model,) = arguments.models
     # force replaces any handler an import installed first, which would otherwise drop these lines from the job log.
     logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s", force=True)
-    archive, quantized = compile_model(
-        arguments.model, arguments.output_dir, arguments.build_profile, arguments.dataset
-    )
+    archive, quantized = compile_model(model, arguments.output_dir, arguments.build_profile, arguments.dataset)
     logging.info("Compiled MPK: %s", archive)
     fidelity = load_metadata(MODEL_DIR).get("numerical_fidelity")
     if fidelity is not None:
         logging.info("Measuring numerical fidelity on %d images", fidelity["selection"]["samples"])
-        report = measure_fidelity(
-            arguments.model, quantized, arguments.fidelity_dataset, fidelity, arguments.build_profile
-        )
+        report = measure_fidelity(model, quantized, arguments.fidelity_dataset, fidelity, arguments.build_profile)
         (arguments.output_dir / "fidelity.json").write_text(
             json.dumps(report, allow_nan=False, indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )
