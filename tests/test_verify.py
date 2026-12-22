@@ -214,6 +214,14 @@ def test_a_review_cannot_skip_the_change_or_a_criterion_every_page_has() -> None
     assert ["--model" in problems[0], problems[1:]] == [True, ["layout: applies to every page"]]
 
 
+def test_evidence_cannot_be_kept_inside_the_repository(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(verify, "ROOT", tmp_path)
+
+    with pytest.raises(SystemExit, match="inside the repository"):
+        verify.capture({"pages": [verify.catalog_page("styles.css")], "removals": []}, tmp_path / "evidence")
+    assert not (tmp_path / "evidence").exists()
+
+
 def test_a_page_edited_after_the_captures_makes_the_review_stale(tmp_path: Path, monkeypatch, capsys) -> None:
     repository, output = tmp_path / "repository", tmp_path / "evidence"
     (repository / "datasets").mkdir(parents=True)

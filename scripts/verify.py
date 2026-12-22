@@ -59,7 +59,7 @@ def main() -> int:
     selection.add_argument("--base", help="target branch or commit to compare the working tree with")
     selection.add_argument("--model", action="append", help="check this model's pages instead; repeat for more")
     browser.add_argument("--plan", action="store_true", help="print the affected pages as JSON and stop")
-    browser.add_argument("--output", type=Path, help="new directory for the evidence (default: a temporary one)")
+    browser.add_argument("--output", type=Path, help="new directory outside the repository (default: a temporary one)")
     review = commands.add_parser("review", help="fail unless the recorded review meets every criterion")
     review.add_argument("evidence", type=Path, help="the directory the browser command printed")
     args = parser.parse_args()
@@ -321,6 +321,9 @@ def capture(plan: dict[str, Any], output: Path | None) -> int:
         return 0
     if output is None:
         output = Path(tempfile.mkdtemp(prefix="models-verify-"))
+    elif output.resolve().is_relative_to(ROOT):
+        # The review compares the checkout with the captured one, so evidence kept inside would count as a change.
+        raise SystemExit(f"{output} is inside the repository; name a directory outside it")
     elif output.exists() and any(output.iterdir()):
         raise SystemExit(f"{output} already holds files; name a new directory so runs stay separate")
     output = output.resolve()
