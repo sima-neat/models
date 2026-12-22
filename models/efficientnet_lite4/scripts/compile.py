@@ -26,9 +26,9 @@ from afe.ir.tensor_type import ScalarType
 from afe.load.importers.general_importer import onnx_source
 from calibration import CLASSES, calibration_samples, fidelity_names, preprocess_image
 from model_inputs.images import read_images
-from model_registry.compile_script import compiler_log_level, component_parameters, parse_arguments, read_mpk_manifest
-from model_registry.fidelity import compare_with_onnx, write_fidelity_report
 from model_registry.model import load_model as load_metadata
+from model_utils.compile import compiler_log_level, component_parameters, parse_arguments, read_mpk_manifest
+from model_utils.fidelity import compare_with_onnx, write_fidelity_report
 from sima_utils.data.data_generator import DataGenerator
 
 LOG = logging.getLogger("efficientnet_lite4.compile")
@@ -135,10 +135,10 @@ def main() -> int:
     # The compiler's intermediates stay in the temporary directory; the comparison runs before it is removed.
     with tempfile.TemporaryDirectory(prefix=f"{MODEL_ID}-", dir=os.environ.get("RUNNER_TEMP")) as temporary:
         candidate = compile_model(
-            arguments.model, arguments.output_dir, Path(temporary), arguments.build_profile, arguments.dataset
+            arguments.models[0], arguments.output_dir, Path(temporary), arguments.build_profile, arguments.dataset
         )
         compared = compare_with_onnx(
-            arguments.model, candidate, fidelity_samples(arguments.fidelity_dataset), input_name, ["logits"]
+            arguments.models[0], candidate, fidelity_samples(arguments.fidelity_dataset), input_name, ["logits"]
         )
     write_fidelity_report(MODEL_DIR, arguments.build_profile, compared, arguments.output_dir)
     return 0
