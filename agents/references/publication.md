@@ -187,7 +187,13 @@ One orchestrator run publishes the catalog at three points:
    ([branch catalogs](branch-catalogs.md)) and lists each build whose compile fingerprint
    is out of date as pending, including the builds of models the run does not plan. A
    pending profile keeps its prior builds and their benchmark fingerprints, so the
-   previous build stays visible.
+   previous build stays visible. On `develop`, any publication that initializes a revision
+   first reads the branch tip with `git ls-remote` and fails unless the revision is that tip.
+   It checks before it uploads documentation, and again before it initializes the catalog.
+   A manual dispatch, a re-run or a late Publish job of an older revision would otherwise
+   replace the current catalog and undo license corrections made since. Push runs on
+   `develop` already publish in order, because they share one concurrency group that does
+   not cancel.
 2. Each build's Publish job adds its builds and package and clears its pending entry.
 3. `publish-catalog` writes the final snapshot. It carries metadata-only changes, and when
    nothing compiles it is the catalog the reused builds' benchmarks read.
@@ -305,10 +311,10 @@ These are Vulcan behaviors that this repository relies on and cannot check:
 - After the plan window, an unpublished build has no guarantee. Start a new workflow run
   when its conversion is gone.
 
-### Private production reads
+### Authenticated conversion reads
 
-When a selection's read URL is the production IAM API, `fetch_conversion` signs its
-artifact metadata request, also on a cache hit.
+In staging and production, when a selection's read URL is the environment's IAM API,
+`fetch_conversion` signs its artifact metadata request, also on a cache hit.
 The compile job assumes the registry role with an inline session policy that allows only
 `GET /v1/runs/*/artifacts/onnx`. It passes those credentials to the compile step as
 `MODEL_REGISTRY_READ_AWS_*`, so the runner's own dataset credentials stay in place. A

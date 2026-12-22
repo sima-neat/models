@@ -328,7 +328,8 @@ tasks, and may hold other known accuracy metrics. The files list these today:
 | ADE20K | semantic segmentation | `miou` |
 | DAVIS 2017 | video object segmentation | `jf_mean`, `j_mean`, `f_mean` |
 | DOTA v1.0 | oriented object detection | `dota_obb_map50` |
-| FLEURS | automatic speech recognition | `wer` |
+| FLEURS English | automatic speech recognition | `wer` |
+| FLEURS Japanese | automatic speech recognition | `cer` |
 | GSM8K | text generation | `gsm8k_exact_match` |
 | HPatches | feature point detection | `keypoint_repeatability`, `homography_accuracy` |
 | IFEval | text generation | `ifeval_prompt_strict_accuracy` |
@@ -345,10 +346,10 @@ tasks, and may hold other known accuracy metrics. The files list these today:
 A speech recognition model measures with the shared speech modules, so every
 model is scored the same way. `model_inputs.fleurs` reads the FLEURS recordings
 and `model_inputs.librispeech` the LibriSpeech ones, each in filename order, and
-`accuracy.py` draws the seeded sample with `subset.sample`. A model that scores both takes one
-`--dataset <name>=<directory>` per dataset, maps the name to its reader, and
-clamps `--limit` to each dataset's size, so FLEURS's 647 recordings stay whole
-beside a capped LibriSpeech test-other sample. A model behind Neat's GenAI
+`accuracy.py` draws the seeded sample with `subset.sample`. A model that scores
+several datasets takes one `--dataset <name>=<directory>` per dataset, maps each
+name to its reader, and clamps `--limit` to each dataset's size so any dataset
+smaller than `--limit` stays whole. A model behind Neat's GenAI
 server leaves out a recording longer than its 30 s window, which the server
 would cut, and records the count in the dataset's `details` as
 `longer_than_window`. test-other holds 7 such recordings.
@@ -361,15 +362,23 @@ the server on the first request. The first dataset's `inference_seconds`
 includes server startup and model loading. Later datasets reuse the running
 server. The performance benchmark warms it up before timing.
 
-For both Nemotron window sizes, bind the language as in the
-[performance script](performance-script.md#models-with-cpu-stages-around-one-mpk).
-Start each recording with fresh state. The last
-step's text is the transcript. `model_report.speech_error_rates.error_rates(references,
-transcripts, language)` returns `wer`, `wer_as_written` and `cer` together.
-`wer` and `cer` normalize both texts for the spoken language first, and English
-uses Whisper's English normalizer. `wer_as_written` lowercases and strips
+For both Nemotron window sizes, bind each dataset's language prompt with
+`functools.partial` (such as `en-US` for English sets and `ja-JP` for FLEURS
+Japanese) and record it in the dataset's `details`. Start each recording with
+fresh state. The last step's text is the transcript.
+`model_report.speech_error_rates.error_rates(references, transcripts, language)`
+returns `wer`, `wer_as_written` and `cer` together, or `cer` alone for a
+language written without spaces such as Japanese, where whitespace-separated
+word error rate would score whole sentences as single words. `wer` and `cer`
+normalize both texts for the spoken language first: English uses Whisper's
+English normalizer, and Japanese writes digits and the percent sign as spoken,
+so "15%" matches "十五パーセント". `wer_as_written` lowercases and strips
 punctuation only, so it also counts a number written as digits against one
-written as words.
+written as words. A model that scores several languages passes each dataset's
+language, so FLEURS Japanese (`fleurs-ja-jp-test`, read by
+`model_inputs.fleurs`) is scored with `ja` beside English datasets with `en`.
+Pass `--limit` to score a seeded subset of each dataset when you want a shorter
+DevKit run. Datasets smaller than `--limit` stay whole.
 
 FLEURS and LibriSpeech references are word for word. A model mode that edits its text, for
 example one that rewrites numbers and units and drops asides, therefore scores
@@ -431,8 +440,8 @@ recordings repeated until the decoder's last position, adding 216 errors and
 raising corpus WER from 0.048 to 0.062 (above the quantized DevKit build's
 0.048). Whisper's `baseline_accuracy.py` therefore uses OpenAI's standard
 decoding (beam size 5, timestamps, automatic language detection, and temperature
-fallback) over the same 30 s window and scorer, and sets `accuracy_gate: false`
-with a `note` because the deployment uses greedy decoding.
+fallback) over the same 30 s window and scorer, noting the decoding difference
+because the deployment uses greedy decoding.
 
 Run an ONNX baseline with the package versions `scripts/requirements-accuracy.txt`
 pins. A library that decodes or resizes images can change the pixels between

@@ -20,7 +20,7 @@ IAM API for every write and for the reads that need credentials.
 | Setting | Comes from |
 | --- | --- |
 | AWS region, buckets, KMS keys | the `resolve-vulcan-config` jobs, which call `sima-neat/.github/.github/workflows/vulcan-resolve-config.yml` with the environment and pass its outputs, such as `aws_region`, to each job |
-| IAM API URL, publisher and promotion roles | the GitHub environment variables `VULCAN_ARTIFACT_REGISTRY_API_URL`, `VULCAN_ARTIFACT_REGISTRY_PUBLISHER_ROLE_ARN`, and `VULCAN_ARTIFACT_REGISTRY_PROMOTION_ROLE_ARN` |
+| IAM API URL, publisher and promotion roles | the GitHub environment variables `VULCAN_ARTIFACT_REGISTRY_API_URL`, `VULCAN_ARTIFACT_REGISTRY_PUBLISHER_ROLE_ARN`, `VULCAN_ARTIFACT_REGISTRY_DEVELOP_PUBLISHER_ROLE_ARN`, and `VULCAN_ARTIFACT_REGISTRY_PROMOTION_ROLE_ARN` |
 | public endpoint in CI | the GitHub environment variable `VULCAN_ARTIFACT_REGISTRY_PUBLIC_READ_URL` |
 | public endpoint in the model browser, `check-main-merge`, and `check_onnx_regressions.py` | `website/scripts/portal-config.mjs`, `artifact-browser/config.js`, `artifact-browser/environment.js`, `scripts/check_main_merge.sh`, and `scripts/check_onnx_regressions.py` |
 
