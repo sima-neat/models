@@ -614,8 +614,15 @@ def yunet_like() -> Callable[..., Path]:
                     )
                 )
                 initializers.append(numpy_helper.from_array(np.array([1, -1, channels], np.int64), f"{name}_shape"))
-                nodes.append(helper.make_node("Conv", ["input", f"{name}_w"], [f"{name}_conv"],
-                                              strides=[stride, stride], kernel_shape=[stride, stride]))
+                nodes.append(
+                    helper.make_node(
+                        "Conv",
+                        ["input", f"{name}_w"],
+                        [f"{name}_conv"],
+                        strides=[stride, stride],
+                        kernel_shape=[stride, stride],
+                    )
+                )
                 perm = [0, 3, 2, 1] if name == broken else [0, 2, 3, 1]
                 nodes.append(helper.make_node("Transpose", [f"{name}_conv"], [f"{name}_t"], perm=perm))
                 scored = head in ("cls", "obj")
@@ -626,8 +633,11 @@ def yunet_like() -> Callable[..., Path]:
                     nodes.append(helper.make_node("Sigmoid", [f"{name}_r"], [name]))
                 outputs.append(helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, [1, side * side, channels]))
         graph = helper.make_graph(
-            nodes, "yunet_like", [helper.make_tensor_value_info("input", onnx.TensorProto.FLOAT, [1, 3, 640, 640])],
-            outputs, initializers,
+            nodes,
+            "yunet_like",
+            [helper.make_tensor_value_info("input", onnx.TensorProto.FLOAT, [1, 3, 640, 640])],
+            outputs,
+            initializers,
         )
         opset = [helper.make_opsetid("", onnx_opset_version())]
         onnx.save(helper.make_model(graph, opset_imports=opset, ir_version=10), path)
@@ -647,8 +657,12 @@ def yunet_mpk_manifest() -> Callable[[ModuleType], dict]:
             "plugins": [
                 {"sequence": 1, "processor": "EV74"},
                 {"sequence": 2, "processor": "MLA"},
-                {"sequence": 3, "processor": "EV74", "config_params": {"kernel": "pass_through"},
-                 "output_nodes": [{"size": size} for size in recipe.OUTPUT_BYTES]},
+                {
+                    "sequence": 3,
+                    "processor": "EV74",
+                    "config_params": {"kernel": "pass_through"},
+                    "output_nodes": [{"size": size} for size in recipe.OUTPUT_BYTES],
+                },
             ],
         }
 

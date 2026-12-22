@@ -50,8 +50,18 @@ def test_detections_return_to_image_pixels_through_the_letterbox(
 
 def test_head_maps_reject_an_output_of_the_wrong_size(load_script: Callable[[str], ModuleType]) -> None:
     accuracy = load_script("accuracy")
-    outputs = [np.zeros((1, accuracy.GRIDS[int(name.split("_")[1])], accuracy.GRIDS[int(name.split("_")[1])],
-                         accuracy.HEADS[name.split("_")[0]]), np.float32) for name in accuracy.OUTPUTS]
+    outputs = [
+        np.zeros(
+            (
+                1,
+                accuracy.GRIDS[int(name.split("_")[1])],
+                accuracy.GRIDS[int(name.split("_")[1])],
+                accuracy.HEADS[name.split("_")[0]],
+            ),
+            np.float32,
+        )
+        for name in accuracy.OUTPUTS
+    ]
 
     assert accuracy.head_maps(outputs)["kps_32"].shape == (400, 10)
     outputs[-1] = outputs[-1][..., :8]
