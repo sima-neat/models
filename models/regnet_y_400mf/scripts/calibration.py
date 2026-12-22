@@ -1,4 +1,4 @@
-"""RegNetY-400MF preprocessing and ImageNet sample selection, shared by compile.py and accuracy.py."""
+"""RegNetY-400MF preprocessing and ImageNet sample selection for compile.py and accuracy.py."""
 
 from __future__ import annotations
 
@@ -18,16 +18,41 @@ CROP = 224
 RESCALE = np.float32(1 / 255)
 MEAN = np.asarray([0.485, 0.456, 0.406], dtype=np.float32)
 STD = np.asarray([0.229, 0.224, 0.225], dtype=np.float32)
-# imagenet-2012/cal holds cal2012/<image>.
+# imagenet-2012/cal holds cal2012/<image> and imagenet-2012/val holds val2012/<image>, each with
+# annotations/labels_<split>.json, whose category IDs are the ImageNet class indices.
 IMAGE_SUFFIXES = (".jpeg",)
+# Calibration and fidelity draw only from cal2012, so no scored val2012 image calibrates the model.
 CALIBRATION_SPLIT = "cal2012"
 CALIBRATION_SEED = 42
 CLASSES = 1000
+MODEL_DIR = Path(__file__).resolve().parents[1]
+
+
+def prepare_calibration_data(dataset: Path, sample_count: int) -> np.ndarray:
+    """Return the seeded cal2012 images as one NHWC float32 batch (the compiler takes channels-last)."""
+    names = calibration_names(dataset, sample_count)
+    images = read_images(dataset, names)
+
+    return np.stack([preprocess_image(images[name]) for name in names])
+
+
+def calibration_names(dataset: Path, count: int) -> list[str]:
+    names = split_names(dataset, CALIBRATION_SPLIT)
+    if count > len(names):
+        raise ValueError(f"calibration requires {count} images, but {dataset} has {len(names)}")
+
+    return random.Random(CALIBRATION_SEED).sample(names, count)
+
+
+def split_names(dataset: Path, split: str) -> list[str]:
+    names = [name for name in image_names(dataset, IMAGE_SUFFIXES) if PurePosixPath(name).parent.name == split]
+    if not names:
+        raise ValueError(f"{dataset} has no images under {split}/")
+    return names
 
 
 def preprocess_image(content: bytes) -> np.ndarray:
-    """Decode, resize, crop and normalize one image into a float32 HWC tensor, as torchvision's Resize and
-    CenterCrop do: the longer side truncates to an integer and the crop offset rounds to the nearest pixel."""
+    """Decode, resize, centre-crop, and normalize one image to float32 HWC, matching torchvision's rounding."""
     with Image.open(io.BytesIO(content)) as source:
         image = source.convert("RGB")
     width, height = image.size
@@ -41,26 +66,17 @@ def preprocess_image(content: bytes) -> np.ndarray:
     return (np.asarray(image, dtype=np.float32) * RESCALE - MEAN) / STD
 
 
-def split_names(dataset: Path, split: str) -> list[str]:
-    """The split's images; an archive holds them under its top-level directory."""
-    names = [name for name in image_names(dataset, IMAGE_SUFFIXES) if PurePosixPath(name).parent.name == split]
-    if not names:
-        raise ValueError(f"{dataset} has no images under {split}/")
-    return names
+def fidelity_samples(dataset: Path) -> list[np.ndarray]:
+    # Deferred so DevKit callers (accuracy.py) can import this module without model_registry.
+    from model_registry.model import load_model
 
-
-def calibration_samples(dataset: Path, count: int) -> np.ndarray:
-    """A seeded sample of the calibration images, preprocessed and stacked in NHWC order."""
-    names = split_names(dataset, CALIBRATION_SPLIT)
-    if count > len(names):
-        raise ValueError(f"calibration requires {count} images, but {dataset} has {len(names)}")
-    selected = random.Random(CALIBRATION_SEED).sample(names, count)
-    images = read_images(dataset, selected)
-    return np.stack([preprocess_image(images[name]) for name in selected])
+    selection = load_model(MODEL_DIR)["numerical_fidelity"]["selection"]
+    names = fidelity_names(dataset, int(selection["seed"]), int(selection["offset"]), int(selection["samples"]))
+    images = read_images(dataset, names)
+    return [preprocess_image(images[name]) for name in names]
 
 
 def fidelity_names(dataset: Path, seed: int, offset: int, samples: int) -> list[str]:
-    """Calibration images for the fidelity comparison, selected as declared in model.yaml."""
     names = split_names(dataset, CALIBRATION_SPLIT)
     if offset + samples > len(names):
         raise ValueError(f"fidelity selection needs {offset + samples} images, but {dataset} has {len(names)}")
