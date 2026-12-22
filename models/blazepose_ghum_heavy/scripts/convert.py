@@ -1,7 +1,6 @@
 """Convert MediaPipe's BlazePose GHUM Heavy TFLite to ONNX with tf2onnx, check it against TFLite, and cut it to its
 landmark outputs with surgery.py."""
 
-import argparse
 import shutil
 import subprocess
 import sys
@@ -10,16 +9,15 @@ from pathlib import Path, PurePosixPath
 
 import numpy as np
 import onnx
-from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
-from model_registry.fetch import Fetcher
-from model_registry.model import conversion_outputs, load_and_validate_model
+from model_registry.dependencies import onnx_opset_version
+from model_registry.model import conversion_outputs
+from model_utils.convert import fetch_source, parse_arguments
+from model_utils.onnx_graph import validate_export
 from surgery import INPUT, INPUT_SHAPE, SOURCE_OUTPUT_SHAPES, prepare_model
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
 TFLITE = "pose_landmark_heavy.tflite"
-# The tf2onnx export's interface, before surgery.py keeps three of its five outputs.
-INTERFACE = {INPUT: INPUT_SHAPE, **SOURCE_OUTPUT_SHAPES}
 EXPORT_OUTPUTS = list(SOURCE_OUTPUT_SHAPES)
 # Largest ONNX-against-TFLite difference per output, at least three times what seeds 123-132 measured at the
 # manifest's opset: 0.012 px, 3e-8, 0.015, 0.002 and 2.7e-5 m.
@@ -31,22 +29,6 @@ def validate_source(source):
     declared = (source.get("type"), PurePosixPath(str(source.get("uri", ""))).name)
     if declared != ("file", TFLITE):
         raise ValueError(f"Expected the TFLite file {TFLITE}, model.yaml declares {declared}")
-
-
-def validate_export(path):
-    model = onnx.load(path, load_external_data=False)
-    onnx.checker.check_model(model)
-    require_onnx_opset_version(model)
-    values = [*model.graph.input, *model.graph.output]
-    if [value.name for value in values] != list(INTERFACE):
-        raise ValueError(f"Expected input {INPUT} and outputs {', '.join(EXPORT_OUTPUTS)}")
-    for value in values:
-        tensor = value.type.tensor_type
-        shape = [d.dim_value for d in tensor.shape.dim]
-        if tensor.elem_type != onnx.TensorProto.FLOAT or shape != INTERFACE[value.name]:
-            raise ValueError(f"Unexpected dtype or shape for {value.name}")
-    if any(tensor.data_location == onnx.TensorProto.EXTERNAL for tensor in model.graph.initializer):
-        raise ValueError("This conversion workflow requires one self-contained ONNX file")
 
 
 def name_constants(path):
@@ -84,7 +66,7 @@ def export_tflite(source, export):
     converter = [sys.executable, "-m", "tf2onnx.convert", "--opset", str(onnx_opset_version())]
     subprocess.run([*converter, "--tflite", str(source), "--output", str(export)], check=True)
     name_constants(export)
-    validate_export(export)
+    validate_export(export, {INPUT: INPUT_SHAPE}, SOURCE_OUTPUT_SHAPES)
 
 
 def compare_with_tflite(source, export):
@@ -98,7 +80,7 @@ def compare_with_tflite(source, export):
     session = ort.InferenceSession(str(export), providers=["CPUExecutionProvider"])
     errors = dict.fromkeys(EXPORT_OUTPUTS, 0.0)
     for seed in SEEDS:
-        sample = np.random.RandomState(seed).uniform(0, 1, INTERFACE[INPUT]).astype(np.float32)
+        sample = np.random.RandomState(seed).uniform(0, 1, INPUT_SHAPE).astype(np.float32)
         interpreter.set_tensor(image["index"], sample)
         interpreter.invoke()
         expected = {item["name"]: interpreter.get_tensor(item["index"]) for item in interpreter.get_output_details()}
@@ -127,17 +109,9 @@ def convert(source, output_dir):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--conversion", default="default", help="conversion entry in model.yaml")
-    parser.add_argument("--output-dir", type=Path, required=True)
-    args = parser.parse_args()
-    conversions = load_and_validate_model(MODEL_DIR).get("conversion", {})
-    if args.conversion not in conversions:
-        parser.error(f"unknown conversion {args.conversion!r}; model.yaml declares: {', '.join(sorted(conversions))}")
-    source = conversions[args.conversion]["source"]
+    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
     validate_source(source)
-    path, *_ = Fetcher().fetch_source(source)
-    convert(path, args.output_dir.resolve())
+    convert(fetch_source(source), output_dir)
 
 
 if __name__ == "__main__":

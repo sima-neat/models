@@ -11,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 import onnx
+from model_utils.onnx_graph import finalize_graph, prune, shapes
 from onnx import helper, numpy_helper
 from scores import pose_probability
 
@@ -43,10 +44,6 @@ def _require(condition, message):
         raise ValueError(f"Unsupported BlazePose graph: {message}")
 
 
-def _shapes(values) -> dict[str, list[int]]:
-    return {value.name: [dimension.dim_value for dimension in value.type.tensor_type.shape.dim] for value in values}
-
-
 def _expose_pose_logit(model: onnx.ModelProto) -> None:
     """Bypass only the pose sigmoid. In BF16 it rounds many distinct scores to 1 before COCO ranks them."""
     producers = {name: node for node in model.graph.node for name in node.output}
@@ -59,21 +56,6 @@ def _expose_pose_logit(model: onnx.ModelProto) -> None:
     model.graph.output[1].name = POSE_LOGIT
 
 
-def _prune(model: onnx.ModelProto) -> None:
-    """Drop nodes and initializers that no longer reach a graph output."""
-    needed = {value.name for value in model.graph.output}
-    kept = []
-    for node in reversed(model.graph.node):
-        if any(name in needed for name in node.output):
-            kept.append(node)
-            needed.update(node.input)
-    del model.graph.node[:]
-    model.graph.node.extend(reversed(kept))
-    initializers = [value for value in model.graph.initializer if value.name in needed]
-    del model.graph.initializer[:]
-    model.graph.initializer.extend(initializers)
-
-
 def _appended_channels(pads: np.ndarray) -> int:
     """The zero channels a Pad appends to an NCHW tensor, or 0 when it pads anything else."""
     pads = pads.tolist()
@@ -84,7 +66,7 @@ def _replace_channel_pads(model: onnx.ModelProto) -> None:
     """Replace each channel Pad with a 1x1 convolution whose weight is an identity matrix over zero rows."""
     initializers = {value.name: numpy_helper.to_array(value) for value in model.graph.initializer}
     inferred = onnx.shape_inference.infer_shapes(model, strict_mode=True)
-    shapes = _shapes([*inferred.graph.input, *inferred.graph.value_info])
+    value_shapes = shapes([*inferred.graph.input, *inferred.graph.value_info])
     found = {node.output[0] for node in model.graph.node if node.output}
     _require(set(CHANNEL_PADS) <= found, f"lacks {sorted(set(CHANNEL_PADS) - found)}")
     for node in model.graph.node:
@@ -97,7 +79,7 @@ def _replace_channel_pads(model: onnx.ModelProto) -> None:
         _require(appended > 0, f"{name} does not append channels")
         constant = all(attribute.name == "mode" and attribute.s == b"constant" for attribute in node.attribute)
         _require(len(node.input) == 2 and constant, f"{name} does not pad with zeros")
-        channels = shapes[node.input[0]][1]
+        channels = value_shapes[node.input[0]][1]
         weight = np.zeros((channels + appended, channels, 1, 1), np.float32)
         weight[np.arange(channels), np.arange(channels)] = 1
         weight_name = f"{name}/identity_weight"
@@ -132,18 +114,16 @@ def prepare_model(source: Path, output_dir: Path) -> Path:
     output_dir.mkdir(parents=True, exist_ok=True)
     model = onnx.load(source)
     onnx.checker.check_model(model)
-    _require(_shapes(model.graph.input) == {INPUT: INPUT_SHAPE}, f"inputs {_shapes(model.graph.input)}")
-    _require(_shapes(model.graph.output) == SOURCE_OUTPUT_SHAPES, f"outputs {_shapes(model.graph.output)}")
+    _require(shapes(model.graph.input) == {INPUT: INPUT_SHAPE}, f"inputs {shapes(model.graph.input)}")
+    _require(shapes(model.graph.output) == SOURCE_OUTPUT_SHAPES, f"outputs {shapes(model.graph.output)}")
     outputs = {value.name: value for value in model.graph.output}
     del model.graph.output[:]
     model.graph.output.extend(outputs[name] for name in SOURCE_OUTPUTS)
     _expose_pose_logit(model)
-    _prune(model)
+    prune(model)
     _replace_channel_pads(model)
-    _prune(model)
-    del model.graph.value_info[:]
-    model = onnx.shape_inference.infer_shapes(model, strict_mode=True)
-    onnx.checker.check_model(model, full_check=True)
+    prune(model)
+    model = finalize_graph(model)
     path = output_dir / "blazepose_ghum_heavy_landmarks.onnx"
     onnx.save(model, path)
     validate_rewrite(source, path)

@@ -22,7 +22,7 @@ def converter(load_script: Callable[[str], ModuleType]) -> ModuleType:
 def test_output_agreement(case, converter: ModuleType):
     rng = np.random.RandomState(0)
     expected = {
-        name: rng.uniform(-1, 1, shape).astype(np.float32) for name, shape in list(converter.INTERFACE.items())[1:]
+        name: rng.uniform(-1, 1, shape).astype(np.float32) for name, shape in converter.SOURCE_OUTPUT_SHAPES.items()
     }
     actual = {name: value + 1e-6 for name, value in expected.items()}
     if case == "missing":
@@ -44,13 +44,14 @@ def test_output_agreement(case, converter: ModuleType):
 @pytest.mark.parametrize("case", ["valid", "opset", "order", "dtype", "shape"])
 def test_fixed_onnx_interface(tmp_path, case, converter: ModuleType):
     helper = onnx.helper
+    inputs, outputs = {converter.INPUT: converter.INPUT_SHAPE}, converter.SOURCE_OUTPUT_SHAPES
     values = [
         helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape)
-        for name, shape in converter.INTERFACE.items()
+        for name, shape in {**inputs, **outputs}.items()
     ]
     nodes = [
         helper.make_node("Constant", [], [value.name], value=onnx.numpy_helper.from_array(np.zeros(shape, np.float32)))
-        for value, shape in zip(values[1:], list(converter.INTERFACE.values())[1:])
+        for value, shape in zip(values[1:], outputs.values())
     ]
     if case == "order":
         values[1], values[2] = values[2], values[1]
@@ -63,10 +64,10 @@ def test_fixed_onnx_interface(tmp_path, case, converter: ModuleType):
     path = tmp_path / "model.onnx"
     onnx.save(model, path)
     if case == "valid":
-        converter.validate_export(path)
+        converter.validate_export(path, inputs, outputs)
     else:
         with pytest.raises(ValueError):
-            converter.validate_export(path)
+            converter.validate_export(path, inputs, outputs)
 
 
 def _numbered_export(path, scale, offset, unused=False):
