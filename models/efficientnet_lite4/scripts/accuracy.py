@@ -85,16 +85,20 @@ def main(argv: list[str] | None = None) -> int:
         if count == 1 or count % 500 == 0 or count == len(names):
             log(f"{count}/{len(names)} images, {(time.monotonic() - started) / count * 1000:.0f} ms/image")
 
-    report = model_report.from_accuracy({
-        dataset_id: {
-            "metrics": {
-                "top1_accuracy": top1 / len(names),
-                "top5_accuracy": top5 / len(names),
+    report = model_report.from_accuracy(
+        {
+            dataset_id: {
+                "metrics": {
+                    "top1_accuracy": top1 / len(names),
+                    "top5_accuracy": top5 / len(names),
+                },
+                "split": VALIDATION_SPLIT,
+                "evaluated_samples": len(names),
+                "available_samples": len(available),
+                "details": {"inference_seconds": round(time.monotonic() - started, 1)},
             },
-            "split": VALIDATION_SPLIT, "evaluated_samples": len(names), "available_samples": len(available),
-            "details": {"inference_seconds": round(time.monotonic() - started, 1)},
-        },
-    })
+        }
+    )
     report.save(args.output)
     measured = report.document["datasets"][dataset_id]["metrics"]
     print(json.dumps({name: round(value, 4) for name, value in measured.items()}))
