@@ -28,9 +28,14 @@ jobs:
           cache: pip
 
       - name: Install model-registry
-        run: python -m pip install -e .
+        run: python -m pip install -e '.[tests]'
 
       - name: Check the merge
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: scripts/check_main_merge.sh "$HEAD_SHA"
+
+      - name: Check ONNX regression tests
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python scripts/check_onnx_regressions.py --all-onnx --branch develop --sha "$HEAD_SHA"

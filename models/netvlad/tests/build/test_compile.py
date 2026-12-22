@@ -6,7 +6,7 @@ import sys
 import tarfile
 from collections.abc import Callable
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -14,7 +14,6 @@ import numpy as np
 import onnx
 import pytest
 from model_registry.dependencies import onnx_opset_version
-from model_registry.errors import ValidationError
 from model_registry.model import load_model as load_metadata
 from PIL import Image
 
@@ -95,41 +94,56 @@ def test_selection_is_a_seeded_shuffle_of_the_pittsburgh_images_only(
 def test_calibration_images_precede_the_fidelity_selection(
     tmp_path: Path, model_dir: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
-    recipe = load_script("compile")
+    recipe, calibration_module = load_script("compile"), load_script("calibration")
     root = tmp_path / "cal"
     (root / "pitts30k" / "images" / "000").mkdir(parents=True)
     for index in range(80):
         (root / "pitts30k" / "images" / "000" / f"{index:06d}_pitch1_yaw1.jpg").write_bytes(b"")
     metadata = load_metadata(model_dir)
     selection = metadata["numerical_fidelity"]["selection"]
-    fidelity = recipe.select_images(root, selection["seed"], selection["offset"], selection["samples"])
+    fidelity = calibration_module.select_images(root, selection["seed"], selection["offset"], selection["samples"])
 
     for profile in PROFILES:
         count = recipe.component_parameters(model_dir, profile, recipe.COMPONENT_ID)["calibration_samples"]
-        calibration = recipe.calibration_names(root, selection, count)
+        calibration = calibration_module.calibration_names(root, selection, count)
         # model.yaml calibrates every build on 20 images and compares 5 more, starting at offset 50.
         assert (len(calibration), len(fidelity)) == (20, 5)
         assert not set(calibration) & set(fidelity)
     with pytest.raises(ValueError, match="must begin after the calibration images"):
-        recipe.calibration_names(root, {**selection, "offset": 49}, 50)
+        calibration_module.calibration_names(root, {**selection, "offset": 49}, 50)
 
 
 @pytest.mark.parametrize(("precision", "per_token"), [("w8a8", True), ("w8a16", True), ("w16a16", False)])
 def test_every_build_calibrates_and_only_bf16_weights_skip_per_token_quantization(
     precision: str, per_token: bool, load_script: Callable[[str], ModuleType]
 ) -> None:
-    recipe = load_script("compile")
+    quantize = load_script("quantize")
+    defines = sys.modules["afe.apis.defines"]
 
-    recipe.quantization(precision, 2048)
+    quantize.quantization_config({"precision": precision, "calibration_bins": 2048})
 
-    arguments = recipe.QuantizationParams.call_args.kwargs
+    arguments = defines.QuantizationParams.call_args.kwargs
     # The VLAD norm's Sqrt is an INT8 lookup table even in the BF16 builds, so every build calibrates its range.
-    recipe.HistogramMSEMethod.assert_called_once_with(2048)
-    assert arguments["calibration_method"] is recipe.HistogramMSEMethod.return_value
-    assert arguments["activation_quantization_scheme"] is recipe.bfloat16_scheme.return_value
+    defines.HistogramMSEMethod.assert_called_once_with(2048)
+    assert arguments["calibration_method"] is defines.HistogramMSEMethod.return_value
+    assert arguments["activation_quantization_scheme"] is defines.bfloat16_scheme.return_value
     assert arguments.get("per_token_quant", False) is per_token
     with pytest.raises(ValueError, match="unsupported precision"):
-        recipe.quantization("w4a8", 2048)
+        quantize.quantization_config({"precision": "w4a8", "calibration_bins": 2048})
+
+
+@pytest.mark.parametrize("precision", ["w4a8", "w4a16"])
+def test_an_unsupported_precision_fails_before_reading_calibration_bins(
+    precision: str, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    # A precision this recipe does not configure must name itself, not fail on calibration_bins it never declares.
+    defines = MagicMock()
+    monkeypatch.setitem(sys.modules, "afe.apis.defines", defines)
+
+    with pytest.raises(ValueError, match=f"unsupported precision: {precision}"):
+        load_script("quantize").quantization_config({"precision": precision})
+    defines.HistogramMSEMethod.assert_not_called()
+    defines.QuantizationParams.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -145,19 +159,28 @@ def test_every_build_calibrates_and_only_bf16_weights_skip_per_token_quantizatio
 def test_only_a_mixed_w8a8_profile_runs_its_pooling_bf16(
     profile: str, parameters: dict[str, Any], message: str, load_script: Callable[[str], ModuleType]
 ) -> None:
-    recipe = load_script("compile")
+    quantize = load_script("quantize")
 
-    assert recipe.bf16_regions("w8a8_mixed", {"precision": "w8a8", "bf16_regions": ["pooling"]}) == ["pooling"]
-    assert recipe.bf16_regions("w8a16", {"precision": "w8a16"}) == []
+    assert quantize.bf16_regions("w8a8_mixed", {"precision": "w8a8", "bf16_regions": ["pooling"]}) == ["pooling"]
+    assert quantize.bf16_regions("w8a16", {"precision": "w8a16"}) == []
     with pytest.raises(ValueError, match=message):
-        recipe.bf16_regions(profile, parameters)
+        quantize.bf16_regions(profile, parameters)
 
 
 @pytest.mark.parametrize(("int8_convolutions", "honored"), [(12, True), (0, False), (13, False)])
 def test_a_mixed_build_fails_unless_afe_runs_exactly_the_marked_convolutions_int8(
-    int8_convolutions: int, honored: bool, load_script: Callable[[str], ModuleType]
+    int8_convolutions: int,
+    honored: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    load_script: Callable[[str], ModuleType],
 ) -> None:
-    recipe = load_script("compile")
+    quantize = load_script("quantize")
+    int8, bf16 = "int8", "bfloat16_int8"
+    monkeypatch.setitem(
+        sys.modules,
+        "afe.core.configs",
+        SimpleNamespace(QuantizationPrecision=SimpleNamespace(INT_8=int8, BFLOAT_16_INT8_WEIGHTS=bf16)),
+    )
 
     class ConvAddActivationOp:
         pass
@@ -169,15 +192,14 @@ def test_a_mixed_build_fails_unless_afe_runs_exactly_the_marked_convolutions_int
         return item
 
     quantized = MagicMock()
-    int8, bf16 = recipe.QuantizationPrecision.INT_8, recipe.QuantizationPrecision.BFLOAT_16_INT8_WEIGHTS
     quantized._net.iter_nodes_recursive.return_value = [node(int8)] * int8_convolutions + [node(bf16)] * 3
 
     if honored:
-        recipe.require_bf16_pooling(quantized)
+        quantize.require_mixed_precision(quantized)
     else:
         # Too few means AFE ignored the marks; too many means INT8 reached conv5_3 or the pooling.
         with pytest.raises(RuntimeError, match="expected the encoder's 12 convolutions before conv5_3 in INT8"):
-            recipe.require_bf16_pooling(quantized)
+            quantize.require_mixed_precision(quantized)
 
 
 def test_compile_reads_the_declared_build_parameters(model_dir: Path, load_script: Callable[[str], ModuleType]) -> None:
@@ -194,8 +216,6 @@ def test_compile_reads_the_declared_build_parameters(model_dir: Path, load_scrip
         **calibration,
     }
     assert metadata["numerical_fidelity"]["outputs"] == [recipe.OUTPUT]
-    with pytest.raises(ValidationError, match="unknown build profile: w32a32"):
-        recipe.component_parameters(model_dir, "w32a32", component_id)
 
 
 def _mpk_manifest() -> dict[str, Any]:
@@ -259,12 +279,70 @@ def test_compile_reports_the_compilers_silent_exit_as_an_error(
     # AFE raised a bare SystemExit when it could not segment NetVLAD's 32768-wide L2 normalization at INT8.
     loaded.quantize.return_value.compile.side_effect = SystemExit()
     monkeypatch.setattr(recipe, "load_model", lambda *args, **kwargs: loaded)
-    parameters = {"precision": "w16a16", "calibration_bins": 2048, "calibration_samples": 1}
+    monkeypatch.setattr(recipe, "prepare_calibration_data", lambda *args: "data")
+    model = _write_encoder_stand_in(tmp_path / "model.onnx")
 
     with pytest.raises(RuntimeError, match="failed to compile"):
-        recipe.compile_model(
-            tmp_path / "model.onnx", tmp_path / "out", "w16a16", parameters, np.zeros((1, 480, 640, 3))
-        )
+        recipe.compile_model(model, tmp_path / "out", "w16a16", tmp_path / "cal")
+
+
+def test_a_corrupted_mpk_fails_its_audit_before_it_is_copied(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    recipe = load_script("compile")
+
+    def compile_mpk(output_path: str, log_level: int) -> None:
+        # Bytes that are not a gzip archive.
+        Path(output_path).mkdir(parents=True)
+        (Path(output_path) / "netvlad_mpk.tar.gz").write_bytes(b"mpk")
+
+    loaded = MagicMock()
+    loaded.quantize.return_value.compile.side_effect = compile_mpk
+    monkeypatch.setattr(recipe, "load_model", lambda *args, **kwargs: loaded)
+    monkeypatch.setattr(recipe, "prepare_calibration_data", lambda *args: "data")
+    model = _write_encoder_stand_in(tmp_path / "model.onnx")
+
+    with pytest.raises(tarfile.ReadError):
+        recipe.compile_model(model, tmp_path / "out", "w16a16", tmp_path / "cal")
+    assert list((tmp_path / "out" / "model").iterdir()) == []
+
+
+@pytest.mark.parametrize("profile_id", PROFILES)
+def test_every_build_calibrates_ahead_of_the_fidelity_images_and_a_mixed_one_compiles_a_marked_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType], profile_id: str
+) -> None:
+    recipe = load_script("compile")
+    # The fetched source may be a content-addressed file without the .onnx suffix.
+    model = _write_encoder_stand_in(tmp_path / "sha256_model")
+    published = model.read_bytes()
+    calls = []
+    monkeypatch.setattr(
+        recipe,
+        "prepare_calibration_data",
+        lambda dataset, count, selection: calls.append((count, selection["offset"])) or "images",
+    )
+    monkeypatch.setattr(recipe, "require_mixed_precision", lambda quantized: calls.append("int8 encoder"))
+    graphs = []
+    monkeypatch.setattr(recipe, "onnx_source", lambda graph, **kwargs: graphs.append((graph, onnx.load(graph), kwargs)))
+
+    with pytest.raises(RuntimeError, match="expected one MPK"):
+        recipe.compile_model(model, tmp_path / "out", profile_id, tmp_path / "cal")
+
+    mixed = profile_id == "w8a8_mixed"
+    assert calls == [(20, 50), *(["int8 encoder"] if mixed else [])]
+    ((graph, imported, importer),) = graphs
+    assert importer == {"shape_dict": {"image": (1, 3, 480, 640)}, "layout": "NCHW"}
+    assert Path(graph).name == ("model.onnx" if mixed else "sha256_model")
+    assert sum(node.op_type == "AnnotatePrecision" for node in imported.graph.node) == (2 if mixed else 0)
+    assert model.read_bytes() == published
+    quantize = recipe.load_model.return_value.quantize.call_args.kwargs
+    assert quantize["model_name"] == f"netvlad_{profile_id}"
+    # The one calibration array feeds the graph's input, wrapped for the compiler.
+    recipe.InputName.assert_called_once_with("image")
+    recipe.DataGenerator.assert_called_once_with({recipe.InputName.return_value: "images"})
+    wrapped = recipe.convert_data_generator_to_iterable
+    wrapped.assert_called_once_with(recipe.DataGenerator.return_value)
+    assert quantize["calibration_data"] is wrapped.return_value
 
 
 def test_fidelity_compares_the_quantized_descriptors_with_the_reference(
@@ -273,7 +351,7 @@ def test_fidelity_compares_the_quantized_descriptors_with_the_reference(
     recipe = load_script("compile")
     fidelity = load_metadata(recipe.MODEL_DIR)["numerical_fidelity"]
     pixel_values = (1.0, 2.0)
-    images = np.stack([np.full((480, 640, 3), value) for value in pixel_values])
+    images = {f"{value}.jpg": np.full((480, 640, 3), value) for value in pixel_values}
     reference_inputs = []
 
     def reference(image: np.ndarray) -> np.ndarray:
@@ -285,8 +363,7 @@ def test_fidelity_compares_the_quantized_descriptors_with_the_reference(
     candidate.execute.side_effect = [
         [np.append(np.full(4095, value), value + 1).reshape(1, 4096)] for value in pixel_values
     ]
-    monkeypatch.setattr(recipe, "select_images", lambda dataset, seed, offset, samples: ["a.jpg", "b.jpg"])
-    monkeypatch.setattr(recipe, "load_images", lambda dataset, names: images)
+    monkeypatch.setattr(recipe, "fidelity_samples", lambda dataset, selection: images)
 
     report = recipe.measure_fidelity(reference, candidate, tmp_path / "cal", fidelity, "w8a8_mixed")
 
@@ -301,17 +378,12 @@ def test_fidelity_compares_the_quantized_descriptors_with_the_reference(
 @pytest.mark.parametrize(
     ("model", "arguments", "message"),
     [
-        ("weights.pth", ["--compile-invocation", "model"], "a build profile compiles in one invocation named after it"),
-        ("model.onnx", ["--compile-invocation", "w16a16"], "--model must be the verified weights.pth"),
-        (
-            "weights.pth",
-            ["--compile-invocation", "w16a16"],
-            "every build calibrates; pass the dataset-registry --dataset",
-        ),
-        ("weights.pth", ["--compile-invocation", "w16a16", "--dataset", "{cal}"], "pass --fidelity-dataset"),
+        ("model.onnx", ["--compile-invocation", "model"], "a build profile compiles in one invocation named after it"),
+        ("weights.pth", ["--compile-invocation", "w16a16"], "pass one --model per conversion output: model.onnx"),
+        ("model.onnx", ["--compile-invocation", "w16a16", "--dataset", "{cal}"], "pass --fidelity-dataset"),
     ],
 )
-def test_compile_main_rejects_a_wrong_invocation_model_or_missing_dataset(
+def test_compile_main_rejects_a_wrong_invocation_model_or_missing_fidelity_dataset(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -345,44 +417,27 @@ def test_compile_main_rejects_a_wrong_invocation_model_or_missing_dataset(
     assert message in capsys.readouterr().err
 
 
-def test_reference_aggregates_soft_assigned_residuals_per_cluster(builder: ModuleType) -> None:
-    # Two clusters over three-channel features with an identity WPCA, so the descriptor is the normalized VLAD.
-    centroids = np.asarray([[0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
-    assignment = np.zeros((2, 3, 1, 1))
-    identity, no_bias = np.eye(6), np.zeros(6)
-    # One cell holding 3 * e_0 normalizes to e_0; equal logits split it evenly, leaving residual e_0 - c_k per cluster.
-    one_cell = np.asarray([3.0, 0.0, 0.0]).reshape(3, 1, 1)
-    expected = np.asarray([[1.0, -1.0, 0.0], [1.0, 0.0, -1.0]]) / np.sqrt(2) / np.sqrt(2)
+def test_compile_main_requires_a_calibration_dataset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    recipe = load_script("compile")
+    (tmp_path / "model.onnx").touch()
+    (tmp_path / "cal").mkdir()
+    arguments = ["--model", str(tmp_path / "model.onnx"), "--output-dir", str(tmp_path / "out")]
+    arguments += ["--build-profile", "w16a16", "--compile-invocation", "w16a16", "--fidelity-dataset"]
+    monkeypatch.setattr(sys, "argv", ["compile.py", *arguments, str(tmp_path / "cal")])
 
-    descriptor = builder.reference_descriptor(one_cell, centroids, assignment, identity, no_bias)
-
-    np.testing.assert_allclose(descriptor, expected.ravel())
-    # A strong assignment to cluster 0 moves the cell's weight there; cluster 1's residual shrinks to zero.
-    assignment[0, 0] = 100.0
-    descriptor = builder.reference_descriptor(one_cell, centroids, assignment, identity, no_bias)
-    np.testing.assert_allclose(descriptor, np.asarray([1.0, -1.0, 0.0, 0.0, 0.0, 0.0]) / np.sqrt(2), atol=1e-12)
-
-
-def test_descriptor_comparison_rejects_shape_nan_and_drift(builder: ModuleType) -> None:
-    expected = builder._l2_normalize(np.random.RandomState(1).normal(0, 1, builder.DESCRIPTOR_DIM), 0)
-    actual = expected[None].astype(np.float32)
-
-    assert builder.compare_descriptors(expected, actual) == pytest.approx(1.0)
-    with pytest.raises(ValueError, match="Unexpected or non-finite"):
-        builder.compare_descriptors(expected, actual[:, :512])
-    with pytest.raises(ValueError, match="Unexpected or non-finite"):
-        builder.compare_descriptors(expected, np.where(np.arange(actual.size) == 7, np.nan, actual))
-    drifted = actual.copy()
-    drifted[0, 0] += 1e-3
-    with pytest.raises(AssertionError, match="descriptor"):
-        builder.compare_descriptors(expected, drifted)
+    with pytest.raises(ValueError, match="every build calibrates; pass the dataset-registry --dataset"):
+        recipe.main()
 
 
 @pytest.mark.parametrize("case", ["valid", "opset", "order", "dtype", "shape", "unfolded"])
-def test_fixed_onnx_interface(tmp_path: Path, case: str, builder: ModuleType) -> None:
+def test_fixed_onnx_interface(tmp_path: Path, case: str, load_script: Callable[[str], ModuleType]) -> None:
+    converter = load_script("convert")
     helper = onnx.helper
     values = [
-        helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape) for name, shape in builder.INTERFACE.items()
+        helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape)
+        for name, shape in converter.INTERFACE.items()
     ]
     if case == "order":
         values.reverse()
@@ -399,11 +454,13 @@ def test_fixed_onnx_interface(tmp_path: Path, case: str, builder: ModuleType) ->
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", OPSET + 1 if case == "opset" else OPSET)])
     path = tmp_path / "model.onnx"
     onnx.save(model, path)
+    inputs = {"image": converter.INTERFACE["image"]}
+    outputs = {"descriptor": converter.INTERFACE["descriptor"]}
     if case == "valid":
-        builder.validate_export(path)
+        converter.validate_export(path, inputs, outputs, forbidden_ops=("Constant", "Shape"))
     else:
         with pytest.raises(ValueError):
-            builder.validate_export(path)
+            converter.validate_export(path, inputs, outputs, forbidden_ops=("Constant", "Shape"))
 
 
 def test_encoder_keeps_torchvision_vgg16_layer_indices(builder: ModuleType) -> None:
@@ -427,12 +484,10 @@ def test_encoder_matches_torchvision_vgg16_features_layer_by_layer(builder: Modu
     assert [repr(layer) for layer in builder.build_encoder()] == [repr(layer) for layer in expected]
 
 
-def test_int8_marks_cover_the_encoder_up_to_conv5_3_and_leave_its_normalization_unsplit(
-    tmp_path: Path, builder: ModuleType
-) -> None:
+def _write_encoder_stand_in(path: Path) -> Path:
+    """A stand-in for the export: two encoder operations, then the per-cell normalization reading conv5_3."""
     helper = onnx.helper
     conv5_3 = "/encoder/encoder.28/Conv_output_0"
-    # A stand-in for the export: two encoder operations, then the per-cell normalization reading conv5_3.
     nodes = [
         helper.make_node("Relu", ["image"], ["/encoder/encoder.0/Relu_output_0"], name="/encoder/encoder.0/Relu"),
         helper.make_node("Relu", ["/encoder/encoder.0/Relu_output_0"], [conv5_3], name="/encoder/encoder.28/Conv"),
@@ -443,14 +498,21 @@ def test_int8_marks_cover_the_encoder_up_to_conv5_3_and_leave_its_normalization_
     values = [helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, [1, 2]) for name in ("image", "descriptor")]
     eps = onnx.numpy_helper.from_array(np.asarray(1e-12, np.float32), "eps")
     graph = helper.make_graph(nodes, "fixture", values[:1], values[1:], [eps])
-    path = tmp_path / "model.onnx"
     onnx.save(helper.make_model(graph, opset_imports=[helper.make_opsetid("", OPSET)]), path)
+    return path
 
-    assert builder.annotate_int8_encoder(path) == {"int8": 1, "bfloat16": 1}
+
+def test_int8_marks_cover_the_encoder_up_to_conv5_3_and_leave_its_normalization_unsplit(
+    tmp_path: Path, load_script: Callable[[str], ModuleType]
+) -> None:
+    quantize = load_script("quantize")
+    model = onnx.load(_write_encoder_stand_in(tmp_path / "model.onnx"))
+
+    marked = quantize.apply_mixed_precision(model, "w8a8_mixed")
 
     marks = {
         node.name.removesuffix("/AnnotatePrecision"): node.attribute[0].s.decode()
-        for node in onnx.load(path).graph.node
+        for node in marked.graph.node
         if node.op_type == "AnnotatePrecision"
     }
     # No mark splits the normalization, so AFE can fuse it into one L2Norm that inherits conv5_3's BF16.

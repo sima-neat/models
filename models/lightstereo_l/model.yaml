@@ -1,5 +1,3 @@
-# A build profile of this model compiles for over 20 minutes, so it builds only on request.
-build-on-demand: true
 display_name: LightStereo-L
 description: The large LightStereo network, estimating disparity from a rectified stereo image pair.
 model_type: vision
@@ -28,7 +26,6 @@ conversion:
     uri: hf://models/XiandaGuo/OpenStereo@cac6f81baeb0099522adc72859b1bda46bfcf6e7/checkpoint/LightStereo/LightStereo-L-SceneFlow.ckpt
     sha256: 25d07a7d2e1edfb300296ab15430a131c0f48932c343236c49a8952a4c1c265d
     size_bytes: 98896265
-  outputs: [weights.pth]
 
 compilation:
   format: onnx
@@ -50,7 +47,7 @@ build_profiles:
         parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 16, bf16_regions: [readout]}
 
   # No w16a16 yet: its compile lost the default 32 GiB runner on both CI attempts, after 59 and 40 minutes, and
-  # left no log. Uncomment it once the build has a runner class that completes it. compile.py keeps its recipe.
+  # left no log. Uncomment it once the build has a runner class that completes it. quantize.py retains the settings.
   # w16a16:
   #   calibration_dataset: scene-flow-cal
   #   components:
@@ -76,6 +73,16 @@ accuracy:
 performance: {}
 
 reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: scene-flow
+    split: test
+  conditions: FP32 ONNX Runtime, 4370 samples, each 960x540 view ImageNet-normalized,
+    pixels with true disparity above 0 and under 192
+  metrics:
+    epe: 0.5913491734889607
+    d1_all: 2.138525830853895
 - source: https://github.com/XiandaGuo/OpenStereo/blob/23d71c92e33ad1f80dfc42bf29f5c6a914d38769/docs/1.model_zoo.md
   dataset: {id: scene-flow, split: test}
   conditions: Mixed precision (AMP), each view edge-padded above to 544x960, pixels with true disparity above 0 and under 192

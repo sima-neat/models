@@ -27,8 +27,19 @@ reads it (`compile_fingerprint` and `benchmark_fingerprint` in
 | registry runs | compile and package runs carry `metadata.build_on_demand: true`, and their artifacts use `retention_class: on-demand` instead of `branch` | `publish_compilations`, `publish_packages` in `registry.py` |
 | publication | `publish` and `publish-package` fail with `on-demand publication requires publish-candidate` | same functions |
 
+Only a LLiMa model sets the flag ([LLiMa builds](llima-builds.md)). Every other model
+builds automatically: a push plans it when `representative-models.yaml` lists it or the
+push changes it ([which models a push plans](branch-catalogs.md#which-models-a-push-plans)).
+No check enforces this, so [`rules.md`](../rules.md#compile) states it.
+
 A push validates an on-demand model and publishes its catalog metadata. It compiles and
-benchmarks nothing for that model, even when its inputs change.
+benchmarks nothing for that model, even when its inputs change. `representative-models.yaml`
+may therefore not list one.
+
+The registry accepts a promotion only for a model whose catalog entry is on demand, and it
+rejects a branch's catalog while that branch promotes a build of a model without the flag
+([when a promoted profile leaves
+`model.yaml`](promotion-operations.md#when-a-promoted-profile-leaves-modelyaml)).
 
 ## Dispatch a build
 

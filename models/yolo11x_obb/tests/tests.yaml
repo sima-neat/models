@@ -3,8 +3,20 @@ conversion:
 compile:
   run_tests: true
 accuracy:
-  run_tests: false
-  skip_reason: No full DOTA validation report published yet.
+  run_tests: true
+  expected:
+    w16a16:
+      dota-v1-0-val:
+        dota_obb_map50: 0.7755
+        dota_obb_map: 0.5244
+    w8a8:
+      dota-v1-0-val:
+        dota_obb_map50: 0.7693
+        dota_obb_map: 0.5117
 performance:
-  run_tests: false
-  skip_reason: No Neat performance report published yet.
+  run_tests: true
+  expected:
+    w8a8:
+      throughput_fps: 40.3
+    w16a16:
+      throughput_fps: 9.5

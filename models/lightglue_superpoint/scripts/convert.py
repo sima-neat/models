@@ -1,22 +1,23 @@
-"""Publish LightGlue's matcher weights from the pinned Hugging Face checkpoint as the weights.pth surgery.py reads.
+"""Export LightGlue's matcher with surgery.py and verify soft assignment parity against transformers.
 
-Conversion only changes the file format: surgery.py rebuilds the matcher for the MLA at compile time. The checkpoint
-also holds SuperPoint, its keypoint detector, which the weights leave out. config.json must declare the architecture
-surgery.py writes out.
+See docs/getting-started.md for setup and commands.
 """
 
-import argparse
-import json
+import shutil
+import tempfile
 from pathlib import Path
 
-from model_registry.conversion import conversion_outputs
-from model_registry.fetch import Fetcher
-from model_registry.model import load_and_validate_model
+import numpy as np
+from calibration import IMAGE_HEIGHT, IMAGE_WIDTH, KEYPOINTS
+from model_utils.convert import fetch_source, parse_arguments
+from model_utils.onnx_graph import open_session, validate_export
+from surgery import INPUTS, OUTPUT, assignment_matrix, load_lightglue, prepare_model
+from utils.convert_helpers import compare_assignment, onnx_inputs, sample_pair, validate_config
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
 SOURCE = ("file_set", "model.safetensors", ["model.safetensors", "config.json"])
-# The config.json values that decide the matcher's architecture; surgery.py builds LightGlue with them.
+# The config.json values that decide the matcher's architecture. surgery.py builds LightGlue with them.
 ARCHITECTURE = {
     "model_type": "lightglue",
     "descriptor_dim": 256,
@@ -29,7 +30,30 @@ ARCHITECTURE = {
     "attention_bias": True,
     "filter_threshold": 0.1,
 }
-DETECTOR_PREFIX = "keypoint_detector."
+
+FORBIDDEN_OPS = {"Shape", "Size", "If", "Loop"}
+# Synthetic pairs, and how far each exported assignment, a probability, may be from transformers' on them.
+SEEDS = range(123, 128)
+ATOL = 1e-3
+
+
+def convert(checkpoint, output_dir):
+    validate_config(checkpoint.parent, ARCHITECTURE)
+    output_dir.mkdir(parents=True, exist_ok=False)
+    output_graph = output_dir / "model.onnx"
+
+    with tempfile.TemporaryDirectory(prefix="lightglue_superpoint-") as temporary:
+        graph = prepare_model(checkpoint, Path(temporary))
+        validate_export(graph, INPUTS, OUTPUT, forbidden_ops=FORBIDDEN_OPS)
+        max_error = compare_outputs(load_lightglue(checkpoint), graph)
+        shutil.move(graph, output_graph)
+
+    print(
+        f"Seeded-pair transformers/ONNX assignment and match check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}, "
+        f"largest assignment error {max_error:.1e}: {output_graph}"
+    )
+
+    return output_graph
 
 
 def validate_source(source):
@@ -38,39 +62,41 @@ def validate_source(source):
         raise ValueError(f"Expected the Hugging Face file set {SOURCE}, model.yaml declares {declared}")
 
 
-def validate_config(directory):
-    config = json.loads((directory / "config.json").read_text(encoding="utf-8"))
-    declared = {key: config.get(key) for key in ARCHITECTURE}
-    if declared != ARCHITECTURE:
-        raise ValueError(f"config.json declares {declared}, expected {ARCHITECTURE}")
-
-
-def convert(checkpoint, output_dir):
+def compare_outputs(lightglue, graph):
+    """Run transformers' matcher and the exported graph on each seeded pair, require the same assignment and matches,
+    and return the largest assignment error."""
     import torch
-    from safetensors.torch import load_file
 
-    validate_config(checkpoint.parent)
-    output_dir.mkdir(parents=True, exist_ok=False)
-    (weights,) = conversion_outputs(MODEL_DIR)
-    output = output_dir / weights
-    tensors = load_file(str(checkpoint))
-    torch.save({name: value for name, value in tensors.items() if not name.startswith(DETECTOR_PREFIX)}, output)
-    print(f"Wrote {output}")
-    return output
+    # transformers' own matcher keeps its log assignment in the last match assignment layer's output.
+    captured = {}
+    lightglue.match_assignment_layers[-1].register_forward_hook(
+        lambda module, inputs, scores: captured.update(scores=scores)
+    )
+    session = open_session(graph)
+    errors = []
+
+    for seed in SEEDS:
+        pair = sample_pair(seed)
+        (pixels0, descriptors0), (pixels1, descriptors1) = pair
+        with torch.inference_mode():
+            lightglue._match_image_pair(
+                torch.from_numpy(np.stack([pixels0, pixels1]))[None],
+                torch.from_numpy(np.stack([descriptors0, descriptors1]))[None],
+                IMAGE_HEIGHT,
+                IMAGE_WIDTH,
+                mask=torch.ones((1, 2, KEYPOINTS)),
+            )
+        expected = captured["scores"][0, :-1, :-1].exp().numpy()
+        actual = assignment_matrix(session.run(None, onnx_inputs(pair, INPUTS))[0])
+        errors.append(compare_assignment(expected, actual, ATOL))
+
+    return max(errors)
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--conversion", default="default", help="conversion entry in model.yaml")
-    parser.add_argument("--output-dir", type=Path, required=True)
-    args = parser.parse_args()
-    conversions = load_and_validate_model(MODEL_DIR).get("conversion", {})
-    if args.conversion not in conversions:
-        parser.error(f"unknown conversion {args.conversion!r}; model.yaml declares: {', '.join(sorted(conversions))}")
-    source = conversions[args.conversion]["source"]
+    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
     validate_source(source)
-    path, *_ = Fetcher().fetch_source(source)
-    convert(path, args.output_dir.resolve())
+    convert(fetch_source(source), output_dir)
 
 
 if __name__ == "__main__":
