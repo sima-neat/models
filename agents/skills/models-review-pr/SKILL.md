@@ -121,10 +121,10 @@ the introduction says, and check the change against every requirement they state
   weights, and a `baseline` entry holds what its `script` measured
   ([reference metrics](../../../docs/metadata-schema.md#reference-metrics)).
 - **Paper.** For a new model or a change to `upstream`, open `upstream.paper_url` and
-  confirm that it resolves and that the publication describes this model or its family, as
-  the original authors' repository or model card shows. When the field is absent, search those
-  pages for an official paper. Report a missing or incorrect paper link as a finding
-  ([product identity](../../../docs/metadata-schema.md#product-identity-and-provenance)).
+  confirm that it resolves, comes from the original authors, and meets the rule for
+  [paper links](../../../docs/metadata-schema.md#paper-links). When the field is
+  absent, search the authors' repository, model card, and publications for an official paper.
+  Report a missing or incorrect paper link as a finding.
 - **License.** For a new model or a change to the source, weights, license, or packaged
   resources, open the license file at the pinned upstream revision and the model card. Check
   the terms for each resource the package ships. `license.spdx` names the weights' license,

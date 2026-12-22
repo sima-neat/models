@@ -93,15 +93,8 @@ upstream:
 | `repository` | Required. URL of the repository that holds the source model. |
 | `revision` | Required. The revision of that repository, such as a commit. |
 | `model_card` | Optional HTTPS URL of the page the model browser links as the original model. Defaults to `repository`. |
-| `paper_url` | Optional HTTPS URL of the official research paper of the model or its family. The model browser shows a paper icon that opens it. |
+| `paper_url` | Optional URL of the official research paper or technical report of the model or its family, on one of the [allowed sites](#paper-links). The model browser shows a paper icon that opens it. |
 | `derived_from` | Optional URL of the original model or code that `repository` derives from, such as the base model of a requantized checkpoint. The model browser does not show it. |
-
-Take `paper_url` from the original authors' repository, model card, or publication,
-and check that the paper describes this model or its family. For an arXiv paper, use
-the `https://arxiv.org/abs/<id>` address without a version. Leave the field out when
-the authors published no paper, or when their page cites only papers of the
-techniques the model uses. A page under `reference_metrics` is the source of a
-score and can be a different publication. Changing `paper_url` reruns no stage.
 
 `upstream` has a default in one case only. When `compilation.source` is a file set
 that names a `repository` and `revision`, `upstream` defaults to that Hugging Face
@@ -113,6 +106,31 @@ model whose source is one file or `conversion`. Without it, validation fails wit
 
 Downloadable inputs belong in a `conversion` or `compilation` `source`, where
 exact bytes are pinned.
+
+### Paper links
+
+`paper_url` links a research paper or a technical report. Take it from the original
+authors' repository, model card, or publication, and check that it describes this
+model, its family, or a design the model uses unchanged. Leave the field out when
+the authors published only a blog post or a model page, when their page cites only
+papers of the techniques the model uses, or when the model changes the design the
+paper describes.
+
+Validation accepts only these sites:
+
+| Source | Accepted address | Use it when |
+| --- | --- | --- |
+| arXiv | `https://arxiv.org/abs/<id>`, without a version | the paper is on arXiv |
+| Conferences and journals | a page on `openreview.net`, `openaccess.thecvf.com`, `aclanthology.org`, `proceedings.mlr.press`, `proceedings.neurips.cc`, or `doi.org` | the paper is not on arXiv |
+| The authors' repository | a file on `github.com` (`blob`, `raw`, or `releases/download`) or `huggingface.co` (`blob` or `resolve`) | the authors publish the document only there |
+
+An accepted site does not prove that the document is official, so open it and check
+its authors. When the authors publish only on another site, add that site to the
+`paper_url` pattern in `schemas/model.schema.json` and to this table in the same pull
+request.
+
+A page under `reference_metrics` is the source of a score and can be a different
+publication. Changing `paper_url` reruns no stage.
 
 ### License
 

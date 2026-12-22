@@ -220,8 +220,42 @@ def test_paper_url_is_optional_and_kept_as_declared() -> None:
     assert validate_model(FIXTURE, authored, SCHEMA)["upstream"]["paper_url"] == "https://arxiv.org/abs/2005.12872"
 
 
-@pytest.mark.parametrize("paper_url", ("http://arxiv.org/abs/2005.12872", "javascript:alert(1)", "2005.12872"))
-def test_paper_url_must_be_https(paper_url: str) -> None:
+@pytest.mark.parametrize(
+    "paper_url",
+    (
+        "https://openreview.net/forum?id=YicbFdNTTy",
+        "https://openaccess.thecvf.com/content/CVPR2021/papers/paper.pdf",
+        "https://aclanthology.org/2020.acl-main.1/",
+        "https://proceedings.mlr.press/v139/radford21a.html",
+        "https://proceedings.neurips.cc/paper/2017/hash/paper.html",
+        "https://doi.org/10.1109/CVPR.2016.90",
+        "https://github.com/owner/repo/blob/main/report.pdf",
+        "https://github.com/owner/repo/releases/download/v1/report.pdf",
+        "https://huggingface.co/owner/model/resolve/main/report.pdf",
+    ),
+)
+def test_paper_url_accepts_publishers_and_repository_files(paper_url: str) -> None:
+    authored = _authored()
+    authored["upstream"]["paper_url"] = paper_url
+    assert validate_model(FIXTURE, authored, SCHEMA)["upstream"]["paper_url"] == paper_url
+
+
+@pytest.mark.parametrize(
+    "paper_url",
+    (
+        "http://arxiv.org/abs/2005.12872",
+        "javascript:alert(1)",
+        "2005.12872",
+        "https://example.org/paper.pdf",
+        "https://arxiv.org.example.com/abs/2005.12872",
+        "https://arxiv.org@example.com/abs/2005.12872",
+        "https://example.com/https://arxiv.org/abs/2005.12872",
+        "https://arxiv.org/",
+        "https://github.com/owner/repo",
+        "https://huggingface.co/owner/model",
+    ),
+)
+def test_paper_url_rejects_other_sites_and_model_pages(paper_url: str) -> None:
     authored = _authored()
     authored["upstream"]["paper_url"] = paper_url
     with pytest.raises(ValidationError, match="upstream.paper_url"):

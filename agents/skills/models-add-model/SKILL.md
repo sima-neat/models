@@ -44,7 +44,7 @@ or the files in its package, check how [`sima-cli`](https://github.com/sima-neat
    fine-tuned](../../../docs/metadata-schema.md#models-simaai-fine-tuned), and any
    published scores in `reference_metrics` as diagnostics. Research the original paper in the
    authors' repository, model card, and publications, open it, and declare it as
-   [`upstream.paper_url`](../../../docs/metadata-schema.md#product-identity-and-provenance).
+   [`upstream.paper_url`](../../../docs/metadata-schema.md#paper-links).
    When there is no official paper, leave the field out and say in the description where you
    looked. The step is done when `model-registry validate models/<model_id>` passes and the
    paper is declared or its absence explained.
