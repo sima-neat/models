@@ -99,8 +99,9 @@ upstream:
 `upstream` has a default in one case only. When `compilation.source` is a file set
 that names a `repository` and `revision`, `upstream` defaults to that Hugging Face
 repository and revision. Keep an explicit `upstream` there when it identifies a
-different original model, or to add a `paper_url`, beside the same `repository` and
-`revision`. Every other model declares `upstream` itself, including a
+different original model, or to add a `paper_url`. When both name the same
+repository, update both revisions together. `tests/test_model.py` fails when
+they differ. Every other model declares `upstream` itself, including a
 model whose source is one file or `conversion`. Without it, validation fails with
 `upstream is required when the source has no Hugging Face repository`.
 
@@ -109,28 +110,40 @@ exact bytes are pinned.
 
 ### Paper links
 
-`paper_url` links a research paper or a technical report. Take it from the original
-authors' repository, model card, or publication, and check that it describes this
-model, its family, or a design the model uses unchanged. Leave the field out when
-the authors published only a blog post or a model page, when their page cites only
-papers of the techniques the model uses, or when the model changes the design the
-paper describes.
+`upstream.paper_url` links the model's research paper or technical report:
 
-Validation accepts only these sites:
+```yaml
+upstream:
+  repository: https://huggingface.co/onnx-community/resnet-50-ONNX
+  revision: b6ef686fe842388c9449c7acb7269d02c69bacfb
+  paper_url: https://arxiv.org/abs/1512.03385
+```
+
+1. Look in the original authors' repository, model card, and publications. For a converted
+   or quantized copy, the original authors are those of `upstream.derived_from`.
+2. Open the document. Check that the original authors wrote it, and that it describes
+   this model, its family, or a design the model uses unchanged.
+3. Add its address in one of the forms below.
+4. When there is no such document, leave the field out and say in the pull request
+   where you looked. These do not count: a blog post, a model page, a paper about only one
+   technique the model uses, a report about a separate model with a similar name, and the
+   paper of another team's model whose design this one changes.
+
+Validation and the website build reject every other address:
 
 | Source | Accepted address | Use it when |
 | --- | --- | --- |
 | arXiv | `https://arxiv.org/abs/<id>`, without a version | the paper is on arXiv |
-| Conferences and journals | a page on `openreview.net`, `openaccess.thecvf.com`, `aclanthology.org`, `proceedings.mlr.press`, `proceedings.neurips.cc`, or `doi.org` | the paper is not on arXiv |
-| The authors' repository | a file on `github.com` (`blob`, `raw`, or `releases/download`) or `huggingface.co` (`blob` or `resolve`) | the authors publish the document only there |
+| Conferences and journals | a page on `openreview.net`, `openaccess.thecvf.com`, `aclanthology.org`, `proceedings.mlr.press`, or `proceedings.neurips.cc` | the paper is not on arXiv |
+| The authors' repository | a file page, `https://github.com/<owner>/<repo>/blob/<revision>/<file>` or the same form on `huggingface.co` | the authors publish the document only there |
 
-An accepted site does not prove that the document is official, so open it and check
-its authors. When the authors publish only on another site, add that site to the
-`paper_url` pattern in `schemas/model.schema.json` and to this table in the same pull
-request.
+`doi.org` is not accepted, because it forwards the reader to another site. When the authors
+publish only on a site the table lacks, add the site to the `paper_url` pattern in
+`schemas/model.schema.json` and to this table in the same pull request.
 
-A page under `reference_metrics` is the source of a score and can be a different
-publication. Changing `paper_url` reruns no stage.
+No fingerprint reads `paper_url`, so adding or changing it recompiles and benchmarks
+nothing. A page under `reference_metrics` is the source of a score and can be a different
+publication.
 
 ### License
 

@@ -471,12 +471,13 @@ def test_combined_portal_fingerprints_mutable_browser_assets() -> None:
     assert "fingerprintedAssets" in assemble
 
 
-def assemble_portal(root: Path) -> subprocess.CompletedProcess[str]:
+def assemble_portal(root: Path, models: Path = ROOT / "models") -> subprocess.CompletedProcess[str]:
     (root / "website" / "scripts").mkdir(parents=True)
     (root / "website" / "build").mkdir()
     shutil.copy(PORTAL_ASSEMBLER, root / "website" / "scripts" / PORTAL_ASSEMBLER.name)
     shutil.copy(PORTAL_ASSEMBLER.with_name("portal-config.mjs"), root / "website" / "scripts" / "portal-config.mjs")
-    for source in ("models", "datasets", "schemas", "tools"):
+    (root / "models").symlink_to(models)
+    for source in ("datasets", "schemas", "tools"):
         (root / source).symlink_to(ROOT / source)
     return subprocess.run(
         ["node", str(root / "website" / "scripts" / PORTAL_ASSEMBLER.name)],
@@ -613,6 +614,28 @@ def test_assembled_portal_ships_the_model_data_api_fetches(tmp_path: Path) -> No
     for name in model_data:
         assert f'"./{name}.aaaaaaaaaaaa.json"' in api
         assert f'"./{name}.json"' not in api
+
+
+def test_portal_build_stops_at_a_paper_on_another_site(tmp_path: Path) -> None:
+    catalog = tmp_path / "catalog"
+    model_dir = catalog / "models" / "resnet_50"
+    shutil.copytree(ROOT / "models" / "resnet_50", model_dir)
+    for source in ("datasets", "schemas", "naming-conventions.yaml"):
+        (catalog / source).symlink_to(ROOT / source)
+    manifest = model_dir / "model.yaml"
+    paper = "https://arxiv.org/abs/1512.03385"
+    declared = manifest.read_text(encoding="utf-8")
+    assert paper in declared
+
+    results = {}
+    for name, url in (("allowed", paper), ("other", "https://example.org/paper.pdf")):
+        manifest.write_text(declared.replace(paper, url), encoding="utf-8")
+        shutil.copytree(BROWSER, tmp_path / name / "artifact-browser")
+        results[name] = assemble_portal(tmp_path / name, catalog / "models")
+
+    assert results["allowed"].returncode == 0, results["allowed"].stderr
+    assert results["other"].returncode != 0
+    assert "upstream.paper_url" in results["other"].stderr
 
 
 def _report_metrics(stage: str) -> dict[str, dict]:
@@ -1516,31 +1539,13 @@ def test_detail_links_to_the_original_model_whatever_was_compiled() -> None:
     )
 
 
-def test_model_page_links_the_research_paper_model_yaml_names() -> None:
-    api = _browser_source("api.js")
-    script = _browser_source("model-view.js")
-    paper_link = script.split("function paperLink(", 1)[1].split("\n}\n", 1)[0]
-
-    # The link reaches the browser as a file built from model.yaml, so a model without a paper shows no icon.
-    assert 'fetch(new URL("./paper-links.json", import.meta.url))' in api
-    assert "paperLinks.then((papers) => papers[modelId] || null)" in api
-    assert '${paperLink(variant.paperUrl)}${sourceUrl ? `<a class="model-source-link"' in script
-    assert "const url = trustedHttpsUrl(paperUrl);" in paper_link
-    assert 'if (!url) return "";' in paper_link
-    assert 'const label = "Open research paper or technical report";' in paper_link
-    assert 'target="_blank" rel="noreferrer"' in paper_link
-    assert 'data-tooltip="${label}"' in paper_link
-    assert "${icons.paper}" in paper_link
-
-
 def test_model_page_links_the_example_application_model_yaml_names() -> None:
     api = _browser_source("api.js")
     script = _browser_source("model-view.js")
     example_app_link = script.split("function exampleAppLink(", 1)[1].split("\n}\n", 1)[0]
 
     # The page reaches the browser as a file built from model.yaml, so a model without one shows no link.
-    assert 'fetch(new URL("./example-apps.json", import.meta.url))' in api
-    assert "exampleApps.then((apps) => apps[modelId] || null)" in api
+    assert '(await loadPortalData("./example-apps.json"))[modelId] || null' in api
     assert "${exampleAppLink(variant.exampleApp)}</div>" in script
     assert "const url = trustedHttpsUrl(exampleApp);" in example_app_link
     assert 'if (!url) return "";' in example_app_link

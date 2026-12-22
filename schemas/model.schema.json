@@ -44,7 +44,7 @@
         "paper_url": {
           "description": "Official research paper or technical report of the model or its family, on arXiv, a listed publisher, or as a file in a GitHub or Hugging Face repository. The model browser links it.",
           "type": "string", "format": "uri",
-          "pattern": "^https://((arxiv\\.org|openreview\\.net|openaccess\\.thecvf\\.com|aclanthology\\.org|proceedings\\.mlr\\.press|proceedings\\.neurips\\.cc|doi\\.org)/|github\\.com/[^/\\s]+/[^/\\s]+/(blob|raw|releases/download)/|huggingface\\.co/[^/\\s]+/[^/\\s]+/(blob|resolve)/)\\S+$"
+          "pattern": "^https://(arxiv\\.org/abs/(\\d{4}\\.\\d{4,5}|[a-z-]+(\\.[A-Z]{2})?/\\d{7})|(openreview\\.net|openaccess\\.thecvf\\.com|aclanthology\\.org|proceedings\\.mlr\\.press|proceedings\\.neurips\\.cc)/\\S+|(github\\.com|huggingface\\.co)/[^/\\s]+/[^/\\s]+/blob/\\S+)$"
         },
         "derived_from": {"type": "string", "format": "uri"}
       }
