@@ -10,7 +10,7 @@ longer than the window, the sample of each dataset and the scorer are the ones a
 
 The Modalix deployment decodes greedily without timestamps or temperature fallback, so the gap to the DevKit's scores
 includes decoding as well as quantization, and the candidate entries leave the accuracy gate off.
-model.yaml turns it on for a dataset only where the DevKit stays within the gate's 8% of the FP32 score.
+model.yaml keeps a dataset's row, gated, only where the DevKit stays within the gate's 8% of the FP32 score.
 
 A dataset that declares samples in model.yaml is capped at that many seeded recordings, and one without is scored
 whole: all 647 FLEURS English and 650 FLEURS Japanese recordings, and 650 of the 2,939 LibriSpeech recordings.

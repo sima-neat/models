@@ -433,21 +433,23 @@ def test_baseline_uses_openai_decoding_options_in_fp32_and_enforces_the_window(
 
 
 def test_baseline_reproduces_the_published_reference_entries_apart_from_scores(model, load_script):
-    """model.yaml's entries are the ones the script writes for the published selection, apart from the accuracy gate
-    model.yaml sets per dataset: all 647 FLEURS English recordings, LibriSpeech's seeded 650, which all fit the window,
-    and all 650 FLEURS Japanese recordings."""
+    """model.yaml's entries are the ones the script writes for the published selection, gated: all 647 FLEURS English
+    recordings, LibriSpeech's seeded 650, which all fit the window, and all 650 FLEURS Japanese recordings. model.yaml
+    leaves out a dataset's entry where the DevKit scores past the gate's 8% from it, rather than showing it ungated."""
     baseline = load_script("baseline_accuracy")
     published = yaml.safe_load((ROOT / "models" / model / "model.yaml").read_text(encoding="utf-8"))
     pins = {f"{pin['id']}-{pin['variant']}": pin for pin in published["accuracy"]["datasets"]}
+    names = {pin["id"]: name for name, pin in pins.items()}
     selections = {
         "fleurs-en-us-test": ("test", 647, 647, 0),
         "librispeech-val": ("test-other", 2939, 650, 0),
         "fleurs-ja-jp-test": ("test", 650, 650, 0),
     }
 
-    for (name, (split, available, selected, left_out)), reference in zip(
-        selections.items(), published["reference_metrics"], strict=True
-    ):
+    assert published["reference_metrics"]
+    for reference in published["reference_metrics"]:
+        name = names[reference["dataset"]["id"]]
+        split, available, selected, left_out = selections[name]
         entry = {
             "split": split,
             "metrics": reference["metrics"],
@@ -456,8 +458,8 @@ def test_baseline_reproduces_the_published_reference_entries_apart_from_scores(m
             "details": {"longer_than_window": left_out},
         }
         written = baseline.reference_entry(name, pins[name], entry, selected, 30.0)
-        gate = {"accuracy_gate": reference.get("accuracy_gate", True)}
-        assert written | gate == reference | gate
+        assert "accuracy_gate" not in reference
+        assert {key: value for key, value in written.items() if key != "accuracy_gate"} == reference
 
 
 @pytest.fixture

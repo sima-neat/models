@@ -446,8 +446,11 @@ recordings repeated until the decoder's last position, adding 216 errors and
 raising corpus WER from 0.048 to 0.062 (above the quantized DevKit build's
 0.048). Whisper's `baseline_accuracy.py` therefore uses OpenAI's standard
 decoding (beam size 5, timestamps, automatic language detection, and temperature
-fallback) over the same 30 s window and scorer, and sets `accuracy_gate: false`
-with a `note` because the deployment uses greedy decoding.
+fallback) over the same 30 s window and scorer, and writes candidate rows with
+`accuracy_gate: false` and a `note` because the deployment uses greedy decoding.
+`model.yaml` keeps a row, gated, only where the DevKit stays within the gate's 8%
+of it, and leaves the others out, so the model page shows no FP32 score for
+them rather than a gap the decoding causes.
 
 Run an ONNX baseline with the package versions `scripts/requirements-accuracy.txt`
 pins. A library that decodes or resizes images can change the pixels between

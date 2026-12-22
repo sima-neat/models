@@ -68,11 +68,14 @@ reference_metrics:
   conditions: FP32 checkpoint on PyTorch through transformers; OpenAI standard decoding (beam size 5, timestamps, temperature fallback, automatic language detection); one 30-second window per recording; the 650 recordings of a seeded sample of 650 of the librispeech-val dataset's 2,939; wer and cer after Whisper's English text normalization
   note: The Modalix deployment uses greedy decoding without timestamps or temperature fallback, so the gap includes decoding differences as well as quantization.
   metrics: {wer: 0.0358, wer_as_written: 0.0412, cer: 0.0148}
-- origin: baseline
-  script: scripts/baseline_accuracy.py
-  # Disabled: FP32 uses OpenAI beam decoding with fallback while Modalix uses greedy decoding.
-  accuracy_gate: false
-  dataset: {id: fleurs-ja-jp, split: test}
-  conditions: FP32 checkpoint on PyTorch through transformers; OpenAI standard decoding (beam size 5, timestamps, temperature fallback, automatic language detection); one 30-second window per recording; the 650 recordings of the fleurs-ja-jp-test dataset; cer after the shared Japanese normalization (digits and the percent sign written as spoken, NFKC, punctuation and whitespace removed), the character error rate alone since Japanese is written without spaces
-  note: The Modalix deployment uses greedy decoding without timestamps or temperature fallback, so the gap includes decoding differences as well as quantization.
-  metrics: {cer: 0.0487}
+
+# FP32 rows not shown, as decided on the pull request that added FLEURS Japanese: where the DevKit scores more than
+# the gate's 8% from the beam-search FP32 score, the row is left out rather than shown ungated.
+# fleurs-ja-jp: the DevKit's greedy decoding scores +22.4% cer from this beam-search FP32 score, past the
+# 8% gate, so the row is left out of the model page:
+# - origin: baseline
+#   script: scripts/baseline_accuracy.py
+#   dataset: {id: fleurs-ja-jp, split: test}
+#   conditions: FP32 checkpoint on PyTorch through transformers; OpenAI standard decoding (beam size 5, timestamps, temperature fallback, automatic language detection); one 30-second window per recording; the 650 recordings of the fleurs-ja-jp-test dataset; cer after the shared Japanese normalization (digits and the percent sign written as spoken, NFKC, punctuation and whitespace removed), the character error rate alone since Japanese is written without spaces
+#   note: The Modalix deployment uses greedy decoding without timestamps or temperature fallback, so the gap includes decoding differences as well as quantization.
+#   metrics: {cer: 0.0487}
