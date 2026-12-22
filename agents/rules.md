@@ -534,7 +534,10 @@ The code holds each limit, and this table names where. A change to a limit updat
 | Clock cycles and seconds the MLA stage simulation runs before it stops | `CYCLE_LIMIT` and `TIMEOUT_S` in `tools/model_registry/mla_stage_simulation.py` | 2,000,000,000 cycles, 600 s |
 | Roles and required names in one Vulcan candidate | the check in `tools/model_registry/candidates.py` | 32 roles, 4096 names |
 | Lines in `AGENTS.md`, which every agent session loads | `AGENTS_LINE_BUDGET` in `tests/test_docs.py` | 150 |
-| Compile invocations that build automatically, because GitHub Actions expands one matrix into at most this many jobs. `model-registry validate-models` fails above it | `MATRIX_JOB_LIMIT` in `tools/model_registry/cli.py` | 256 |
+| Entries in one batch of a matrix a run decides. GitHub Actions expands one strategy into at most 256 jobs, so the orchestrator's compile and benchmark jobs expand batches ([matrix batches](references/ci-flow.md#matrix-batches)) | `MATRIX_BATCH_SIZE` in `tools/model_registry/orchestrator_outputs.py` | 200 |
+| Bytes, counted as UTF-16, that the combined outputs of one orchestrator job may take. GitHub fails a job whose outputs exceed 1,048,576 bytes, and `plan_outputs` and `authorization_outputs` check against this budget | `JOB_OUTPUTS_BUDGET` in `tools/model_registry/cli.py` | 1,000,000 |
+| Compile invocations that build automatically, so that `authorize-runner-classes` can output the authorized matrix of a run that builds them all. It is `JOB_OUTPUTS_BUDGET` over `LARGEST_AUTHORIZED_ENTRY_BYTES`, the largest authorized entry with its comma and its share of the batch headers, 1,475 bytes as UTF-16. `model-registry validate-models` fails above it. Past it, the batches must pass through an artifact | `MAX_AUTOMATIC_INVOCATIONS` in `tools/model_registry/cli.py` | 677 |
+| Bytes of one environment variable. `initialize-catalog`, `publish-candidates`, `publish-catalog`, and each build's Compile and Publish jobs receive `conversion_sources` as `MODEL_REGISTRY_CONVERSIONS`, which reaches it at about 210 conversion-backed models. `model-registry plan-stages` fails above it. Passing `conversion_sources` as a file lifts it | `ENVIRONMENT_VARIABLE_LIMIT` in `tools/model_registry/cli.py` (Linux's `MAX_ARG_STRLEN`) | 131,072 |
 
 ## Where a lesson goes
 
