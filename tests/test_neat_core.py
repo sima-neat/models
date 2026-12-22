@@ -14,12 +14,18 @@ ROOT = Path(__file__).resolve().parents[1]
 TAG = "123456789abc"
 RUNNER = "0.6.1+local.abcdef123456"
 SCHEDULER = "0.6.1+local.123456abcdef"
+LLIMA = "0.6.1+develop.0c6bcce72f7b"
 
 
 def _publish_dependencies(state):
     content = state.dependencies if isinstance(state.dependencies, str) else json.dumps(state.dependencies)
     state.metadata = {
-        "resources": ["simaai-runner.deb", "simaai-scheduler.deb", neat_core.DEPENDENCIES_FILE],
+        "resources": [
+            f"sima-lmm-{LLIMA}-Linux-core.deb",
+            "simaai-runner.deb",
+            "simaai-scheduler.deb",
+            neat_core.DEPENDENCIES_FILE,
+        ],
         "resources-checksum": {neat_core.DEPENDENCIES_FILE: hashlib.sha256(content.encode()).hexdigest()},
     }
 
@@ -39,6 +45,7 @@ def setup(tmp_path, monkeypatch):
                 "core": {"channel": "develop", "tag": TAG, "provenance": {"vulcanEnvironment": "prod"}},
                 "runner": {"version": RUNNER},
                 "scheduler": {"version": SCHEDULER},
+                "llima": {"version": LLIMA},
             }
         },
         dependencies={"runner": {"debian_version": RUNNER}, "scheduler": {"debian_version": SCHEDULER}},
@@ -177,6 +184,8 @@ def test_matching_core_that_cannot_import_is_reinstalled_once(setup, monkeypatch
             f"installed simaai-scheduler is 0.6.0+older.build, pinned {SCHEDULER}",
         ),
         ("runner", "version", None, f"installed simaai-runner is missing, pinned {RUNNER}"),
+        ("llima", "version", "0.7.0", "installed sima-lmm-core is 0.7.0, which the pinned Core does not ship"),
+        ("llima", "version", None, "installed sima-lmm-core is missing, which the pinned Core does not ship"),
     ],
 )
 def test_identity_or_republished_dependency_mismatch_installs(setup, capsys, section, key, value, reason):

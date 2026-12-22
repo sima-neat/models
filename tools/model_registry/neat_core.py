@@ -117,6 +117,10 @@ def installed_mismatch(
         installed_version = _component(status, component).get("version")
         if installed_version != version:
             return f"installed {package} is {_shown(installed_version)}, pinned {version}"
+    # Another repository's job can leave its own LLiMa on the board, and Core links to LLiMa's library.
+    llima_version = _component(status, "llima").get("version")
+    if f"sima-lmm-{llima_version}-Linux-core.deb" not in names:
+        return f"installed sima-lmm-core is {_shown(llima_version)}, which the pinned Core does not ship"
     return None
 
 
@@ -186,7 +190,7 @@ def ensure_neat_core(
     environment: str = "production",
     artifacts_base_url: str | None = None,
 ) -> None:
-    """Resolve one artifact, verify Core/Runner/Scheduler and that Core imports, install if needed, then report."""
+    """Resolve one artifact, verify its packages and that Core imports, install if needed, then report."""
     normalized_environment = ENVIRONMENTS.get(environment)
     if normalized_environment is None:
         raise ValidationError(f"unknown Core artifact environment: {environment}")
@@ -216,7 +220,7 @@ def ensure_neat_core(
         reason = _check_installed_core(f"{index}/{tag}", branch, tag, normalized_environment)
     python = os.environ.get("PYNEAT_PYTHON", str(Path.home() / "pyneat/bin/python"))
     import_core = [python, "-c", 'import pyneat; print("Core:", pyneat.__version__, pyneat.__file__)']
-    # Matching versions do not prove that Core loads: another package can replace a library it links to.
+    # Matching versions do not prove that Core loads.
     if reason is None and not _runs(import_core):
         reason = "the installed Core matches the pin, but pyneat cannot be imported"
     try:

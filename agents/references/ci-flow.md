@@ -343,9 +343,10 @@ with `-datasets` appended, `DATASET_DIR` ([benchmark input](../../docs/benchmark
 `core@develop` to the published tag once, then compares `neat --json` with that artifact's
 metadata. Installation is skipped only when the Core channel, tag, and artifact environment
 match, and the installed Runner and Scheduler versions equal the Debian versions in the
-artifact's checksum-verified `resolved-deps-manifest.json`, and `import pyneat` succeeds. A
-matching Core whose import fails is installed again once, because another repository's job on
-the shared board can replace a library Core links to and leave these versions unchanged.
+artifact's checksum-verified `resolved-deps-manifest.json`, the installed LLiMa is the one
+the artifact ships, and `import pyneat` succeeds. LLiMa is compared because another
+repository's job on the shared board can replace it without changing Core. A matching Core
+whose import fails is installed again once.
 A release package records its ref and no commit, so `neat --json` reports an assumed channel
 and no tag for it. For such a package the recorded ref must equal the pinned channel and
 name the installed version (`v<version>`), and the tag is not compared. Any missing or
