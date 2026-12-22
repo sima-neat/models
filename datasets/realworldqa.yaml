@@ -1,0 +1,4 @@
+# What every model evaluating its accuracy on RealWorldQA must report, by the model's task.
+name: RealWorldQA
+required_metrics:
+  visual_question_answering: [realworldqa_accuracy]

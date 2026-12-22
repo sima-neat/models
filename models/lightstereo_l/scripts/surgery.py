@@ -1,26 +1,15 @@
-"""Build LightStereo-L for the MLA from the converted weights, export it to ONNX and check it against OpenStereo.
+"""Rebuild LightStereo-L for the MLA (correlation, padding, instance norm, regression, upsampling) and export to ONNX.
 
-The network keeps OpenStereo's module names, so the weights load strictly. Its export path replaces five operations
-the MLA cannot run with exact rewrites: the correlation cost volume, the edge padding of the backbone's last
-convolution, instance normalization, disparity regression and the context upsampling. The export takes one 540x1920
-side-by-side frame, [left | right], repeats each view's top row four times as OpenStereo's RightTopPad pads Scene Flow
-views to 544x960, runs the two views through the network, and crops the disparity back to the 540x960 left view.
-
-compile.py calls export_network. To get the FP32 ONNX on a host, run:
-
-    python models/lightstereo_l/scripts/surgery.py --weights weights.pth --output model.onnx
+convert.py calls prepare_model and verifies parity against OpenStereo. compile.py imports the interface.
 """
 
 from __future__ import annotations
 
-import argparse
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-import onnx
-from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
-from onnx import helper
+from model_registry.dependencies import onnx_opset_version
+from model_utils.onnx_graph import fold_constants, validate_export
 from scene_flow import HEIGHT, INPUT, WIDTH
 
 # cfgs/lightstereo/lightstereo_l_sceneflow.yaml pads each view to 544x960 above its first row (RightTopPad).
@@ -49,20 +38,34 @@ FORBIDDEN_OPS = {
     "Pad",
     "InstanceNormalization",
 }
-# The parts of the network an INT8 build can run BF16. The read-out is the two softmaxes and every operation after
-# them: the disparity regression over the 48 bins and the context upsampling to full resolution.
-BF16_REGIONS = ("readout",)
-SEEDS = range(123, 128)
-# The rewrites reorder float sums; on real pairs they differ from upstream by under 0.005 px, a hundredth of the
-# model's own error there.
-TOLERANCE_PIXELS = 0.01
+
+
+def prepare_model(checkpoint: Path, output_dir: Path) -> Path:
+    """Export the rewritten network from the OpenStereo checkpoint to output_dir/model.onnx and return its path."""
+    import torch
+
+    torch.set_num_threads(4)
+    output_path = output_dir / "model.onnx"
+    network = side_by_side(load_network(checkpoint, export=True))
+    with torch.inference_mode():
+        torch.onnx.export(
+            network,
+            (torch.zeros(INTERFACE[INPUT]),),
+            output_path,
+            input_names=[INPUT],
+            output_names=[OUTPUT],
+            opset_version=onnx_opset_version(),
+            dynamo=False,
+        )
+    fold_constants(output_path, {INPUT: INTERFACE[INPUT]})
+    validate_export(output_path, {INPUT: INTERFACE[INPUT]}, {OUTPUT: INTERFACE[OUTPUT]}, forbidden_ops=FORBIDDEN_OPS)
+    return output_path
 
 
 def build_network(export: bool) -> Any:
     """Build LightStereo-L with OpenStereo's module names and timm's MobileNetV2 names, so its weights load strictly.
 
-    With ``export`` the forward pass uses the exact rewrites; without it, OpenStereo's own operations, as the
-    reference. torch is imported here so the tests can load this script without it.
+    With ``export`` the forward pass uses the exact rewrites, otherwise OpenStereo's own operations as reference.
     """
     from collections import OrderedDict
     from functools import partial
@@ -217,7 +220,7 @@ def build_network(export: bool) -> Any:
             self.block3 = nn.Sequential(OrderedDict([("3", stage(32, 64, 2, 4)), ("4", stage(64, 96, 1, 3))]))
             self.block4 = stage(96, 160, 2, 3)
             self.fpn_layer4, self.fpn_layer3, self.fpn_layer2 = FPNLayer(160, 96), FPNLayer(96, 32), FPNLayer(32, 24)
-            # Upstream pads this convolution by replicating edges; the export pads explicitly instead.
+            # Upstream pads this convolution by replicating edges. The export pads explicitly instead.
             padding = {"padding": 0} if export else {"padding": 1, "padding_mode": "replicate"}
             self.out_conv = conv(24, 24, instance_norm, kernel_size=3, **padding)
 
@@ -291,11 +294,13 @@ def build_network(export: bool) -> Any:
     return LightStereo()
 
 
-def load_network(weights: Path, export: bool) -> Any:
+def load_network(checkpoint: Path, export: bool) -> Any:
+    """Build the network and load the OpenStereo checkpoint's state dict, which it keeps under model_state."""
     import torch
 
     network = build_network(export)
-    network.load_state_dict(torch.load(weights, map_location="cpu", weights_only=True), strict=True)
+    state = torch.load(checkpoint, map_location="cpu", weights_only=True)["model_state"]
+    network.load_state_dict(state, strict=True)
     return network.eval()
 
 
@@ -317,165 +322,3 @@ def side_by_side(network: Any) -> Any:
             return disparity[:, :, TOP_PAD:]
 
     return SideBySide().eval()
-
-
-def validate_export(path: Path) -> None:
-    model = onnx.load(path, load_external_data=False)
-    onnx.checker.check_model(model)
-    require_onnx_opset_version(model)
-    values = [*model.graph.input, *model.graph.output]
-    if [value.name for value in values] != list(INTERFACE):
-        raise ValueError(f"Expected input {INPUT} and output {OUTPUT} in that order")
-    for value in values:
-        tensor = value.type.tensor_type
-        shape = [d.dim_value for d in tensor.shape.dim]
-        if tensor.elem_type != onnx.TensorProto.FLOAT or shape != INTERFACE[value.name]:
-            raise ValueError(f"Unexpected dtype or shape for {value.name}: {shape}")
-    forbidden = sorted({node.op_type for node in model.graph.node} & FORBIDDEN_OPS)
-    if forbidden:
-        raise ValueError(f"Export still holds operators the rewrite removes: {forbidden}")
-    if any(tensor.data_location == onnx.TensorProto.EXTERNAL for tensor in model.graph.initializer):
-        raise ValueError("The export must be one self-contained ONNX file")
-
-
-def readout_operations(graph: onnx.GraphProto) -> list[onnx.NodeProto]:
-    """The two softmaxes and every operation after them, in graph order."""
-    readers: dict[str, list[onnx.NodeProto]] = {}
-    for node in graph.node:
-        for name in node.input:
-            readers.setdefault(name, []).append(node)
-    pending = [node for node in graph.node if node.op_type == "Softmax"]
-    names = {node.name for node in pending}
-    while pending:
-        for name in pending.pop().output:
-            for reader in readers.get(name, []):
-                if reader.name not in names:
-                    names.add(reader.name)
-                    pending.append(reader)
-    return [node for node in graph.node if node.name in names]
-
-
-def annotate_bf16_regions(source: Path, output: Path, regions: list[str]) -> int:
-    """Write a copy of the export whose regions run BF16 in an INT8 build; return the number of marked operations.
-
-    The Model Compiler gives an ai.sima AnnotatePrecision's precision to the operation that produces its input, and
-    to that operation's constants. The read-out runs to the graph output, so no INT8 mark has to end it. ONNX
-    Runtime cannot run the marked copy.
-    """
-    unknown = sorted(set(regions) - set(BF16_REGIONS))
-    if unknown:
-        raise ValueError(f"unknown BF16 regions {unknown}; choose from {list(BF16_REGIONS)}")
-    model = onnx.load(source)
-    marked = {node.name for node in readout_operations(model.graph)} if "readout" in regions else set()
-    nodes = []
-    for node in model.graph.node:
-        nodes.append(node)
-        if node.name in marked:
-            (value,) = node.output
-            node.output[0] = f"{value}/unannotated"
-            nodes.append(
-                helper.make_node(
-                    "AnnotatePrecision",
-                    [node.output[0]],
-                    [value],
-                    name=f"{node.name}/AnnotatePrecision",
-                    domain="ai.sima",
-                    precision="bfloat16",
-                )
-            )
-    del model.graph.node[:]
-    model.graph.node.extend(nodes)
-    model.opset_import.append(helper.make_opsetid("ai.sima", 1))
-    onnx.save(model, output)
-    return len(marked)
-
-
-def fold_constants(path: Path) -> None:
-    from onnxsim import simplify
-
-    model, valid = simplify(
-        onnx.load(path),
-        perform_optimization=False,
-        overwrite_input_shapes={INPUT: INTERFACE[INPUT]},
-        dynamic_input_shape=False,
-    )
-    if not valid:
-        raise RuntimeError("onnxsim could not validate the folded LightStereo export")
-    onnx.save(model, path)
-
-
-def synthetic_frame(seed: int) -> np.ndarray:
-    """A normalized noise frame, [left | right], whose right view is the left one shifted left by a seeded
-    disparity, as a rectified pair."""
-    random = np.random.RandomState(seed)
-    left = random.normal(0, 1, [1, 3, HEIGHT, WIDTH]).astype(np.float32)
-    return np.concatenate([left, np.roll(left, -random.randint(1, MAX_DISP), axis=3)], axis=3)
-
-
-def run_upstream(reference: Any, stereo: np.ndarray) -> np.ndarray:
-    """Run upstream's evaluation of one frame: each view edge-padded to 544x960 at the top, the disparity's padded rows
-    dropped."""
-    import torch
-
-    padded = np.pad(stereo, ((0, 0), (0, 0), (TOP_PAD, 0), (0, 0)), mode="edge")
-    with torch.inference_mode():
-        disparity = reference(torch.from_numpy(padded[..., :WIDTH]), torch.from_numpy(padded[..., WIDTH:]))
-    return disparity.numpy()[:, :, TOP_PAD:]
-
-
-def compare_disparity(expected: np.ndarray, actual: np.ndarray) -> float:
-    """Return the largest disparity difference in pixels, failing on a shape change, NaN or excess error."""
-    if actual.shape != expected.shape or not np.isfinite(actual).all():
-        raise ValueError(f"Unexpected or non-finite disparity: {actual.shape} vs {expected.shape}")
-    error = float(np.abs(actual - expected).max())
-    if error > TOLERANCE_PIXELS:
-        raise ValueError(f"ONNX disparity differs from PyTorch by {error:.5f} px (limit {TOLERANCE_PIXELS})")
-    return error
-
-
-def export_network(weights: Path, output: Path) -> Path:
-    """Export the rewritten network from weights.pth to output, then check it against upstream's operations."""
-    import onnxruntime as ort
-    import torch
-
-    torch.set_num_threads(4)
-    reference, network = load_network(weights, export=False), side_by_side(load_network(weights, export=True))
-    with torch.inference_mode():
-        torch.onnx.export(
-            network,
-            (torch.zeros(INTERFACE[INPUT]),),
-            output,
-            input_names=[INPUT],
-            output_names=[OUTPUT],
-            opset_version=onnx_opset_version(),
-            dynamo=False,
-        )
-    fold_constants(output)
-    validate_export(output)
-
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 4
-    session = ort.InferenceSession(str(output), sess_options=options, providers=["CPUExecutionProvider"])
-    errors = []
-    for seed in SEEDS:
-        stereo = synthetic_frame(seed)
-        expected = run_upstream(reference, stereo)
-        errors.append(compare_disparity(expected, session.run([OUTPUT], {INPUT: stereo})[0]))
-    print(
-        f"Synthetic-pair PyTorch/ONNX disparity check passed with seeds {SEEDS.start}-{SEEDS.stop - 1} "
-        f"(max {max(errors):.2e} px): {output}",
-        flush=True,
-    )
-    return output
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--weights", type=Path, required=True, help="weights.pth from the conversion")
-    parser.add_argument("--output", type=Path, required=True, help="ONNX file to write")
-    args = parser.parse_args()
-    export_network(args.weights.expanduser().resolve(), args.output.expanduser().resolve())
-
-
-if __name__ == "__main__":
-    main()

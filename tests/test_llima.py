@@ -264,6 +264,10 @@ def test_native_deployment_publish_package_and_retrieve_without_archiving(
             ],
         }}}
         if selection_field == "branch_deployments":
+            # The registry returns a branch selection without its requirements, which equal the
+            # profile's build_requirements.
+            entry = catalog["models"][0]
+            entry["build_requirements"] = {PROFILE: entry[selection_field][PROFILE].pop("requirements")}
             # A branch selection supersedes an approved deployment for the same profile.
             catalog["models"][0]["approved_deployments"] = {
                 PROFILE: {"requirements": {}, "artifacts": []},
@@ -447,7 +451,7 @@ def test_candidate_upload_retry_reuses_saved_exact_s3_version(tmp_path, monkeypa
 ])
 def test_llima_runner_passes_yaml_settings_to_the_recipe(tmp_path, model_id, image_input, group_size):
     root = tmp_path / "repository"
-    for folder in ("schemas", "taxonomies", "deps", "scripts", "tools", f"models/{model_id}"):
+    for folder in ("schemas", "taxonomies", "datasets", "deps", "scripts", "tools", f"models/{model_id}"):
         shutil.copytree(ROOT / folder, root / folder, ignore=shutil.ignore_patterns("__pycache__"))
     model_dir = root / "models" / model_id
     path = model_dir / "model.yaml"
@@ -726,6 +730,7 @@ def _compiled_candidate(tmp_path, environment, components):
             component: {"parameters": {}} for component in components
         }
     path.write_text(yaml.safe_dump(model, sort_keys=False))
+    (root / "representative-models.yaml").write_text("scope: representative\nmodels: []\n")
     compiler = resolve_model_compiler(root)
     key = compile_fingerprint(root, "fixture_model", "fixture", "fixture", compiler["identity"])
     # The profile's one compile invocation compiles every component.
