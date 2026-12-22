@@ -117,7 +117,7 @@ def test_fp32_baseline_feeds_the_onnx_the_letterboxed_nchw_image(
     yunet_empty_maps: Callable[[ModuleType], dict[str, np.ndarray]],
 ) -> None:
     pytest.importorskip("onnxruntime")
-    baseline = load_script("fp32_baseline_accuracy")
+    baseline = load_script("baseline_accuracy")
     received = []
 
     class Session:
@@ -147,7 +147,7 @@ def test_fp32_baseline_feeds_the_onnx_the_letterboxed_nchw_image(
 def test_fp32_baseline_scores_with_the_accuracy_evaluation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType], wider_face_truth: list
 ) -> None:
-    baseline = load_script("fp32_baseline_accuracy")
+    baseline = load_script("baseline_accuracy")
     truth = wider_face_truth
     rows = [np.array([[10, 10, 40, 40, 0.9], [100, 100, 20, 20, 0.8]]), np.zeros((0, 5))]
     monkeypatch.setattr(baseline.accuracy, "parse_dataset", lambda parser, value: tmp_path)

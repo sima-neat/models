@@ -4,7 +4,7 @@ The baseline is the accuracy the package would reach without compilation or quan
 validation images, letterbox, decode, NMS and scoring. Run it on a host with onnxruntime, OpenCV, SciPy and
 tools/model_report on PYTHONPATH, on the pinned upstream ONNX:
 
-    PYTHONPATH=tools python models/yunet_s/scripts/fp32_baseline_accuracy.py \\
+    PYTHONPATH=tools python models/yunet_s/scripts/baseline_accuracy.py \\
         --onnx face_detection_yunet_2023mar.onnx --dataset wider-face-val=<directory> --output fp32-baseline.json
 """
 

@@ -78,8 +78,8 @@ accuracy:
 performance: {}
 
 reference_metrics:
-- origin: fp32_baseline
-  script: scripts/fp32_baseline_accuracy.py
+- origin: baseline
+  script: scripts/baseline_accuracy.py
   dataset: {id: wider-face, split: val}
   conditions: FP32 ONNX on ONNX Runtime CPU; each image letterboxed to 640x640, centered and zero-padded; score threshold 0.3, NMS IoU 0.45, top 5000; 3,226 images
   metrics: {widerface_ap_easy: 0.8714, widerface_ap_medium: 0.8267, widerface_ap_hard: 0.5774}
