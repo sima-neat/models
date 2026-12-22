@@ -21,10 +21,10 @@ from afe.apis.defines import InputName, QuantizationParams, SkipCalibration, bfl
 from afe.apis.loaded_net import load_model
 from afe.load.importers.general_importer import onnx_source
 from calibration import decoder_inputs, load_images, select_images, to_afe_layout
-from model_registry.compile_script import compiler_log_level, parse_arguments, read_mpk_manifest
 from model_registry.fetch import sha256_file
-from model_registry.fidelity import write_fidelity_report
 from model_registry.model import load_model as load_metadata
+from model_utils.compile import compiler_log_level, parse_arguments, read_mpk_manifest
+from model_utils.fidelity import write_fidelity_report
 from surgery import BACKBONE_OUTPUTS, DECODER_INPUTS, INPUT, INPUT_SHAPE, OUTPUTS, prepare_model
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
@@ -267,7 +267,8 @@ def compile_model(source, profile, fidelity_dataset, output_dir):
 def main():
     arguments = parse_arguments(__doc__, MODEL_DIR)
     logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s")
-    outputs = compile_model(arguments.model, arguments.build_profile, arguments.fidelity_dataset, arguments.output_dir)
+    (model,) = arguments.models
+    outputs = compile_model(model, arguments.build_profile, arguments.fidelity_dataset, arguments.output_dir)
     for component, archive in outputs.items():
         logging.info("Compiled %s MPK: %s", component, archive)
     return 0
