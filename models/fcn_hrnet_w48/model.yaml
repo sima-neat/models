@@ -1,5 +1,3 @@
-# A build profile of this model compiles for over 20 minutes, so it builds only on request.
-build-on-demand: true
 display_name: FCN-HRNet-W48
 description: The more accurate FCN-HRNet, labeling every pixel of a scene with one of the 150 ADE20K classes.
 model_type: vision
