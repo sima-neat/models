@@ -14,12 +14,18 @@ ROOT = Path(__file__).resolve().parents[1]
 TAG = "123456789abc"
 RUNNER = "0.6.1+local.abcdef123456"
 SCHEDULER = "0.6.1+local.123456abcdef"
+LLIMA = "0.6.1+develop.0c6bcce72f7b"
 
 
 def _publish_dependencies(state):
     content = state.dependencies if isinstance(state.dependencies, str) else json.dumps(state.dependencies)
     state.metadata = {
-        "resources": ["simaai-runner.deb", "simaai-scheduler.deb", neat_core.DEPENDENCIES_FILE],
+        "resources": [
+            f"sima-lmm-{LLIMA}-Linux-core.deb",
+            "simaai-runner.deb",
+            "simaai-scheduler.deb",
+            neat_core.DEPENDENCIES_FILE,
+        ],
         "resources-checksum": {neat_core.DEPENDENCIES_FILE: hashlib.sha256(content.encode()).hexdigest()},
     }
 
@@ -29,11 +35,19 @@ def setup(tmp_path, monkeypatch):
     manifest = json.loads((ROOT / "deps/manifest.json").read_text())
     (tmp_path / "deps").mkdir()
     state = SimpleNamespace(
-        repository=tmp_path, target=f"core@develop:{TAG}", calls=[], urls=[], latest=TAG,
-        status={"components": {
-            "core": {"channel": "develop", "tag": TAG, "provenance": {"vulcanEnvironment": "prod"}},
-            "runner": {"version": RUNNER}, "scheduler": {"version": SCHEDULER},
-        }},
+        repository=tmp_path,
+        target=f"core@develop:{TAG}",
+        calls=[],
+        urls=[],
+        latest=TAG,
+        status={
+            "components": {
+                "core": {"channel": "develop", "tag": TAG, "provenance": {"vulcanEnvironment": "prod"}},
+                "runner": {"version": RUNNER},
+                "scheduler": {"version": SCHEDULER},
+                "llima": {"version": LLIMA},
+            }
+        },
         dependencies={"runner": {"debian_version": RUNNER}, "scheduler": {"debian_version": SCHEDULER}},
     )
     _publish_dependencies(state)
@@ -90,12 +104,15 @@ UNVERIFIED_DEPENDENCIES = "the published dependency manifest could not be verifi
 NO_CHANNEL = "installed Core channel is missing and tag is missing, pinned develop"
 
 
-@pytest.mark.parametrize("branch,channel,version", [
-    ("develop", "develop", RUNNER),
-    ("v0.6.1", "v0.6.1", "0.6.1"),
-    ("feature/core-artifact", "feature/core-artifact", RUNNER),
-    ("feature/core-artifact", "feature-core-artifact", RUNNER),
-])
+@pytest.mark.parametrize(
+    "branch,channel,version",
+    [
+        ("develop", "develop", RUNNER),
+        ("v0.6.1", "v0.6.1", "0.6.1"),
+        ("feature/core-artifact", "feature/core-artifact", RUNNER),
+        ("feature/core-artifact", "feature-core-artifact", RUNNER),
+    ],
+)
 @pytest.mark.parametrize("installed_environment", ["prod", "production", "prd"])
 def test_matching_state_skips_install_and_still_reports(setup, capsys, branch, channel, version, installed_environment):
     setup.target = f"core@{branch}:{TAG}"
@@ -113,34 +130,92 @@ def test_matching_state_skips_install_and_still_reports(setup, capsys, branch, c
     key = branch.replace("/", "%252F")
     index = f"{neat_core.PRODUCTION_ARTIFACTS}/{key}/{TAG}"
     assert setup.urls == [f"{index}/metadata-minimal.json", f"{index}/{neat_core.DEPENDENCIES_FILE}"]
+    assert [call[0] for call in setup.calls] == ["neat", "/test/pyneat/bin/python", "dpkg-query"]
     _assert_reporting(setup)
 
 
-@pytest.mark.parametrize("section,key,value,reason", [
-    ("core", "channel", "other", f"installed Core channel is other and tag is {TAG}, pinned develop"),
-    ("core", "tag", "abcdef123456", f"installed Core tag is abcdef123456, pinned {TAG}"),
-    ("core", "provenance", {"vulcanEnvironment": "stg"}, "installed Core environment is stg, pinned prod"),
-    ("core", "provenance", None, "installed Core environment is missing, pinned prod"),
-    ("core", "tag", None, f"installed Core tag is missing, pinned {TAG}"),
-    ("runner", "version", "0.6.0+older.build", f"installed simaai-runner is 0.6.0+older.build, pinned {RUNNER}"),
-    ("scheduler", "version", "0.6.0+older.build",
-     f"installed simaai-scheduler is 0.6.0+older.build, pinned {SCHEDULER}"),
-    ("runner", "version", None, f"installed simaai-runner is missing, pinned {RUNNER}"),
-])
+@pytest.mark.parametrize("repaired", [True, False])
+@pytest.mark.parametrize("failure", ["import error", "no interpreter"])
+def test_matching_core_that_cannot_import_is_reinstalled_once(setup, monkeypatch, capsys, failure, repaired):
+    run_healthy = neat_core.subprocess.run
+
+    def run(command, **kwargs):
+        result = run_healthy(command, **kwargs)
+        if "import pyneat" not in command[-1] or repaired and _installer_calls(setup):
+            return result
+        if failure == "no interpreter":
+            raise FileNotFoundError(command[0])
+        if kwargs.get("check"):
+            raise subprocess.CalledProcessError(1, command)
+        return subprocess.CompletedProcess(command, 1)
+
+    monkeypatch.setattr(neat_core.subprocess, "run", run)
+
+    if repaired:
+        setup.ensure()
+        _assert_reporting(setup)
+    else:
+        with pytest.raises(ValidationError, match="benchmark setup failed"):
+            setup.ensure()
+
+    assert [call[0] for call in setup.calls[:4]] == [
+        "neat",
+        "/test/pyneat/bin/python",
+        "sima-cli",
+        "/test/pyneat/bin/python",
+    ]
+    assert len(_installer_calls(setup)) == 1
+    _assert_install_reason(capsys, "the installed Core matches the pin, but pyneat cannot be imported")
+
+
+@pytest.mark.parametrize(
+    "section,key,value,reason",
+    [
+        ("core", "channel", "other", f"installed Core channel is other and tag is {TAG}, pinned develop"),
+        ("core", "tag", "abcdef123456", f"installed Core tag is abcdef123456, pinned {TAG}"),
+        ("core", "provenance", {"vulcanEnvironment": "stg"}, "installed Core environment is stg, pinned prod"),
+        ("core", "provenance", None, "installed Core environment is missing, pinned prod"),
+        ("core", "tag", None, f"installed Core tag is missing, pinned {TAG}"),
+        ("runner", "version", "0.6.0+older.build", f"installed simaai-runner is 0.6.0+older.build, pinned {RUNNER}"),
+        (
+            "scheduler",
+            "version",
+            "0.6.0+older.build",
+            f"installed simaai-scheduler is 0.6.0+older.build, pinned {SCHEDULER}",
+        ),
+        ("runner", "version", None, f"installed simaai-runner is missing, pinned {RUNNER}"),
+        ("llima", "version", "0.7.0", "installed sima-lmm-core is 0.7.0, which the pinned Core does not ship"),
+        ("llima", "version", None, "installed sima-lmm-core is missing, which the pinned Core does not ship"),
+    ],
+)
 def test_identity_or_republished_dependency_mismatch_installs(setup, capsys, section, key, value, reason):
     setup.status["components"][section][key] = value
 
     setup.ensure()
 
-    assert _installer_calls(setup) == [[
-        "sima-cli", "neat", "install", "--env", "production", "--type", "minimal", f"core@develop:{TAG}",
-    ]]
+    assert _installer_calls(setup) == [
+        [
+            "sima-cli",
+            "neat",
+            "install",
+            "--env",
+            "production",
+            "--type",
+            "minimal",
+            f"core@develop:{TAG}",
+        ]
+    ]
     _assert_install_reason(capsys, reason)
     _assert_reporting(setup)
 
 
-RELEASE_PACKAGE = {"channel": "main", "channelAssumed": True, "tag": None, "version": "0.6.2",
-                   "provenance": {"vulcanEnvironment": "prod", "vulcanRef": "v0.6.2"}}
+RELEASE_PACKAGE = {
+    "channel": "main",
+    "channelAssumed": True,
+    "tag": None,
+    "version": "0.6.2",
+    "provenance": {"vulcanEnvironment": "prod", "vulcanRef": "v0.6.2"},
+}
 
 
 def test_a_release_package_that_records_the_pinned_ref_and_no_commit_skips_install(setup, capsys):
@@ -153,18 +228,36 @@ def test_a_release_package_that_records_the_pinned_ref_and_no_commit_skips_insta
     assert f"NEAT core already installed (v0.6.2/{TAG}). Skipping install." in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("target,changed,reason", [
-    ("v0.6.2", {"provenance": {"vulcanEnvironment": "prod", "vulcanRef": "v0.6.1"}},
-     "installed Core 0.6.2 names no channel and tag, and its build record names ref v0.6.1, pinned v0.6.2"),
-    ("v0.6.2", {"provenance": {"vulcanEnvironment": "prod"}},
-     "installed Core 0.6.2 names no channel and tag, and its build record names ref missing, pinned v0.6.2"),
-    ("v0.6.2", {"version": "0.6.3"},
-     "installed Core 0.6.3 names no channel and tag, and its build record names ref v0.6.2, pinned v0.6.2"),
-    ("main", {"provenance": {"vulcanEnvironment": "prod", "vulcanRef": "main"}},
-     "installed Core 0.6.2 names no channel and tag, and its build record names ref main, pinned main"),
-    ("v0.6.2", {"provenance": {"vulcanEnvironment": "stg", "vulcanRef": "v0.6.2"}},
-     "installed Core environment is stg, pinned prod"),
-])
+@pytest.mark.parametrize(
+    "target,changed,reason",
+    [
+        (
+            "v0.6.2",
+            {"provenance": {"vulcanEnvironment": "prod", "vulcanRef": "v0.6.1"}},
+            "installed Core 0.6.2 names no channel and tag, and its build record names ref v0.6.1, pinned v0.6.2",
+        ),
+        (
+            "v0.6.2",
+            {"provenance": {"vulcanEnvironment": "prod"}},
+            "installed Core 0.6.2 names no channel and tag, and its build record names ref missing, pinned v0.6.2",
+        ),
+        (
+            "v0.6.2",
+            {"version": "0.6.3"},
+            "installed Core 0.6.3 names no channel and tag, and its build record names ref v0.6.2, pinned v0.6.2",
+        ),
+        (
+            "main",
+            {"provenance": {"vulcanEnvironment": "prod", "vulcanRef": "main"}},
+            "installed Core 0.6.2 names no channel and tag, and its build record names ref main, pinned main",
+        ),
+        (
+            "v0.6.2",
+            {"provenance": {"vulcanEnvironment": "stg", "vulcanRef": "v0.6.2"}},
+            "installed Core environment is stg, pinned prod",
+        ),
+    ],
+)
 def test_a_release_package_that_differs_from_the_pin_installs(setup, capsys, target, changed, reason):
     setup.target = f"core@{target}:{TAG}"
     setup.status["components"]["core"] = {**RELEASE_PACKAGE, **changed}
@@ -174,16 +267,19 @@ def test_a_release_package_that_differs_from_the_pin_installs(setup, capsys, tar
     assert capsys.readouterr().out.splitlines()[:1] == [f"Installing NEAT core ({target}/{TAG}): {reason}."]
 
 
-@pytest.mark.parametrize("metadata,reason", [
-    (OSError("unavailable"), "the published Core metadata could not be read"),
-    ("{", "the published Core metadata could not be read"),
-    ("[]", "the published Core metadata has no readable resource list"),
-    ("null", "the published Core metadata has no readable resource list"),
-    ({}, "the published Core metadata has no readable resource list"),
-    ({"resources": None}, "the published Core metadata has no readable resource list"),
-    ({"resources": [None]}, "the published Core metadata has no readable resource list"),
-    ({"resources": ["simaai-runner.deb"]}, UNVERIFIED_DEPENDENCIES),
-])
+@pytest.mark.parametrize(
+    "metadata,reason",
+    [
+        (OSError("unavailable"), "the published Core metadata could not be read"),
+        ("{", "the published Core metadata could not be read"),
+        ("[]", "the published Core metadata has no readable resource list"),
+        ("null", "the published Core metadata has no readable resource list"),
+        ({}, "the published Core metadata has no readable resource list"),
+        ({"resources": None}, "the published Core metadata has no readable resource list"),
+        ({"resources": [None]}, "the published Core metadata has no readable resource list"),
+        ({"resources": ["simaai-runner.deb"]}, UNVERIFIED_DEPENDENCIES),
+    ],
+)
 def test_unverifiable_metadata_installs(setup, capsys, metadata, reason):
     setup.metadata = metadata
 
@@ -194,13 +290,19 @@ def test_unverifiable_metadata_installs(setup, capsys, metadata, reason):
     _assert_reporting(setup)
 
 
-@pytest.mark.parametrize("status,reason", [
-    (FileNotFoundError("neat"), "neat --json could not start"),
-    (subprocess.CalledProcessError(1, ["neat", "--json"]), "neat --json failed"),
-    (subprocess.TimeoutExpired(["neat", "--json"], 30), "neat --json timed out after 30 s"),
-    ("{", "neat --json returned unreadable output"),
-    ("[]", NO_CHANNEL), ("null", NO_CHANNEL), ({}, NO_CHANNEL), ({"components": {"core": {}}}, NO_CHANNEL),
-])
+@pytest.mark.parametrize(
+    "status,reason",
+    [
+        (FileNotFoundError("neat"), "neat --json could not start"),
+        (subprocess.CalledProcessError(1, ["neat", "--json"]), "neat --json failed"),
+        (subprocess.TimeoutExpired(["neat", "--json"], 30), "neat --json timed out after 30 s"),
+        ("{", "neat --json returned unreadable output"),
+        ("[]", NO_CHANNEL),
+        ("null", NO_CHANNEL),
+        ({}, NO_CHANNEL),
+        ({"components": {"core": {}}}, NO_CHANNEL),
+    ],
+)
 def test_unreadable_installed_state_installs(setup, capsys, status, reason):
     setup.status = status
 
@@ -211,15 +313,24 @@ def test_unreadable_installed_state_installs(setup, capsys, status, reason):
     _assert_reporting(setup)
 
 
-@pytest.mark.parametrize("dependencies,reason", [
-    ("{", UNVERIFIED_DEPENDENCIES), (None, UNVERIFIED_DEPENDENCIES), ([], UNVERIFIED_DEPENDENCIES),
-    ({}, "the published dependency manifest has no valid runner version"),
-    ({"runner": {"debian_version": RUNNER}}, "the published dependency manifest has no valid scheduler version"),
-    ({"runner": {"debian_version": None}, "scheduler": {"debian_version": SCHEDULER}},
-     "the published dependency manifest has no valid runner version"),
-    ({"runner": {"debian_version": "invalid version"}, "scheduler": {"debian_version": SCHEDULER}},
-     "the published dependency manifest has no valid runner version"),
-])
+@pytest.mark.parametrize(
+    "dependencies,reason",
+    [
+        ("{", UNVERIFIED_DEPENDENCIES),
+        (None, UNVERIFIED_DEPENDENCIES),
+        ([], UNVERIFIED_DEPENDENCIES),
+        ({}, "the published dependency manifest has no valid runner version"),
+        ({"runner": {"debian_version": RUNNER}}, "the published dependency manifest has no valid scheduler version"),
+        (
+            {"runner": {"debian_version": None}, "scheduler": {"debian_version": SCHEDULER}},
+            "the published dependency manifest has no valid runner version",
+        ),
+        (
+            {"runner": {"debian_version": "invalid version"}, "scheduler": {"debian_version": SCHEDULER}},
+            "the published dependency manifest has no valid runner version",
+        ),
+    ],
+)
 def test_unverifiable_dependency_versions_install(setup, capsys, dependencies, reason):
     setup.dependencies = dependencies
     _publish_dependencies(setup)
@@ -230,13 +341,18 @@ def test_unverifiable_dependency_versions_install(setup, capsys, dependencies, r
     _assert_install_reason(capsys, reason)
 
 
-@pytest.mark.parametrize("problem,reason", [
-    ("checksum missing", UNVERIFIED_DEPENDENCIES), ("checksum wrong", UNVERIFIED_DEPENDENCIES),
-    ("file undeclared", UNVERIFIED_DEPENDENCIES), ("file ambiguous", UNVERIFIED_DEPENDENCIES),
-    ("package ambiguous", "the published Core metadata does not list exactly one simaai-runner package"),
-    ("package version ambiguous", "the published Core metadata does not list exactly one simaai-runner package"),
-    ("offline", UNVERIFIED_DEPENDENCIES),
-])
+@pytest.mark.parametrize(
+    "problem,reason",
+    [
+        ("checksum missing", UNVERIFIED_DEPENDENCIES),
+        ("checksum wrong", UNVERIFIED_DEPENDENCIES),
+        ("file undeclared", UNVERIFIED_DEPENDENCIES),
+        ("file ambiguous", UNVERIFIED_DEPENDENCIES),
+        ("package ambiguous", "the published Core metadata does not list exactly one simaai-runner package"),
+        ("package version ambiguous", "the published Core metadata does not list exactly one simaai-runner package"),
+        ("offline", UNVERIFIED_DEPENDENCIES),
+    ],
+)
 def test_requires_verified_unambiguous_dependency_manifest(setup, capsys, problem, reason):
     if problem == "checksum missing":
         setup.metadata.pop("resources-checksum")
@@ -269,8 +385,11 @@ def test_floating_target_resolves_once_and_installs_that_exact_tag(setup, matche
     setup.ensure()
 
     index = f"{neat_core.PRODUCTION_ARTIFACTS}/develop"
-    assert setup.urls == [f"{index}/latest.tag", f"{index}/{TAG}/metadata-minimal.json",
-                          f"{index}/{TAG}/{neat_core.DEPENDENCIES_FILE}"]
+    assert setup.urls == [
+        f"{index}/latest.tag",
+        f"{index}/{TAG}/metadata-minimal.json",
+        f"{index}/{TAG}/{neat_core.DEPENDENCIES_FILE}",
+    ]
     installs = _installer_calls(setup)
     assert len(installs) == int(not matches)
     if installs:

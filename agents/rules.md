@@ -388,7 +388,8 @@ later or never. Apply them while you write.
   times its recordings with `measure_transcription` and writes its report with `report` from
   `tools/model_report/speech_performance.py`, runs its accuracy recordings with
   `transcribe_recordings` from `speech_accuracy.py`, and scores them with `error_rates` from
-  `speech_error_rates.py`. `tests/test_speech_models.py` fails a speech model whose script
+  `speech_error_rates.py` (passing each dataset's language, returning `cer` alone for unspaced
+  languages in `UNSPACED_LANGUAGES`). `tests/test_speech_models.py` fails a speech model whose script
   does not call them. A model that measures FLEURS selects and reads its recordings with
   `tools/model_inputs/fleurs.py`, and one that measures LibriSpeech with
   `tools/model_inputs/librispeech.py`, and draws its `--limit` sample with `subset.sample`.
@@ -398,8 +399,8 @@ later or never. Apply them while you write.
   `librispeech.py` is an input of the accuracy stage of a model whose accuracy datasets include
   `librispeech` only (`DATASET_READER_TOOLING` in `fingerprints.py`), so a change to it reruns
   no other model. A model that scores several datasets takes one `--dataset <name>=<directory>`
-  per dataset and applies `--limit` to each, clamped to the dataset's size, so FLEURS stays
-  whole beside a capped LibriSpeech sample. An ONNX speech model's `scripts/inference.py`
+  per dataset and applies `--limit` to each, clamped to the dataset's size, so a smaller
+  dataset that omits `samples` stays whole beside a capped larger dataset. An ONNX speech model's `scripts/inference.py`
   starts `transcribe(audio)` with fresh state, yields the text so far after each step, and
   reports each stage boundary through `on_stage_end`. Both benchmarks wrap `transcribe` with
   `speech_timing.timed_transcribe()`, which times each recording with a `StageClock` from

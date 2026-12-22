@@ -91,9 +91,27 @@ jobs:
           scripts/unpack_benchmark_datasets.sh "models/$MODEL_ID" "$PROFILE" "$DATASET_STORAGE/datasets" > "$RUNNER_TEMP/pins.jsonl"
       - name: Record verified dataset pins
         run: jq -er '"Verified " + .name + " (" + .sha256 + ")"' "$RUNNER_TEMP/pins.jsonl" >> "$GITHUB_STEP_SUMMARY"
+      # Session policy removes every publisher capability except ONNX artifact metadata GET.
+      - name: Configure read-only conversion registry credentials
+        id: conversion-reader
+        if: inputs.mode != 'datasets' && steps.selection.outputs.source == 'onnx'
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          aws-region: ${{ needs.config.outputs.aws_region }}
+          role-to-assume: ${{ vars.VULCAN_ARTIFACT_REGISTRY_PUBLISHER_ROLE_ARN }}
+          role-session-name: models-reference-reader-${{ github.run_id }}
+          output-env-credentials: false
+          output-credentials: true
+          inline-session-policy: >-
+            {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"execute-api:Invoke","Resource":"arn:aws:execute-api:${{ needs.config.outputs.aws_region }}:*:*/*/GET/v1/runs/*/artifacts/onnx"}]}
       - name: Prepare the same ONNX input as compilation
         if: inputs.mode != 'datasets' && steps.selection.outputs.source == 'onnx'
         env:
+          MODEL_REGISTRY_IAM_READ_API_URL: ${{ vars.VULCAN_ARTIFACT_REGISTRY_API_URL }}
+          MODEL_REGISTRY_READ_AWS_ACCESS_KEY_ID: ${{ steps.conversion-reader.outputs.aws-access-key-id }}
+          MODEL_REGISTRY_READ_AWS_SECRET_ACCESS_KEY: ${{ steps.conversion-reader.outputs.aws-secret-access-key }}
+          MODEL_REGISTRY_READ_AWS_SESSION_TOKEN: ${{ steps.conversion-reader.outputs.aws-session-token }}
+          AWS_REGION: ${{ needs.config.outputs.aws_region }}
           REGISTRY_READ_API_URL: ${{ vars.VULCAN_ARTIFACT_REGISTRY_PUBLIC_READ_URL }}
         run: |
           "$RUNNER_TEMP/registry/bin/python" scripts/prepare_reference_graph.py "models/$MODEL_ID" "$RUNNER_TEMP/onnx" >> "$GITHUB_STEP_SUMMARY"

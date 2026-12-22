@@ -208,13 +208,22 @@ waits, cancels, or runs beside another. This section owns what that does to the 
   the builds and benchmark runs it published. The next run plans the builds left pending
   and the benchmarks without a completed run, for the models it plans.
 - A manual dispatch runs beside a waiting or running push run of the same ref, and a
-  dispatch that names no profile or component publishes the catalog at its commit. A
-  benchmark stage job that stages from its own branch's catalog requires that catalog's
-  `catalog_revision` to equal the job's source commit (`stage_catalog_build` in
-  `registry.py`). When the two runs are at different commits and either one publishes the
-  catalog, the other run's later stage jobs therefore stop with `current catalog does not
-  match the requested catalog revision`. The next run that plans the model plans each
-  benchmark that still has no completed run.
+  dispatch that names no profile or component publishes the catalog at its commit. On
+  `develop` it can do so only as the next item describes. A benchmark stage job that stages
+  from its own branch's catalog requires that catalog's `catalog_revision` to equal the
+  job's source commit (`stage_catalog_build` in `registry.py`). When the two runs are at
+  different commits and either one publishes the catalog, the other run's later stage jobs
+  therefore stop with `current catalog does not match the requested catalog revision`. The
+  next run that plans the model plans each benchmark that still has no completed run.
+- On `develop`, only a run at the branch's current tip can move the catalog to its commit
+  (`require_catalog_head` in `registry.py`), whether a push, a dispatch, or a re-run started
+  it. When `develop` advances before a run's `initialize-catalog` job, that job fails with
+  `refusing to initialize the develop catalog` and the run compiles nothing. Do not re-run
+  it. Use the orchestrator run of the latest `develop` commit, or dispatch the orchestrator
+  on `develop` when that commit has no run. A run whose commit the catalog already holds
+  skips the check, so it keeps publishing its builds and benchmarks after `develop`
+  advances, until a newer run moves the catalog. Its later catalog writes are then refused
+  too. Other branches have no such check.
 - The builds of one run publish in parallel, each on its own. Every catalog write is a
   compare-and-swap that re-reads the catalog on a conflict
   ([catalog snapshots](publication.md#catalog-snapshots)).
