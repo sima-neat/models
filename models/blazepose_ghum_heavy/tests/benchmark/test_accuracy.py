@@ -388,6 +388,15 @@ def test_infer_rejects_an_image_neat_cannot_take(
         model.infer(np.zeros((201, 100, 3), np.uint8))
 
 
+def test_an_image_limit_beyond_neats_source_size_is_rejected(
+    load_script: Callable[[str], ModuleType], build_mpk: Path
+) -> None:
+    model = load_script("inference").BlazeposeGhumHeavy
+
+    with pytest.raises(ValueError, match="max_image_height must be from 1 to 4096, got 4097"):
+        model(build_mpk.parent, max_image_width=4096, max_image_height=4097)
+
+
 def test_inference_cli_prints_the_landmarks_of_the_image(
     load_script: Callable[[str], ModuleType],
     pyneat_runners: Callable,

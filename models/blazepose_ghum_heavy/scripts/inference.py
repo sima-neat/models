@@ -43,6 +43,8 @@ class BlazeposeGhumHeavy:
     """Runs BlazePose GHUM Heavy 3D on an RGB image of one person, such as a detector's box widened into a square."""
 
     INPUT_SIZE = 256
+    # Neat resizes images up to this wide and tall.
+    MAX_SOURCE_SIDE = 4096
     # Identity holds 39 records of x, y, z, visibility logit and presence logit, and records 0 to 32 are the
     # landmarks. The second output is the pose logit, and Identity_4 holds 39 world x, y, z records.
     RECORDS = 39
@@ -53,8 +55,9 @@ class BlazeposeGhumHeavy:
     def __init__(
         self, model_package_dir: str | Path, *, max_image_width: int = 1280, max_image_height: int = 720
     ) -> None:
-        if max_image_width < 1 or max_image_height < 1:
-            raise ValueError(f"the image limit must be positive, got {max_image_width}x{max_image_height}")
+        for name, value in (("max_image_width", max_image_width), ("max_image_height", max_image_height)):
+            if not 1 <= value <= self.MAX_SOURCE_SIDE:
+                raise ValueError(f"{name} must be from 1 to {self.MAX_SOURCE_SIDE}, got {value!r}")
 
         mpk = self._find_mpk(Path(model_package_dir))
         self.max_image_width = max_image_width
