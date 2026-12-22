@@ -1,7 +1,10 @@
 import io
+import json
 import os
+from pathlib import Path
 
 import pytest
+import yaml
 from model_registry import compiler_transfer
 
 
@@ -115,3 +118,19 @@ def test_downloads_refuse_links(tmp_path):
     storage.objects["archive"] = buffer.getvalue()
     with pytest.raises(ValueError, match="Unexpected link"):
         compiler_transfer.download(storage, "bucket", "archive", tmp_path / "out")
+
+
+def test_only_the_reference_graph_step_gets_the_read_only_registry_session():
+    path = Path(__file__).resolve().parents[1] / ".github/workflows/vulcan-model-reference-accuracy.yml"
+    steps = yaml.safe_load(path.read_text())["jobs"]["reference"]["steps"]
+    (reader,) = [step for step in steps if step.get("id") == "conversion-reader"]
+    (prepare,) = [step for step in steps if "prepare_reference_graph.py" in step.get("run", "")]
+    assert reader["if"] == prepare["if"]
+    assert reader["with"]["output-env-credentials"] is False
+    (statement,) = json.loads(reader["with"]["inline-session-policy"])["Statement"]
+    assert statement["Action"] == "execute-api:Invoke"
+    assert statement["Resource"].endswith(":*:*/*/GET/v1/runs/*/artifacts/onnx")
+    assert prepare["env"]["MODEL_REGISTRY_IAM_READ_API_URL"] == "${{ vars.VULCAN_ARTIFACT_REGISTRY_API_URL }}"
+    assert prepare["env"]["AWS_REGION"] == reader["with"]["aws-region"]
+    # The baseline script, which runs model code, never sees the session.
+    assert [step for step in steps if "steps.conversion-reader." in json.dumps(step)] == [prepare]

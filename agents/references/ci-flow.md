@@ -440,7 +440,9 @@ feature branch, and remove both before merge.
 
 The config job resolves the environment. The reference job selects the first
 accuracy-enabled profile and uses the dataset reader role only to unpack its
-verified inputs. If a dataset has no registered source, check that the environment's
+verified inputs. For an ONNX model, the step that fetches the graph gets a publisher role
+session limited to `GET` on ONNX artifact metadata, because a restricted model's conversion
+is not public. If a dataset has no registered source, check that the environment's
 Dataset Registry package lists that dataset and variant, because the staging and
 production catalogs can differ.
 
@@ -603,7 +605,8 @@ Dataset Registry repository.
 
 Registry reads use `VULCAN_ARTIFACT_REGISTRY_PUBLIC_READ_URL` and fall back to
 `VULCAN_ARTIFACT_REGISTRY_API_URL`. The orchestrator and compile jobs that read the registry
-also set `MODEL_REGISTRY_IAM_READ_API_URL` to the API URL, in both environments. The
+also set `MODEL_REGISTRY_IAM_READ_API_URL` to the API URL, in both environments, and so does
+the reference job's ONNX step. The
 benchmark workflow sets it only in production. `read_registry_json_authenticated` in
 `registry_http.py` then signs only requests under that URL's `/v1/` path. Other hosts and
 artifact downloads stay unsigned. Production can therefore plan against a private registry
@@ -652,7 +655,7 @@ from a push to this repository or a manual dispatch.
 | `stage` and `promoted` | GitHub-hosted | none | the publisher role, for production registry reads only |
 | Benchmark on DevKit | DevKit | `performance.py`, `accuracy.py`, and the benchmark tests | the dataset reader role, passed only to the caching step, which runs no model code |
 | `publish` (benchmark workflow) | GitHub-hosted | none | the publisher role |
-| `reference` | self-hosted CPU for datasets, GPU for validation and scoring | `baseline_accuracy.py` on a verified ONNX bundle or pinned checkpoint. | Dataset reader credentials only while unpacking. The Hugging Face token only for checkpoint evaluation. |
+| `reference` | self-hosted CPU for datasets, GPU for validation and scoring | `baseline_accuracy.py` on a verified ONNX bundle or pinned checkpoint. | Dataset reader credentials only while unpacking. For an ONNX model, a publisher role session limited to `GET` on ONNX artifact metadata, passed only to the step that fetches the graph. The Hugging Face token only for checkpoint evaluation. |
 | `convert` | self-hosted | `convert.py` and the conversion tests | the publisher role, assumed after conversion and its tests |
 | Publish jobs of the release state, branch lifecycle, and Main metadata workflows | GitHub-hosted | none | the publisher role of their target |
 | Package and browser publish jobs | set by the shared workflows in `sima-neat/.github` | none in this repository | the role this repository passes as `role_to_assume` |
