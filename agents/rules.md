@@ -48,6 +48,11 @@ depends on.
 - Raise `FINGERPRINT_VERSION` in `conversion.py` in the change that makes other shared
   tooling convert the same inputs to a different model. Planning then fails
   until Vulcan Model Convert reruns for every conversion-backed model.
+- Raise `BENCHMARK_FINGERPRINT_VERSION` in `fingerprints.py` in the rare change to
+  `vulcan-model-benchmarking.yml` or `tools/model_registry/neat_core.py` that could
+  alter measured results. Both files stay out of `BOARD_STAGE_TOOLING` because the
+  pinned Core is hashed under `runtime`, so routine CI plumbing and install-retry fixes
+  do not invalidate every benchmark.
 - Each file under `models/<id>/scripts/` is an input of the stages that run it, as
   [model scripts](references/architecture.md#model-scripts) lists: `surgery.py`,
   `calibration.py`, `quantize.py`, `compile.py` and compile helpers are compile inputs, and a
@@ -526,6 +531,7 @@ The code holds each limit, and this table names where. A change to a limit updat
 | How far an ONNX profile's measured primary accuracy metric may beat its FP32 baseline before `scripts/check_onnx_regressions.py` fails (smaller gains still appear as summary notes) | `ACCURACY_ALLOWED_BASELINE_GAIN` in `model_tests.py` | 0.02 |
 | Samples a model's numerical fidelity compares during each compile | `maximum` of `numerical_fidelity.selection.samples` in `schemas/model.schema.json` | 5 |
 | The conversion fingerprint's version, raised as [Stages and fingerprints](#stages-and-fingerprints) says | `FINGERPRINT_VERSION` in `tools/model_registry/conversion.py` | 1 |
+| The benchmark fingerprint's version, raised as [Stages and fingerprints](#stages-and-fingerprints) says | `BENCHMARK_FINGERPRINT_VERSION` in `tools/model_registry/fingerprints.py` | 1 |
 | Words in a model README after the hero | `MAX_README_WORDS` in `tools/model_registry/documentation.py` | 400 |
 | Words in the README's Overview, in one or two paragraphs | the check in `load_model_documentation` in `documentation.py` | 50 to 120 |
 | Size of a model README | `MAX_README_BYTES` in `documentation.py` | 128 KiB |
