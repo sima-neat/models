@@ -53,7 +53,7 @@ def published_test(read, api, stage, fingerprint):
 
 
 def replay_tests(root, directory, stage, profile, report):
-    """A previous failure or skip needs a passing test, including the model's nonnumeric checks."""
+    """Run the current stage tests on the saved report, including nonnumeric checks."""
     with TemporaryDirectory() as work:
         path = Path(work) / "model-report.json"
         path.write_text(json.dumps(report))
@@ -125,7 +125,7 @@ def check_profiles(root, scope, catalog, read, api):
                 else:
                     continue
                 failures.extend(f"{label} {issue}" for issue in issues)
-                if expected and not disabled and not issues and test["status"] != "passed":
+                if expected and not disabled and not issues:
                     if not replay_tests(root, directory, stage, profile, report):
                         failures.append(f"{label} saved report failed the current model tests")
             except (ModelRegistryError, KeyError) as error:

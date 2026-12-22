@@ -857,7 +857,9 @@ def test_baseline_exceedances_flag_higher_and_lower_metrics_better_than_fp32() -
     ]
 
 
-def test_check_profiles_flags_better_and_worse_than_fp32_across_all_variants(tmp_path: Path) -> None:
+def test_check_profiles_flags_better_and_worse_than_fp32_across_all_variants(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     module = runpy.run_path(str(ROOT / "scripts/check_onnx_regressions.py"))
     check = module["check_profiles"]
     active_onnx_profiles = module["active_onnx_profiles"]
@@ -973,6 +975,7 @@ def test_check_profiles_flags_better_and_worse_than_fp32_across_all_variants(tmp
         fp = url.split("fingerprint=")[1]
         return {"run": {"id": fp, "run_fingerprint": fp, "status": "completed"}}
 
+    monkeypatch.setitem(module["check_profiles"].__globals__, "replay_tests", lambda *_args: True)
     issues, warnings = check(
         tmp_path,
         [("demo", "w16a16"), ("demo", "w8a16"), ("demo", "w8a8_mixed"), ("demo", "w8a8")],
@@ -1060,9 +1063,21 @@ def test_check_onnx_regressions_replays_failed_reports_and_cli_all_onnx(
     )
     assert issues == [] and warnings == []
 
-    # When the replayed model test fails (fps < 100 while expected is 90), check_profiles flags it.
+    # When the replayed model test fails (fps < 100 while expected is 100), check_profiles flags it even if the
+    # recorded verdict was passed (for example after a test assertion tightens without a new benchmark).
     measured_fps = 95.0
     issues, _ = module["check_profiles"](tmp_path, [("demo", "w8a8")], catalog, fake_read, "https://example.test")
+    assert issues == ["demo/w8a8 performance saved report failed the current model tests"]
+
+    def fake_read_previously_passed(url: str) -> dict:
+        payload = fake_read(url)
+        if url.endswith("/test-results"):
+            payload["test_results"][0]["status"] = "passed"
+        return payload
+
+    issues, _ = module["check_profiles"](
+        tmp_path, [("demo", "w8a8")], catalog, fake_read_previously_passed, "https://example.test"
+    )
     assert issues == ["demo/w8a8 performance saved report failed the current model tests"]
 
     # CLI --all-onnx writes GITHUB_STEP_SUMMARY and exits non-zero on catalog SHA mismatch or failure.

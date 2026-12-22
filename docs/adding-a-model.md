@@ -682,9 +682,9 @@ across every active automatic ONNX profile before merge). CI checks each
 primary accuracy metric against its measured baseline even when the original
 test was skipped: it fails when a score falls more than 8% below or rises more
 than 2% above the FP32 baseline, and prints smaller gains up to 2% as notes in
-the job summary. It compares saved scores with the current targets and reruns
-the model tests on previously skipped or failed reports that meet those
-targets. The original run keeps its verdict.
+the job summary. It compares saved scores with the current targets and replays
+the current model tests on every eligible saved report, even when its recorded
+verdict was `passed`. The original run keeps its verdict.
 
 A running `accuracy` or `performance` entry also states what the model must
 deliver on a DevKit in `expected`, keyed by every build profile the stage
@@ -797,21 +797,24 @@ the authors' score for the evaluated split. The check ignores entries
 with `accuracy_gate: false`. These require a `note` explaining the protocol
 difference and code owner approval. The model page still shows measured baselines.
 
-The shared limits are `ACCURACY_ALLOWED_REFERENCE_DROP` (8% worse) and
-`ACCURACY_ALLOWED_BASELINE_GAIN` (2% better) in
-`tools/model_registry/model_tests.py`. Gains in `(0%, 2%]` above the FP32
-baseline are printed as notes in CI summaries. A quantized score more than 2%
-better than the FP32 baseline fails `check-regressions` and `main-merge` so you
-check for a stale baseline, checkpoint mismatch, or preprocessing/decoding
-difference before releasing.
+The shared limits in `tools/model_registry/model_tests.py` are enforced by
+different checks:
 
-The limit applies to both expected and measured accuracy.
-
-- `model-registry validate` and `model-registry validate-models` check a
-  declared profile's `expected` accuracy. Staging, planning, publication, and
-  promotion can still load a revision whose expected accuracy fails the check.
-- The DevKit accuracy test checks the measured value, even when it passes
-  the separate 5% regression check against `expected`.
+- **8% floor (`ACCURACY_ALLOWED_REFERENCE_DROP`):** applies to both expected
+  and measured accuracy. `model-registry validate` and `model-registry validate-models`
+  check each declared profile's `expected` accuracy (staging, planning,
+  publication, and promotion can still load a revision whose expected accuracy
+  fails), while the DevKit accuracy test and `scripts/check_onnx_regressions.py`
+  check the measured value, even when it passes the separate 5% regression
+  check against `expected`.
+- **2% exceedance cap (`ACCURACY_ALLOWED_BASELINE_GAIN`):** enforced on
+  measured ONNX reports by `scripts/check_onnx_regressions.py` in
+  `check-regressions` and `main-merge` (not by `model-registry validate` or the
+  local DevKit accuracy test). Gains in `(0%, 2%]` above the FP32 baseline are
+  printed as notes in CI summaries, while a quantized score more than 2% better
+  than the FP32 baseline fails the regression gate so you check for a stale
+  baseline, checkpoint mismatch, or preprocessing/decoding difference before
+  releasing.
 
 For example, Depth Anything V2 Small `w8a8_mixed` scored 0.055556 AbsRel on
 NYU Depth V2. That is close to its previous DevKit expectation of 0.0559 but
