@@ -58,8 +58,7 @@ def test_remote_head_fails_closed(monkeypatch, outcome) -> None:
         remote_branch_head("develop")
 
 
-def _publish(monkeypatch, catalog_revision, git_sha):
-    monkeypatch.setattr(registry, "require_catalog_head", require_catalog_head)
+def _publish(monkeypatch, catalog_revision, git_sha, **options):
     monkeypatch.setattr(registry, "load_models", lambda root: {})
     monkeypatch.setattr(registry, "_head_matrix", lambda *args: [])
     target = {"catalog_revision": catalog_revision, "canonical_sha256": "0" * 64, "document": {"models": []}}
@@ -78,6 +77,7 @@ def _publish(monkeypatch, catalog_revision, git_sha):
         request=request,
         read_request=lambda url: {},
         branch_head=lambda branch: CURRENT,
+        **options,
     )
 
 
@@ -85,6 +85,18 @@ def test_a_delayed_develop_run_cannot_initialize_over_the_current_catalog(monkey
     # The current catalog holds a license correction made in CURRENT; a re-run of OLDER would undo it.
     with pytest.raises(ValidationError, match="refusing to initialize the develop catalog"):
         _publish(monkeypatch, CURRENT, OLDER)
+
+
+def test_a_delayed_develop_run_uploads_no_documentation(monkeypatch) -> None:
+    current = {"catalog_revision": CURRENT}
+    monkeypatch.setattr(registry, "read_current_catalog", lambda *args: (current, {"models": []}))
+
+    def upload(**kwargs):
+        raise AssertionError("uploaded documentation")
+
+    monkeypatch.setattr(registry, "publish_model_documentation", upload)
+    with pytest.raises(ValidationError, match="refusing to initialize the develop catalog"):
+        _publish(monkeypatch, CURRENT, OLDER, bucket="artifacts", environment="staging")
 
 
 def test_the_head_run_still_initializes(monkeypatch) -> None:
@@ -104,13 +116,11 @@ DEVELOP_ROLE = (
     [
         "vulcan-model-orchestrator.yml",
         "vulcan-model-compile.yml",
-        "vulcan-model-benchmarking.yml",
-        "vulcan-model-convert.yml",
     ],
 )
-def test_develop_runs_assume_the_develop_publisher_role(workflow) -> None:
-    # Only that role may update the develop catalog once Vulcan enforces restricted downloads. Until the
-    # variable is set, the expression falls back to the shared role.
+def test_catalog_writers_assume_the_develop_publisher_role(workflow) -> None:
+    # These workflows run publish-catalog. Only the develop role may update the develop catalog once Vulcan
+    # enforces restricted downloads. Until the variable is set, the expression falls back to the shared role.
     path = Path(__file__).resolve().parents[1] / ".github" / "workflows" / workflow
     roles = [
         step["with"]["role-to-assume"]
@@ -135,3 +145,10 @@ def test_the_promotion_report_assumes_the_develop_publisher_role() -> None:
     assert roles["report"] == DEVELOP_ROLE
     assert roles["prepare"] == roles["request"] == "${{ vars.VULCAN_ARTIFACT_REGISTRY_PUBLISHER_ROLE_ARN }}"
     assert roles["approve"] == "${{ vars.VULCAN_ARTIFACT_REGISTRY_PROMOTION_ROLE_ARN }}"
+
+
+@pytest.mark.parametrize("workflow", ["vulcan-model-benchmarking.yml", "vulcan-model-convert.yml"])
+def test_workflows_that_write_no_catalog_keep_the_shared_role(workflow) -> None:
+    # The benchmarking workflow is also hashed into every benchmark fingerprint.
+    text = (Path(__file__).resolve().parents[1] / ".github" / "workflows" / workflow).read_text()
+    assert "publish-catalog" not in text and "DEVELOP_PUBLISHER_ROLE" not in text

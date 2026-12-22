@@ -189,6 +189,7 @@ One orchestrator run publishes the catalog at three points:
    pending profile keeps its prior builds and their benchmark fingerprints, so the
    previous build stays visible. On `develop`, any publication that initializes a revision
    first reads the branch tip with `git ls-remote` and fails unless the revision is that tip.
+   It checks before it uploads documentation, and again before it initializes the catalog.
    A manual dispatch, a re-run or a late Publish job of an older revision would otherwise
    replace the current catalog and undo license corrections made since. Push runs on
    `develop` already publish in order, because they share one concurrency group that does

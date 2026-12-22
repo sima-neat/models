@@ -1274,6 +1274,10 @@ def publish_catalog(
         ):
             documentation_receipts = previous_receipts
         else:
+            # A run that cannot initialize the catalog must not upload documentation for it. The check runs again
+            # below, because the branch can move while the documentation uploads.
+            if not record or record.get("catalog_revision") != git_sha.lower():
+                require_catalog_head(branch, git_sha, branch_head)
             documentation_receipts = publish_model_documentation(
                 repository=repository,
                 api_url=api_url,

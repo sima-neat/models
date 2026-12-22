@@ -88,7 +88,9 @@ this repository enforces or checks.
    The `approve` job uses it to inspect, approve, reject, and withdraw. Its OIDC trust is
    scoped to that environment.
 4. Set `VULCAN_ARTIFACT_REGISTRY_PROMOTION_ROLE_ARN` in the new environment to that role.
-   Leave the publisher role and both URLs in the `staging` or `production` environment.
+   Leave the publisher role, the develop publisher role
+   (`VULCAN_ARTIFACT_REGISTRY_DEVELOP_PUBLISHER_ROLE_ARN`), and both URLs in the `staging` or
+   `production` environment.
 5. Protect `develop`, and review every change to the workflow and its tooling.
 6. Keep `model-promotion.yml` and `model-main-catalog.yml` on the default branch, `main`,
    with the same inputs as on `develop`. GitHub lists a manual trigger only from the
