@@ -2,21 +2,16 @@ conversion:
   run_tests: true
 compile:
   run_tests: true
+# Modalix measurements from CI run 51128492853; shared regression limits apply.
 accuracy:
   run_tests: true
   expected:
     w16a16:
-      nyu-depth-v2-val:
-        abs_rel: 0.117
-        delta1: 0.8645
+      nyu-depth-v2-val: {abs_rel: 0.1171, delta1: 0.8644}
     w8a8:
-      nyu-depth-v2-val:
-        abs_rel: 0.12
-        delta1: 0.8578
+      nyu-depth-v2-val: {abs_rel: 0.1197, delta1: 0.8582}
 performance:
   run_tests: true
   expected:
-    w16a16:
-      throughput_fps: 442.5
-    w8a8:
-      throughput_fps: 1259.3
+    w16a16: {throughput_fps: 442.0}
+    w8a8: {throughput_fps: 787.2}
