@@ -1,11 +1,9 @@
-"""Score Nemotron 3.5 ASR Streaming (320 ms) on FLEURS English test and LibriSpeech test-other on a DevKit.
+"""Score Nemotron 3.5 ASR Streaming (320 ms) on FLEURS English test, LibriSpeech test-other and FLEURS Japanese test.
 
-See docs/getting-started.md for DevKit setup. Transcribes recordings in filename order with the en-US prompt from fresh
-encoder states and reports normalized English WER/CER and raw WER via model_report.speech_error_rates; --limit caps
-each dataset via seeded sampling.
+See docs/getting-started.md for DevKit setup. Transcribes each dataset in filename order with its language prompt
+(en-US or ja-JP) from fresh encoder states, scoring English by WER/CER and Japanese by CER alone. --limit caps each
+dataset via seeded sampling.
 """
-
-# Copied from models/nemotron_3_5_asr_streaming_0_6b_80ms/scripts/accuracy.py
 
 from __future__ import annotations
 
@@ -21,22 +19,21 @@ from model_report import speech_accuracy, speech_error_rates, speech_timing
 from model_report.accuracy import parse_mpk
 from utils.accuracy_helpers import parse_args, save_report
 
-# The reader of each dataset model.yaml declares, by the dataset's name.
-DATASETS: dict[str, ModuleType] = {"fleurs-en-us-test": fleurs, "librispeech-val": librispeech}
-# The prompt each FLEURS en-US and LibriSpeech recording starts with, one of processor_config.json's
-# prompt_dictionary.
-PROMPT_LANGUAGE = Nemotron_3_5_AsrStreaming_0_6b_320ms.DEFAULT_LANGUAGE
-# The language of the references, which the shared normalization needs.
-TRANSCRIPT_LANGUAGE = "en"
+# Reader and language prompt for each declared dataset.
+DATASETS: dict[str, tuple[ModuleType, str]] = {
+    "fleurs-en-us-test": (fleurs, Nemotron_3_5_AsrStreaming_0_6b_320ms.DEFAULT_LANGUAGE),
+    "librispeech-val": (librispeech, Nemotron_3_5_AsrStreaming_0_6b_320ms.DEFAULT_LANGUAGE),
+    "fleurs-ja-jp-test": (fleurs, "ja-JP"),
+}
 
-# A recording of either dataset. Both readers give its filename, reference transcription and sample count.
+# A recording from either reader. Both give its filename, reference transcription and sample count.
 Recording = fleurs.Recording | librispeech.Recording
 
 
 def load_dataset(name: str, dataset_dir: Path, limit: int | None) -> tuple[list[Recording], int]:
-    available = DATASETS[name].recordings(dataset_dir)
-    # --limit caps each dataset, and one with fewer recordings is scored whole, so FLEURS stays whole beside a
-    # capped LibriSpeech.
+    reader, _ = DATASETS[name]
+    available = reader.recordings(dataset_dir)
+    # Clamp --limit to each dataset's size so a smaller split stays whole when --limit exceeds it.
     recordings = subset.sample(available, None if limit is None else min(limit, len(available)))
 
     return recordings, len(available)
@@ -45,8 +42,9 @@ def load_dataset(name: str, dataset_dir: Path, limit: int | None) -> tuple[list[
 def predict(
     transcriber: Nemotron_3_5_AsrStreaming_0_6b_320ms, name: str, dataset_dir: Path, recordings: list[Recording]
 ) -> tuple[list[str], float]:
-    audio = (DATASETS[name].read_audio(dataset_dir, recording) for recording in recordings)
-    transcribe = functools.partial(transcriber.transcribe, language=PROMPT_LANGUAGE)
+    reader, language = DATASETS[name]
+    audio = (reader.read_audio(dataset_dir, recording) for recording in recordings)
+    transcribe = functools.partial(transcriber.transcribe, language=language)
 
     return speech_accuracy.transcribe_recordings(
         speech_timing.timed_transcribe(transcribe), audio, total=len(recordings)
@@ -56,14 +54,15 @@ def predict(
 def evaluate(
     name: str, recordings: list[Recording], available: int, transcripts: list[str], inference_seconds: float
 ) -> dict[str, Any]:
+    reader, language = DATASETS[name]
     references = [recording.transcription for recording in recordings]
 
     return {
-        "metrics": speech_error_rates.error_rates(references, transcripts, TRANSCRIPT_LANGUAGE),
-        "split": DATASETS[name].SPLIT,
+        "metrics": speech_error_rates.error_rates(references, transcripts, language),
+        "split": reader.SPLIT,
         "evaluated_samples": len(recordings),
         "available_samples": available,
-        "details": {"language": PROMPT_LANGUAGE, "inference_seconds": round(inference_seconds, 1)},
+        "details": {"language": language, "inference_seconds": round(inference_seconds, 1)},
     }
 
 

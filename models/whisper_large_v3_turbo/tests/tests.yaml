@@ -10,9 +10,12 @@ accuracy:
         wer_as_written: 0.0498
         cer: 0.0189
       librispeech-val:
-        wer: 0.0406
-        wer_as_written: 0.0473
-        cer: 0.0170
+        wer: 0.0377
+        wer_as_written: 0.0427
+        cer: 0.0153
+      # Omitted until #1668 aligns decoding (0.0596 vs 0.0487 FP32 beam, +22.4%).
+      # fleurs-ja-jp-test:
+      #   cer: 0.0596
 performance:
   run_tests: true
   expected:
