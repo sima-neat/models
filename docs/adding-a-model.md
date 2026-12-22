@@ -820,8 +820,9 @@ different checks:
   releasing.
 
 For example, Depth Anything V2 Small `w8a8_mixed` scored 0.055556 AbsRel on
-NYU Depth V2. That is close to its previous DevKit expectation of 0.0559 but
-8.37% above the FP32 baseline of 0.051266. The reference check fails.
+NYU Depth V2 while it calibrated with histogram MSE. That was close to its
+DevKit expectation of 0.0559 but 8.37% above the FP32 baseline of 0.051266, so
+the reference check failed. The profile was disabled until its recipe changed.
 
 If a profile fails this check, fix it or comment it out in `model.yaml` so CI
 skips its compilation and benchmarks. If it is the only profile, fix the
@@ -831,11 +832,12 @@ promotion stands. Ask a maintainer to withdraw it on both `develop` and `main`
 ([withdraw a promoted build](model-promotion.md#withdraw-a-promoted-build)).
 
 Record the metric, both scores and the gap above the disabled profile. Include
-settings that affected the measurement, such as the number of calibration samples.
+settings that affected the measurement, such as the calibration method and the
+number of samples.
 
 ```yaml
 build_profiles:
-  # With 10 calibration samples, w8a8_mixed scored 0.055556 AbsRel on NYU Depth V2.
+  # With histogram MSE on 10 calibration samples, w8a8_mixed scored 0.055556 AbsRel on NYU Depth V2.
   # That is 8.37% above the FP32 baseline of 0.051266, beyond the 8% limit.
   # w8a8_mixed:
   #   calibration_dataset: nyu-depth-v2-cal
