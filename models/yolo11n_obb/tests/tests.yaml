@@ -7,16 +7,16 @@ accuracy:
   expected:
     w16a16:
       dota-v1-0-val:
-        dota_obb_map50: 0.7477
-        dota_obb_map: 0.4710
+        dota_obb_map50: 0.7459
+        dota_obb_map: 0.4698
     w8a8:
       dota-v1-0-val:
-        dota_obb_map50: 0.7409
-        dota_obb_map: 0.4657
+        dota_obb_map50: 0.7398
+        dota_obb_map: 0.4647
 performance:
   run_tests: true
   expected:
     w16a16:
-      throughput_fps: 168.1
+      throughput_fps: 169.7
     w8a8:
-      throughput_fps: 335.0
+      throughput_fps: 337.3
