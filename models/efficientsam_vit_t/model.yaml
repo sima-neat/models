@@ -7,7 +7,7 @@ modalities:
   inputs: [image, keypoints]
   outputs: [masks]
 
-architecture: sam
+architecture: efficientsam
 
 license:
   spdx: Apache-2.0

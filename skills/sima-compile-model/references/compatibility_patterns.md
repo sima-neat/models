@@ -1,5 +1,11 @@
 # MLA Compatibility Rewrite Patterns
 
+## Contents
+
+- [Unsupported-stride ConvTranspose1D polyphase shuffle](#unsupported-stride-convtranspose1d-polyphase-shuffle)
+- [One-group normalization as global average pools](#one-group-normalization-as-global-average-pools)
+- [Small inputs packed to fill 16-byte words](#small-inputs-packed-to-fill-16-byte-words)
+
 Use these rewrites only after `supported_operators.json` shows that the original
 operator form cannot run on MLA. Keep a natively supported operator unless a
 separate, measured optimization justifies changing it.

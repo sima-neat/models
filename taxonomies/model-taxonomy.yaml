@@ -110,6 +110,11 @@ architectures:
     description: Segments an object through a video from a click or a box on one frame, with a memory of earlier frames.
     paradigm: transformer
     allowed_model_types: [vision]
+  efficientsam:
+    display_name: EfficientSAM
+    description: Segments the object that a box or clicked points mark in an image, with a lightweight Segment Anything model.
+    paradigm: transformer
+    allowed_model_types: [vision]
   fluid_speech_pro:
     display_name: Fluid Speech Pro
     description: Transcribes multilingual speech verbatim or removes fillers and repeated words for a cleaner transcript.
@@ -228,11 +233,6 @@ architectures:
   rf_detr_seg:
     display_name: RF-DETR-Seg
     description: Detects objects and outlines each instance with a segmentation mask using transformer-based detectors.
-    paradigm: transformer
-    allowed_model_types: [vision]
-  sam:
-    display_name: SAM
-    description: Segments objects in images from point or box prompts.
     paradigm: transformer
     allowed_model_types: [vision]
   segformer:

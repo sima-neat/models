@@ -1,5 +1,13 @@
 # Quantize and Compile Models for SiMa Modalix
 
+## Contents
+
+- [Commands](#commands)
+- [Options](#options)
+- [Outputs](#outputs)
+- [QAT QDQ exports](#qat-qdq-exports)
+- [Memory errors](#memory-errors)
+
 `scripts/quantize_compile.py` runs the standard local workflow. AFE selects the
 Gen2 Modalix target and current layout, tessellation, any-shape-on-MLA, and
 verification defaults. Gen1 is not supported.
@@ -96,3 +104,13 @@ export SIMA_MLA_SIM_PARALLEL=<lower-thread-count>
 
 Lower values reduce peak memory but can increase compilation time. Do not
 prescribe `1` by default.
+
+For an encoder with many tokens, AFE's post-compile MLA simulator check can run
+out of memory on its own, as a 1024x1024 encoder that attends over 4096 tokens
+did on a 32 GiB runner. The check only verifies the generated MLA code and does
+not change it, so turn it off and check the MPK on a DevKit instead. `compile()`
+has no option for it: before compiling, set
+`afe.core.compile_networks.MLACompilerConfig` to
+`functools.partial(MLACompilerConfig, verify_mlc_files=False)`, with
+`MLACompilerConfig` from `afe.backends.mla.afe_to_n2a_compiler.n2a_compiler_operations`,
+and stop if `compile_networks` no longer holds that class.
