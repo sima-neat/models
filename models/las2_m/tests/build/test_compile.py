@@ -347,10 +347,11 @@ def test_fidelity_pairs_follow_the_calibration_pairs() -> None:
 
 
 def test_compiled_build_holds_the_audited_mpk_and_a_disparity_fidelity_report(
-    compiled: Path, load_script: Callable[[str], ModuleType]
+    compiled: Path, build_profile: str, load_script: Callable[[str], ModuleType]
 ) -> None:
     (archive,) = (compiled / "model").glob("*_mpk.tar.gz")
-    load_script("compile").audit_mpk(archive)
+    compile_script = load_script("compile")
+    compile_script.audit_mpk(archive, compile_script.input_width(build_profile))
     (metric,) = json.loads((compiled / "fidelity.json").read_text(encoding="utf-8"))["metrics"]
     assert metric["name"] == "disparity"
     assert np.isfinite([metric["mean_absolute_error"], metric["cosine_similarity"]]).all()
