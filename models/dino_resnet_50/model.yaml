@@ -17,6 +17,7 @@ license:
 upstream:
   repository: https://github.com/facebookresearch/dino
   revision: 7c446df5b9f45747937fb0d72314eb9f7b66930a
+  paper_url: https://arxiv.org/abs/2104.14294
 
 # facebookresearch/dino publishes its checkpoints only on dl.fbaipublicfiles.com. The checkpoint is torchvision's
 # resnet50 state dict without the classifier. This package takes 224x224, stretched, with ImageNet's normalization.

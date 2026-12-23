@@ -19,6 +19,7 @@ license:
 upstream:
   repository: https://huggingface.co/simaai/Qwen3-VL-8B-Instruct-GPTQ-Safetensors
   revision: 2fd833157cbdf476b5246c1e0d8f6d662e7a51ab
+  paper_url: https://arxiv.org/abs/2511.21631
   derived_from: https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct
 
 compilation:
