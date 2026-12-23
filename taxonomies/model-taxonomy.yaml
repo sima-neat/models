@@ -315,6 +315,21 @@ architectures:
     description: Detects objects and outlines each instance with a segmentation mask.
     paradigm: cnn
     allowed_model_types: [vision]
+  yoloe_26:
+    display_name: YOLOE-26
+    description: Detects objects described by text prompts or example regions in images.
+    paradigm: cnn
+    allowed_model_types: [vlm]
+  yoloe_26_seg:
+    display_name: YOLOE-26-seg
+    description: Detects objects described by text prompts or example regions in images, and segments them.
+    paradigm: cnn
+    allowed_model_types: [vlm]
+  yoloe_26_seg_pf:
+    display_name: YOLOE-26-seg-pf
+    description: Detects and segments objects from a built-in vocabulary of 4585 names, without prompts.
+    paradigm: cnn
+    allowed_model_types: [vision]
   yolov8_det:
     display_name: YOLOv8-det
     description: Detects objects and their bounding boxes in images.
@@ -381,7 +396,7 @@ tasks:
     allowed_model_types: [vision]
   instance_segmentation:
     display_name: Instance Segmentation
-    allowed_model_types: [vision]
+    allowed_model_types: [vision, vlm]
   license_plate_recognition:
     display_name: License Plate Recognition
     allowed_model_types: [vision, vlm]
