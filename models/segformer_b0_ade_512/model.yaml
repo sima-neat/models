@@ -18,6 +18,7 @@ license:
 upstream:
   repository: https://huggingface.co/nvidia/segformer-b0-finetuned-ade-512-512
   revision: 489d5cd81a0b59fab9b7ea758d3548ebe99677da
+  paper_url: https://arxiv.org/abs/2105.15203
   derived_from: https://github.com/NVlabs/SegFormer
 
 conversion:

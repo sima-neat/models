@@ -1,7 +1,7 @@
 name: Vulcan Model Compile
 
 # Compile and publish one authorized invocation, update approved builds, and benchmark it.
-# vulcan-model-orchestrator.yml calls this once per selected invocation, so one build never waits on another.
+# vulcan-model-compile-batch.yml calls this once per selected invocation, so one build never waits on another.
 
 on:
   workflow_call:

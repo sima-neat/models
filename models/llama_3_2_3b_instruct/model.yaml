@@ -19,6 +19,7 @@ license:
 upstream:
   repository: https://huggingface.co/simaai/Llama-3.2-3B-Instruct-Autoround-Safetensors
   revision: 42e27c2fa3a6950317d20687ce710b486b277e7c
+  paper_url: https://arxiv.org/abs/2407.21783
   derived_from: https://huggingface.co/meta-llama/Llama-3.2-3B-Instruct
 
 compilation:
