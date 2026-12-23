@@ -19,6 +19,7 @@ from inference import BlazeposeGhumHeavy
 from model_report import log, onnx_baseline
 from model_report.accuracy import prefetched
 from surgery import INPUT, OUTPUTS
+from utils.accuracy_helpers import coco_row, person_category
 
 CONDITIONS = (
     f"images that annotate exactly one person, cropped from its ground-truth box as a square {ROI_SCALE} times its "
@@ -34,7 +35,7 @@ def predict(
     coco = ground_truth.dataset
     persons = accuracy.single_people(coco["annotations"])
     files = {record["id"]: record["file_name"] for record in coco["images"]}
-    category_id = accuracy.person_category(ground_truth)
+    category_id = person_category(coco["categories"])
 
     def load_crop(image_id: int) -> accuracy.Crop:
         return accuracy.read_crop(dataset / accuracy.IMAGES / files[image_id], persons[image_id])
@@ -45,7 +46,8 @@ def predict(
             # The ONNX takes the crop channels-last, as the MPK does, with a batch axis.
             image = pixels.astype(np.float32)[None] / np.float32(255)
             pose = BlazeposeGhumHeavy.pose(session.run(OUTPUTS, {INPUT: image}), INPUT_SIZE, INPUT_SIZE)
-            detections.append(accuracy.detection(image_id, category_id, pose, left, top, side))
+            keypoints = accuracy.image_keypoints(pose, left, top, side)
+            detections.append(coco_row(image_id, category_id, keypoints, pose.score))
     log(f"{len(image_ids)} images")
     return detections
 

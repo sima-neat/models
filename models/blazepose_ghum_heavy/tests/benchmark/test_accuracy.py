@@ -99,7 +99,8 @@ def test_keypoints_map_the_coco_landmarks_from_the_crop_to_the_image(load_script
     records[33:, :2] = 1000.0
     pose = model.pose(_outputs(records, score=0.8), 256, 256)
 
-    person = accuracy.detection(7, 1, pose, 70.0, 40.0, 512.0)
+    keypoints = accuracy.image_keypoints(pose, 70.0, 40.0, 512.0)
+    person = accuracy.coco_row(7, 1, keypoints, pose.score)
 
     # The 512 px square starts at (70, 40), so an input pixel is 2 image pixels: the nose (landmark 0) is at
     # (70, 40) and the right ankle (landmark 28) at (70 + 2 * 28, 40 + 4 * 28).
@@ -403,10 +404,11 @@ def test_queued_accuracy_scores_each_person_as_synchronous_infer(
     pyneat_runners(_landmarks)
     squares = [accuracy.read_crop(images / f"{index}.png", person) for index, person in enumerate(persons)]
     with inference.BlazeposeGhumHeavy(build_mpk.parent) as model:
-        expected = [
-            accuracy.detection(index, 1, model.infer(pixels), left, top, side)
-            for index, (left, top, side, pixels) in enumerate(squares)
-        ]
+        poses = [model.infer(pixels) for *_, pixels in squares]
+    expected = [
+        accuracy.coco_row(index, 1, accuracy.image_keypoints(pose, left, top, side), pose.score)
+        for index, (pose, (left, top, side, _)) in enumerate(zip(poses, squares, strict=True))
+    ]
 
     accuracy.main(
         [
@@ -517,6 +519,30 @@ def test_baseline_scores_the_onnx_as_accuracy_scores_the_mpk(
     (reference,) = result["reference_metrics"]
     assert (reference["origin"], reference["script"]) == ("baseline", "scripts/baseline_accuracy.py")
     assert reference["metrics"] == dict.fromkeys(accuracy.METRICS, 0.5)
+
+
+def test_coco_stats_reports_each_metric_by_its_label_and_rejects_an_empty_range(
+    load_script: Callable[[str], ModuleType],
+) -> None:
+    accuracy = load_script("accuracy")
+    labels = ["AP_all", "AP_50", "AP_75", "AP_medium", "AP_large", "AR_all", "AR_50", "AR_75", "AR_medium", "AR_large"]
+    scorer = types.SimpleNamespace(
+        params=types.SimpleNamespace(maxDets=[20]),
+        stats_as_dict={label: index / 10 for index, label in enumerate(labels)},
+    )
+
+    stats = accuracy.coco_stats(scorer, accuracy.METRICS, accuracy.MAX_DETECTIONS)
+
+    assert stats["coco_keypoint_map"] == 0.0
+    assert stats["coco_keypoint_ap75"] == 0.2
+    assert stats["coco_keypoint_ar"] == 0.5
+    assert len(stats) == len(labels)
+    scorer.stats_as_dict["AP_medium"] = -1
+    with pytest.raises(SystemExit, match="no ground-truth people to score for: coco_keypoint_ap_medium"):
+        accuracy.coco_stats(scorer, accuracy.METRICS, accuracy.MAX_DETECTIONS)
+    scorer.params.maxDets = [1, 10, 100]
+    with pytest.raises(ValueError, match="maxDets"):
+        accuracy.coco_stats(scorer, accuracy.METRICS, accuracy.MAX_DETECTIONS)
 
 
 def test_accuracy_meets_its_expected_values(accuracy: dict[str, Any], model_dir: Path, build_profile: str) -> None:

@@ -39,6 +39,7 @@ from model_report.accuracy import (
     prefetched,
     save_accuracy_report,
 )
+from utils.accuracy_helpers import coco_row, coco_stats, person_category
 
 # Host scoring can load without the DevKit runtime.
 try:
@@ -111,23 +112,10 @@ def read_crop(path: Path, person: dict) -> Crop:
     return *square, crop_pixels(decode_image(path.read_bytes()), *square)
 
 
-def detection(image_id: int, category_id: int, pose: Pose, left: float, top: float, side: float) -> dict[str, Any]:
-    """One person's COCO result: the 17 COCO keypoints mapped from its crop to the image, and its pose probability."""
+def image_keypoints(pose: Pose, left: float, top: float, side: float) -> np.ndarray:
+    """The 17 COCO keypoints as x, y and visibility rows, mapped from the crop to the image."""
     points = np.array([left, top]) + pose.landmarks[COCO_LANDMARKS, :2] * (side / INPUT_SIZE)
-    keypoints = np.column_stack([points, pose.visibility[COCO_LANDMARKS]])
-    return {
-        "image_id": image_id,
-        "category_id": category_id,
-        "keypoints": keypoints.reshape(-1).tolist(),
-        "score": pose.score,
-    }
-
-
-def person_category(ground_truth: COCO) -> int:
-    categories = [record["id"] for record in ground_truth.dataset["categories"]]
-    if len(categories) != 1:
-        raise SystemExit(f"expected the single COCO person category, found {categories}")
-    return categories[0]
+    return np.column_stack([points, pose.visibility[COCO_LANDMARKS]])
 
 
 def predict(
@@ -137,7 +125,7 @@ def predict(
     coco = ground_truth.dataset
     persons = single_people(coco["annotations"])
     files = {record["id"]: record["file_name"] for record in coco["images"]}
-    category_id = person_category(ground_truth)
+    category_id = person_category(coco["categories"])
 
     def load_input(image_id: int) -> tuple[tuple[int, float, float, float], pyneat.Tensor]:
         left, top, side, pixels = read_crop(dataset / IMAGES / files[image_id], persons[image_id])
@@ -147,7 +135,7 @@ def predict(
         (image_id, left, top, side), sample = queue.pull()
         outputs = [output.to_numpy(copy=True) for output in sample.tensors]
         pose = model.pose(outputs, INPUT_SIZE, INPUT_SIZE)
-        detections.append(detection(image_id, category_id, pose, left, top, side))
+        detections.append(coco_row(image_id, category_id, image_keypoints(pose, left, top, side), pose.score))
         log_progress(len(detections), len(image_ids), started)
 
     detections: list[dict[str, Any]] = []
@@ -173,21 +161,15 @@ def predict(
 
 
 def evaluate(ground_truth: COCO, detections: list[dict], image_ids: list[int]) -> dict[str, float]:
-    """Score the keypoints and return the declared metrics; COCOeval reports -1 for an empty object-size range."""
+    """Score the sampled images' keypoints and return the declared metrics."""
     with contextlib.redirect_stdout(io.StringIO()):
         results = ground_truth.loadRes(detections)
     scorer = COCOeval_faster(ground_truth, results, "keypoints", print_function=log)
-    if list(scorer.params.maxDets) != MAX_DETECTIONS:
-        raise ValueError(f"expected keypoints maxDets {MAX_DETECTIONS}, got {scorer.params.maxDets}")
     scorer.params.imgIds = image_ids
     scorer.evaluate()
     scorer.accumulate()
     scorer.summarize()
-    stats = {name: float(scorer.stats_as_dict[label]) for name, label in METRICS.items()}
-    empty = [name for name, value in stats.items() if value < 0]
-    if empty:
-        raise SystemExit(f"no ground-truth people to score for: {', '.join(empty)}")
-    return stats
+    return coco_stats(scorer, METRICS, MAX_DETECTIONS)
 
 
 def main(argv: list[str] | None = None) -> int:

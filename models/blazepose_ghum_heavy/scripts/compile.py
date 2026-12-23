@@ -12,7 +12,6 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import onnxruntime as ort
 from afe.apis.defines import InputName, gen2_target
 from afe.apis.loaded_net import load_model
 from afe.core.utils import convert_data_generator_to_iterable
@@ -27,9 +26,11 @@ from model_utils.compile import (
     temporary_build_dir,
 )
 from model_utils.fidelity import write_fidelity_report
+from model_utils.onnx_graph import open_session
 from quantize import quantization_config
 from sima_utils.data.data_generator import DataGenerator
 from surgery import INPUT, INPUT_SHAPE, OUTPUT_SHAPES, OUTPUTS
+from utils.compile_helpers import pair_outputs
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = "blazepose_ghum_heavy"
@@ -39,8 +40,6 @@ REFERENCE = "Converted ONNX, its channel Pads replaced by surgery.py (ONNX Runti
 # Identity holds 39 records of x, y, z, visibility logit and landmark presence logit, and records 0 to 32 are the
 # landmarks. x and y rule Identity's cosine, which stays above 0.99 when every logit is negated, so fidelity also
 # compares the sigmoid of each logit channel of the landmarks on its own.
-RECORD_VALUES = 5
-LANDMARKS = 33
 LANDMARK_SCORES = {"Identity.visibility": 3, "Identity.landmark_presence": 4}
 
 
@@ -91,35 +90,20 @@ def compile_model(
     return archive
 
 
-def landmark_scores(identity: np.ndarray) -> dict[str, np.ndarray]:
-    """The sigmoid of each landmark's visibility and presence logits in an Identity output, by fidelity name."""
-    records = identity.reshape(-1, RECORD_VALUES)[:LANDMARKS].astype(np.float64)
-    # tanh, because exp overflows on a large negative logit.
-    return {name: 0.5 * (1 + np.tanh(records[:, channel] / 2)) for name, channel in LANDMARK_SCORES.items()}
-
-
 def fidelity_pairs(source: Path, quantized: Any, samples: np.ndarray) -> list[dict[str, tuple[np.ndarray, ...]]]:
-    """Pair each sample's outputs of the converted ONNX with the quantized graph's, and their landmark scores,
-    for write_fidelity_report.
+    """Run each sample through the converted ONNX and the quantized graph, and pair their outputs and landmark scores.
 
     model_utils.fidelity.compare_with_onnx feeds the ONNX channels first, and this ONNX takes its crop channels
     last, as the quantized graph does.
     """
-    reference = ort.InferenceSession(str(source), providers=["CPUExecutionProvider"])
+    reference = open_session(source)
     compared = []
     for sample in samples:
         expected = reference.run(OUTPUTS, {INPUT: sample[None]})
         executed = quantized.execute(inputs={InputName(INPUT): sample[None]}, use_jax=True)
         # Copied, because the compiler may reuse an output's storage on the next execute.
         actual = [np.array(output) for output in executed]
-        if [output.size for output in actual] != [output.size for output in expected]:
-            raise RuntimeError(f"quantized outputs {[output.shape for output in actual]} do not follow {OUTPUTS}")
-        pairs = {
-            name: (value, output.reshape(value.shape))
-            for name, value, output in zip(OUTPUTS, expected, actual, strict=True)
-        }
-        scores = [landmark_scores(value) for value in pairs["Identity"]]
-        compared.append(pairs | {name: (scores[0][name], scores[1][name]) for name in LANDMARK_SCORES})
+        compared.append(pair_outputs(expected, actual, LANDMARK_SCORES))
     return compared
 
 

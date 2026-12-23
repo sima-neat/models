@@ -293,29 +293,19 @@ def test_surgery_rejects_an_unexpected_graph(
 
 
 def test_rewrite_check_rejects_a_graph_that_changes_an_output(
-    tmp_path: Path, source: Path, load_script: Callable[[str], ModuleType]
+    tmp_path: Path, source: Path, prepared_graph: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
-    surgery = load_script("surgery")
-    prepared = onnx.load(surgery.prepare_model(source, tmp_path / "out"))
-    weight = next(value for value in prepared.graph.initializer if value.name.endswith("/identity_weight"))
+    converter = load_script("convert")
+    check = {"seeds": converter.SEEDS, "tolerance": converter.REWRITE_TOLERANCE}
+    assert converter.compare_with_export(source, prepared_graph, **check) < converter.REWRITE_TOLERANCE
+
+    changed = onnx.load(prepared_graph)
+    weight = next(value for value in changed.graph.initializer if value.name.endswith("/identity_weight"))
     weight.CopyFrom(numpy_helper.from_array(numpy_helper.to_array(weight) * 1.01, weight.name))
-    changed = tmp_path / "changed.onnx"
-    onnx.save(prepared, changed)
+    onnx.save(changed, tmp_path / "changed.onnx")
 
-    with pytest.raises(RuntimeError, match="prepared output Identity differs"):
-        surgery.validate_rewrite(source, changed)
-
-
-def test_surgery_checks_the_graph_it_writes(
-    tmp_path: Path, source: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
-) -> None:
-    surgery = load_script("surgery")
-    checked = []
-    monkeypatch.setattr(surgery, "validate_rewrite", lambda *paths: checked.append(paths))
-
-    prepared = surgery.prepare_model(source, tmp_path / "out")
-
-    assert checked == [(source, prepared)]
+    with pytest.raises(AssertionError, match="Identity"):
+        converter.compare_with_export(source, tmp_path / "changed.onnx", **check)
 
 
 class Quantized:
@@ -352,7 +342,7 @@ def test_fidelity_pairs_each_output_of_the_converted_graph_with_the_quantized_on
             expected, actual = pairs[name]
             assert expected.shape == actual.shape == tuple(recipe.OUTPUT_SHAPES[name])
             np.testing.assert_allclose(actual - expected, offsets[name], atol=1e-5)
-        for name, channel in recipe.LANDMARK_SCORES.items():
+        for name, channel in {"Identity.visibility": 3, "Identity.landmark_presence": 4}.items():
             records = [value.reshape(39, 5)[:33, channel] for value in pairs["Identity"]]
             np.testing.assert_allclose(pairs[name], [1 / (1 + np.exp(-value)) for value in records], rtol=1e-6)
 
@@ -373,15 +363,15 @@ def test_fidelity_rejects_quantized_outputs_out_of_order(
 def test_landmark_score_limits_fail_negated_or_zeroed_logits(
     load_script: Callable[[str], ModuleType], change: float
 ) -> None:
-    recipe = load_script("compile")
+    scores, helpers = load_script("compile").LANDMARK_SCORES, load_script("utils.compile_helpers")
     # The smallest logits of a visible landmark, about 5, as on the fidelity people.
     identity = np.tile([128.0, 128.0, 0.0, 5.0, 5.0], 39)[None].astype(np.float32)
     broken = identity.reshape(39, 5).copy()
     broken[:, 3:] *= change
 
-    expected, actual = recipe.landmark_scores(identity), recipe.landmark_scores(broken.reshape(1, 195))
+    expected, actual = (helpers.landmark_scores(output, scores) for output in (identity, broken.reshape(1, 195)))
 
-    errors = {name: np.abs(actual[name] - expected[name]) for name in recipe.LANDMARK_SCORES}
+    errors = {name: np.abs(actual[name] - expected[name]) for name in scores}
     assert all(errors[name].max() > limit for name, limit in MAX_ERRORS.items() if name in errors)
     assert all(errors[name].mean() > limit for name, limit in MEAN_ERRORS.items())
 

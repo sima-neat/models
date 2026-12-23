@@ -1,8 +1,9 @@
 """Replace BlazePose GHUM Heavy's channel Pads with 1x1 convolutions, and keep every output of the model.
 
 Model Compiler 3.0.1.0 cannot place a Pad that appends channels on the MLA ("Pad mode must be constant and pad
-width must be 0"): with the three Pads it splits the model into 7 MLA and APU segments, with the rewrite into 1.
-A 1x1 convolution by an identity matrix over zero rows computes the same tensor.
+width must be 0"). With the three Pads it split the model, measured with three of its outputs, into 7 MLA and APU
+segments. With the rewrite, the model with all five outputs compiles into 1. A 1x1 convolution by an identity
+matrix over zero rows computes the same tensor.
 """
 
 from __future__ import annotations
@@ -27,8 +28,6 @@ OUTPUT_SHAPES = {
 OUTPUTS = list(OUTPUT_SHAPES)
 # Three Pads append zero channels to a MaxPool output.
 CHANNEL_PADS = tuple(f"model_1/model/channel_padding{suffix}/Pad" for suffix in ("", "_1", "_2"))
-SEEDS = range(123, 129)
-TOLERANCE = 1e-5
 
 
 def _require(condition, message):
@@ -71,22 +70,6 @@ def _replace_channel_pads(model: onnx.ModelProto) -> None:
         )
 
 
-def validate_rewrite(source: Path, prepared: Path) -> None:
-    """Require the prepared graph to reproduce every output of the export in ONNX Runtime."""
-    import onnxruntime as ort
-
-    reference = ort.InferenceSession(str(source), providers=["CPUExecutionProvider"])
-    candidate = ort.InferenceSession(str(prepared), providers=["CPUExecutionProvider"])
-    for seed in SEEDS:
-        sample = np.random.RandomState(seed).uniform(0, 1, INPUT_SHAPE).astype(np.float32)
-        expected = reference.run(OUTPUTS, {INPUT: sample})
-        actual = candidate.run(OUTPUTS, {INPUT: sample})
-        for name, expected_value, actual_value in zip(OUTPUTS, expected, actual, strict=True):
-            error = float(np.max(np.abs(actual_value - expected_value)))
-            if not np.isfinite(actual_value).all() or error > TOLERANCE:
-                raise RuntimeError(f"prepared output {name} differs from the export by {error} (seed {seed})")
-
-
 def prepare_model(source: Path, output_dir: Path) -> Path:
     output_dir.mkdir(parents=True, exist_ok=True)
     model = onnx.load(source)
@@ -100,5 +83,4 @@ def prepare_model(source: Path, output_dir: Path) -> Path:
 
     path = output_dir / "blazepose_ghum_heavy.onnx"
     onnx.save(model, path)
-    validate_rewrite(source, path)
     return path
