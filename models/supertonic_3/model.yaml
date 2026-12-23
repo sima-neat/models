@@ -17,6 +17,7 @@ license:
 upstream:
   repository: https://huggingface.co/Supertone/supertonic-3
   revision: 724fb5abbf5502583fb520898d45929e62f02c0b
+  paper_url: https://arxiv.org/abs/2503.23108
 
 conversion:
   source:

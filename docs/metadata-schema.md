@@ -84,6 +84,7 @@ upstream:
   repository: https://github.com/owner/repo
   revision: 0123456789abcdef0123456789abcdef01234567
   model_card: https://github.com/owner/repo/releases/tag/v1.0.0
+  paper_url: https://arxiv.org/abs/2005.12872
   derived_from: https://github.com/original-owner/original-repo
 ```
 
@@ -92,17 +93,57 @@ upstream:
 | `repository` | Required. URL of the repository that holds the source model. |
 | `revision` | Required. The revision of that repository, such as a commit. |
 | `model_card` | Optional HTTPS URL of the page the model browser links as the original model. Defaults to `repository`. |
+| `paper_url` | Optional URL of the official research paper or technical report of the model or its family, on one of the [allowed sites](#paper-links). The model browser shows a paper icon that opens it. |
 | `derived_from` | Optional URL of the original model or code that `repository` derives from, such as the base model of a requantized checkpoint. The model browser does not show it. |
 
 `upstream` has a default in one case only. When `compilation.source` is a file set
 that names a `repository` and `revision`, `upstream` defaults to that Hugging Face
 repository and revision. Keep an explicit `upstream` there when it identifies a
-different original model. Every other model declares `upstream` itself, including a
+different original model, or to add a `paper_url`. When both name the same
+repository, update both revisions together. `tests/test_model.py` fails when
+they differ. Every other model declares `upstream` itself, including a
 model whose source is one file or `conversion`. Without it, validation fails with
 `upstream is required when the source has no Hugging Face repository`.
 
 Downloadable inputs belong in a `conversion` or `compilation` `source`, where
 exact bytes are pinned.
+
+### Paper links
+
+`upstream.paper_url` links the model's research paper or technical report:
+
+```yaml
+upstream:
+  repository: https://huggingface.co/onnx-community/resnet-50-ONNX
+  revision: b6ef686fe842388c9449c7acb7269d02c69bacfb
+  paper_url: https://arxiv.org/abs/1512.03385
+```
+
+1. Look in the original authors' repository, model card, and publications. For a converted
+   or quantized copy, the original authors are those of `upstream.derived_from`.
+2. Open the document. Check that the original authors wrote it, and that it describes
+   this model, its family, or a design the model uses unchanged.
+3. Add its address in one of the forms below.
+4. When there is no such document, leave the field out and say in the pull request
+   where you looked. These do not count: a blog post, a model page, a paper about only one
+   technique the model uses, a report about a separate model with a similar name, and the
+   paper of another team's model whose design this one changes.
+
+Validation and the website build reject every other address:
+
+| Source | Accepted address | Use it when |
+| --- | --- | --- |
+| arXiv | `https://arxiv.org/abs/<id>`, without a version | the paper is on arXiv |
+| Conferences and journals | a page on `openreview.net`, `openaccess.thecvf.com`, `aclanthology.org`, `proceedings.mlr.press`, or `proceedings.neurips.cc` | the paper is not on arXiv |
+| The authors' repository | a file page, `https://github.com/<owner>/<repo>/blob/<revision>/<file>` or the same form on `huggingface.co` | the authors publish the document only there |
+
+`doi.org` is not accepted, because it forwards the reader to another site. When the authors
+publish only on a site the table lacks, add the site to the `paper_url` pattern in
+`schemas/model.schema.json` and to this table in the same pull request.
+
+No fingerprint reads `paper_url`, so adding or changing it recompiles and benchmarks
+nothing. A page under `reference_metrics` is the source of a score and can be a different
+publication.
 
 ### License
 
@@ -498,7 +539,7 @@ accuracy:
 | Field | Meaning |
 | --- | --- |
 | `datasets` | Dataset Registry pins; the stage resolves each on the DevKit and evaluates the model on all of them in one run. Each goes by its source ID, such as `imagenet-2012-val`. A pin may add `samples`. |
-| `datasets[].samples` | Optional. A positive whole number: CI has the script score that many samples of the dataset, drawn with `sample` from [`tools/model_inputs/subset.py`](../tools/model_inputs/subset.py), the same seeded draw for every model. A script whose evaluation protocol counts whole classes or pairs draws whole ones. DINO's `samples` is therefore a multiple of the 50 images in each ImageNet class, and `5000` scores 100 classes. A PyNeat `accuracy.py` takes one `--limit` for all its datasets, so every dataset that sets `samples` sets the same one, which `model-registry validate` checks. Keep it no larger than the smallest dataset the model evaluates, because the script stops with an error when a dataset holds fewer. The speech models that score LibriSpeech beside FLEURS are the exception: they clamp `--limit` to each dataset's size, so FLEURS, which sets no `samples`, stays whole beside a capped LibriSpeech sample. An LLM or VLM gets `--limit <name>=<samples>` for each dataset, and a smaller `samples` answers a subset of the questions a larger one answers ([LLMs and VLMs](local-accuracy-development.md#llms-and-vlms)). Omitted, the script scores every sample its protocol scores, and CI fails an accuracy run that scores fewer. Set it when the full split would keep the benchmark job past its limit: 45 minutes for a compiled model, and 4 hours for each accuracy dataset of an LLM or VLM, as `benchmark-job` in `tools/model_registry/cli.py` sets. Changing it measures accuracy again. |
+| `datasets[].samples` | Optional. A positive whole number: CI has the script score that many samples of the dataset, drawn with `sample` from [`tools/model_inputs/subset.py`](../tools/model_inputs/subset.py), the same seeded draw for every model. A script whose evaluation protocol counts whole classes or pairs draws whole ones. DINO's `samples` is therefore a multiple of the 50 images in each ImageNet class, and `5000` scores 100 classes. A PyNeat `accuracy.py` takes one `--limit` for all its datasets, so every dataset that sets `samples` sets the same one, which `model-registry validate` checks. Keep it no larger than the smallest dataset the model evaluates, because the script stops with an error when a dataset holds fewer. Multi-dataset speech models are the exception: they clamp `--limit` to each dataset's size, so any smaller dataset that omits `samples` stays whole beside a capped larger dataset. An LLM or VLM gets `--limit <name>=<samples>` for each dataset, and a smaller `samples` answers a subset of the questions a larger one answers ([LLMs and VLMs](local-accuracy-development.md#llms-and-vlms)). Omitted, the script scores every sample its protocol scores, and CI fails an accuracy run that scores fewer. Set it when the full split would keep the benchmark job past its limit: 45 minutes for a compiled model, and 4 hours for each accuracy dataset of an LLM or VLM, as `benchmark-job` in `tools/model_registry/cli.py` sets. Changing it measures accuracy again. |
 | `build_profiles` | Optional; the profiles measured. Omitted, every profile is measured. |
 
 The metrics each dataset's result must hold come from

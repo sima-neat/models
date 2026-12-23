@@ -53,16 +53,17 @@ def compile_model(
     seed = int(fidelity["selection"]["seed"])
 
     # Checks the profile's bf16_regions before it returns the source unmarked.
-    marked = apply_mixed_precision(onnx.load(source), profile_id)
-    marks = sum(node.op_type == "AnnotatePrecision" for node in marked.graph.node)
+    converted = onnx.load(source)
+    marked = apply_mixed_precision(converted, profile_id)
+    mixed = marked is not converted
 
     with temporary_build_dir() as build_dir:
         graph = source
-        if marks:
+        if mixed:
             # Fidelity runs the unmarked published graph in ONNX Runtime, so the marks go on a copy.
             graph = build_dir / "model-bf16-regions.onnx"
             onnx.save(marked, graph)
-            LOG.info("Marked %d operations BF16 for %s", marks, parameters["bf16_regions"])
+            LOG.info("Marked the BF16 regions %s", parameters["bf16_regions"])
         del marked
 
         count = int(parameters["calibration_samples"])
@@ -83,16 +84,16 @@ def compile_model(
         except SystemExit as error:
             # AFE reports a failed quantization or compile by raising SystemExit, which would exit with status 0.
             raise RuntimeError(f"Model Compiler failed to quantize {MODEL_ID} {profile_id}") from error
-        if marks:
-            require_mixed_precision(quantized)
+        if mixed:
+            require_mixed_precision(quantized, converted, parameters["bf16_regions"])
 
         LOG.info("Measuring numerical fidelity on %d pairs", fidelity["selection"]["samples"])
         report = measure_fidelity(source, quantized, fidelity_dataset, fidelity, profile_id)
         LOG.info("Fidelity: %s", report["metrics"][0])
         save_fidelity_report(output_dir, report)
 
-        # The calibration frames and the float graph are released. Collecting them lowers the compile's peak memory.
-        del frames, calibration_data, importer, loaded
+        # The calibration frames and the float graphs are released. Collecting them lowers the compile's peak memory.
+        del converted, frames, calibration_data, importer, loaded
         gc.collect()
         # Inside the build directory: the MPK manifest records the checksum of the ONNX it compiled from.
         try:

@@ -48,6 +48,11 @@ depends on.
 - Raise `FINGERPRINT_VERSION` in `conversion.py` in the change that makes other shared
   tooling convert the same inputs to a different model. Planning then fails
   until Vulcan Model Convert reruns for every conversion-backed model.
+- Raise `BENCHMARK_FINGERPRINT_VERSION` in `fingerprints.py` in the rare change to
+  `vulcan-model-benchmarking.yml` or `tools/model_registry/neat_core.py` that could
+  alter measured results. Both files stay out of `BOARD_STAGE_TOOLING` because the
+  pinned Core is hashed under `runtime`, so routine CI plumbing and install-retry fixes
+  do not invalidate every benchmark.
 - Each file under `models/<id>/scripts/` is an input of the stages that run it, as
   [model scripts](references/architecture.md#model-scripts) lists: `surgery.py`,
   `calibration.py`, `quantize.py`, `compile.py` and compile helpers are compile inputs, and a
@@ -388,7 +393,8 @@ later or never. Apply them while you write.
   times its recordings with `measure_transcription` and writes its report with `report` from
   `tools/model_report/speech_performance.py`, runs its accuracy recordings with
   `transcribe_recordings` from `speech_accuracy.py`, and scores them with `error_rates` from
-  `speech_error_rates.py`. `tests/test_speech_models.py` fails a speech model whose script
+  `speech_error_rates.py` (passing each dataset's language, returning `cer` alone for unspaced
+  languages in `UNSPACED_LANGUAGES`). `tests/test_speech_models.py` fails a speech model whose script
   does not call them. A model that measures FLEURS selects and reads its recordings with
   `tools/model_inputs/fleurs.py`, and one that measures LibriSpeech with
   `tools/model_inputs/librispeech.py`, and draws its `--limit` sample with `subset.sample`.
@@ -398,8 +404,8 @@ later or never. Apply them while you write.
   `librispeech.py` is an input of the accuracy stage of a model whose accuracy datasets include
   `librispeech` only (`DATASET_READER_TOOLING` in `fingerprints.py`), so a change to it reruns
   no other model. A model that scores several datasets takes one `--dataset <name>=<directory>`
-  per dataset and applies `--limit` to each, clamped to the dataset's size, so FLEURS stays
-  whole beside a capped LibriSpeech sample. An ONNX speech model's `scripts/inference.py`
+  per dataset and applies `--limit` to each, clamped to the dataset's size, so a smaller
+  dataset that omits `samples` stays whole beside a capped larger dataset. An ONNX speech model's `scripts/inference.py`
   starts `transcribe(audio)` with fresh state, yields the text so far after each step, and
   reports each stage boundary through `on_stage_end`. Both benchmarks wrap `transcribe` with
   `speech_timing.timed_transcribe()`, which times each recording with a `StageClock` from
@@ -525,6 +531,7 @@ The code holds each limit, and this table names where. A change to a limit updat
 | How far an ONNX profile's measured primary accuracy metric may beat its FP32 baseline before `scripts/check_onnx_regressions.py` fails (smaller gains still appear as summary notes) | `ACCURACY_ALLOWED_BASELINE_GAIN` in `model_tests.py` | 0.02 |
 | Samples a model's numerical fidelity compares during each compile | `maximum` of `numerical_fidelity.selection.samples` in `schemas/model.schema.json` | 5 |
 | The conversion fingerprint's version, raised as [Stages and fingerprints](#stages-and-fingerprints) says | `FINGERPRINT_VERSION` in `tools/model_registry/conversion.py` | 1 |
+| The benchmark fingerprint's version, raised as [Stages and fingerprints](#stages-and-fingerprints) says | `BENCHMARK_FINGERPRINT_VERSION` in `tools/model_registry/fingerprints.py` | 1 |
 | Words in a model README after the hero | `MAX_README_WORDS` in `tools/model_registry/documentation.py` | 400 |
 | Words in the README's Overview, in one or two paragraphs | the check in `load_model_documentation` in `documentation.py` | 50 to 120 |
 | Size of a model README | `MAX_README_BYTES` in `documentation.py` | 128 KiB |
@@ -533,7 +540,10 @@ The code holds each limit, and this table names where. A change to a limit updat
 | Clock cycles and seconds the MLA stage simulation runs before it stops | `CYCLE_LIMIT` and `TIMEOUT_S` in `tools/model_registry/mla_stage_simulation.py` | 2,000,000,000 cycles, 600 s |
 | Roles and required names in one Vulcan candidate | the check in `tools/model_registry/candidates.py` | 32 roles, 4096 names |
 | Lines in `AGENTS.md`, which every agent session loads | `AGENTS_LINE_BUDGET` in `tests/test_docs.py` | 150 |
-| Compile invocations that build automatically, because GitHub Actions expands one matrix into at most this many jobs. `model-registry validate-models` fails above it | `MATRIX_JOB_LIMIT` in `tools/model_registry/cli.py` | 256 |
+| Entries in one batch of a matrix a run decides. GitHub Actions expands one strategy into at most 256 jobs, so the orchestrator's compile and benchmark jobs expand batches ([matrix batches](references/ci-flow.md#matrix-batches)) | `MATRIX_BATCH_SIZE` in `tools/model_registry/orchestrator_outputs.py` | 200 |
+| Bytes, counted as UTF-16, that the combined outputs of one orchestrator job may take. GitHub fails a job whose outputs exceed 1,048,576 bytes, and `plan_outputs` and `authorization_outputs` check against this budget | `JOB_OUTPUTS_BUDGET` in `tools/model_registry/cli.py` | 1,000,000 |
+| Compile invocations that build automatically, so that `authorize-runner-classes` can output the authorized matrix of a run that builds them all. It is `JOB_OUTPUTS_BUDGET` over `LARGEST_AUTHORIZED_ENTRY_BYTES`, the largest authorized entry with its comma and its share of the batch headers, 1,475 bytes as UTF-16. `model-registry validate-models` fails above it. Past it, the batches must pass through an artifact | `MAX_AUTOMATIC_INVOCATIONS` in `tools/model_registry/cli.py` | 677 |
+| Bytes of one environment variable. `initialize-catalog`, `publish-candidates`, `publish-catalog`, and each build's Compile and Publish jobs receive `conversion_sources` as `MODEL_REGISTRY_CONVERSIONS`, which reaches it at about 210 conversion-backed models. `model-registry plan-stages` fails above it. Passing `conversion_sources` as a file lifts it | `ENVIRONMENT_VARIABLE_LIMIT` in `tools/model_registry/cli.py` (Linux's `MAX_ARG_STRLEN`) | 131,072 |
 
 ## Where a lesson goes
 
