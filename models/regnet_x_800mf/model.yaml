@@ -17,6 +17,7 @@ license:
 upstream:
   repository: https://huggingface.co/timm/regnetx_008.tv2_in1k
   revision: 0c78568f3a757ffae468758c8cb4db871e37922a
+  paper_url: https://arxiv.org/abs/2003.13678
   derived_from: https://github.com/pytorch/vision/blob/134f6382956071833f05f072763c03f9858453f2/torchvision/models/regnet.py
 
 resources:
