@@ -114,3 +114,28 @@ accuracy:
 
 performance:
   scope: components
+
+# Measured 2026-12-23 with scripts/baseline_accuracy.py on the conversion the builds compiled, on the public COCO 2017
+# val images (public COCO, local), not the pinned archive: remeasure on the pinned archive before merge.
+reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: coco-2017
+    split: val
+  conditions: FP32 ONNX Runtime, 5000 samples, FP32 MobileCLIP2-B text encoder, all
+    80 COCO prompts, 640x640 letterbox, best class per cell, score at least 0.001,
+    class-wise NMS IoU 0.7, top 300
+  metrics:
+    coco_map: 0.3688325657801729
+    coco_ap50: 0.5266040033492442
+    coco_ap75: 0.3999455124640703
+    coco_ap_small: 0.20043463438491038
+    coco_ap_medium: 0.40214183752550103
+    coco_ap_large: 0.5229383001337468
+    coco_ar1: 0.3199374387695866
+    coco_ar10: 0.532231689809219
+    coco_ar100: 0.5757897341842482
+    coco_ar_small: 0.37338815360687955
+    coco_ar_medium: 0.6237820815860998
+    coco_ar_large: 0.7497467988790436

@@ -272,6 +272,43 @@ def test_detector_matches_ultralytics_on_bus(published: dict[str, Path], convert
         assert abs(float(kept[match, 4]) - float(reference.conf[index])) <= 1e-3
 
 
+def test_decode_matches_ultralytics_nms(
+    published: dict[str, Path], load_script: Callable[[str], ModuleType], yoloe: Any
+) -> None:
+    """On the bus with person, bus and shoe in slots 0-2, the host stand-in for BoxDecode's YoloV26 decode that
+    baseline_accuracy.py scores with (best class per cell, class-wise NMS at IoU 0.7, the image's letterbox undone)
+    keeps the boxes Ultralytics' predict keeps with class-wise NMS at 0.7. BoxDecode rounds corners to whole letterbox
+    pixels, so each corner lies within one letterbox pixel of Ultralytics'."""
+    torch = pytest.importorskip("torch")
+    from model_utils.onnx_graph import open_session
+    from ultralytics.utils import ASSETS
+    from ultralytics.utils.metrics import box_iou
+
+    baseline = load_script("baseline_accuracy")
+    calibration = load_script("calibration")
+    _, image, embeddings = bus_inputs(yoloe)
+    yoloe.set_classes(BUS_CLASSES, embeddings)
+    reference = yoloe.predict(ASSETS / "bus.jpg", rect=False, iou=0.7, agnostic_nms=False, verbose=False)[0].boxes
+    threshold = yoloe.predictor.args.conf
+    assert (yoloe.predictor.args.iou, yoloe.predictor.args.agnostic_nms) == (0.7, False) and len(reference) >= 3
+
+    images = calibration.preprocess_image((ASSETS / "bus.jpg").read_bytes()).transpose(2, 0, 1)[None]
+    height, width = image.shape[:2]
+    rows = baseline.detect(open_session(published["detector"]), prompt_slots(embeddings), images, width, height)
+
+    # NMS keeps a box only against better ones, so the boxes above predict's threshold do not depend on the lower one.
+    rows = rows[rows[:, 4] >= threshold]
+    assert len(rows) == len(reference)
+    overlap = box_iou(reference.xyxy, torch.from_numpy(rows[:, :4]).float())
+    gain, _, _ = calibration.letterbox_geometry(width, height)
+    for index in range(len(reference)):
+        match = int(overlap[index].argmax())
+        corners = reference.xyxy[index].numpy()
+        np.testing.assert_allclose(rows[match, :4], corners, rtol=0, atol=1 / gain)
+        assert int(rows[match, 5]) == int(reference.cls[index])
+        assert abs(float(rows[match, 4]) - float(reference.conf[index])) <= 1e-3
+
+
 def test_source_must_be_the_pinned_checkpoint_text_tower_and_tokenizer(model_dir: Path, converter: ModuleType) -> None:
     source = load_model(model_dir)["conversion"]["default"]["source"]
     converter.validate_source(source)
