@@ -2,23 +2,24 @@ conversion:
   run_tests: true
 compile:
   run_tests: true
+# Modalix measurements from CI run 51209528815; shared regression limits apply.
 accuracy:
   run_tests: true
   expected:
     w16a16:
       wider-face-val:
-        widerface_ap_easy: 0.8970
-        widerface_ap_medium: 0.8645
-        widerface_ap_hard: 0.6800
+        widerface_ap_easy: 0.8972
+        widerface_ap_medium: 0.8654
+        widerface_ap_hard: 0.6804
     w8a8:
       wider-face-val:
-        widerface_ap_easy: 0.8949
-        widerface_ap_medium: 0.8621
-        widerface_ap_hard: 0.6753
+        widerface_ap_easy: 0.8958
+        widerface_ap_medium: 0.8635
+        widerface_ap_hard: 0.6768
 performance:
   run_tests: true
   expected:
     w16a16:
-      throughput_fps: 232.9
+      throughput_fps: 229.0
     w8a8:
-      throughput_fps: 1134.1
+      throughput_fps: 1128.9

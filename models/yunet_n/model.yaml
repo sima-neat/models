@@ -75,7 +75,7 @@ reference_metrics:
 - origin: baseline
   script: scripts/baseline_accuracy.py
   dataset: {id: wider-face, split: val}
-  conditions: FP32 ONNX on ONNX Runtime CPU; each image letterboxed to 640x640, centered and zero-padded; score threshold 0.3, NMS IoU 0.45, top 5000; 3,226 images
+  conditions: FP32 ONNX Runtime, 3226 samples, each image letterboxed to 640x640 on the host, centered and zero-padded, BGR pixel values; FaceDetectorYN decode; score threshold 0.3, NMS IoU 0.45, top 5000
   metrics: {widerface_ap_easy: 0.8973, widerface_ap_medium: 0.8649, widerface_ap_hard: 0.6809}
 - source: https://github.com/ShiqiYu/libfacedetection.train/blob/dca340aa082c71081a68d17db8e58b33a58a914b/README.md
   dataset: {id: wider-face, split: val}
