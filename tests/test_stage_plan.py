@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
 import yaml
+from model_registry import fingerprints
 from model_registry.compile_matrix import build_matrix
 from model_registry.dependencies import resolve_model_compiler
 from model_registry.errors import ValidationError
@@ -850,6 +851,39 @@ def test_board_stage_tooling_change_measures_both_stages(stage_repository: Path,
     document = _published_catalog(stage_repository)
     registry = FakeRegistry({BRANCH: document}, _published_runs(document))
     _edit(stage_repository, f"../../{relative}")
+
+    plan = _plan(stage_repository, registry)
+
+    assert plan["compile"]["include"] == []
+    assert _selected(plan, "benchmark") == [
+        ("w16a16", ["performance"]),
+        ("w8a16", ["performance", "accuracy"]),
+        ("w8a8", ["performance", "accuracy"]),
+    ]
+
+
+@pytest.mark.parametrize(
+    "relative",
+    [".github/workflows/vulcan-model-benchmarking.yml", "tools/model_registry/neat_core.py"],
+)
+def test_benchmark_workflow_and_core_installer_changes_do_not_remeasure(stage_repository: Path, relative: str) -> None:
+    target = stage_repository / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("# original\n", encoding="utf-8")
+    document = _published_catalog(stage_repository)
+    registry = FakeRegistry({BRANCH: document}, _published_runs(document))
+    _edit(stage_repository, f"../../{relative}")
+
+    plan = _plan(stage_repository, registry)
+
+    assert plan["compile"]["include"] == []
+    assert _selected(plan, "benchmark") == []
+
+
+def test_bumping_benchmark_fingerprint_version_measures_both_stages(stage_repository: Path, monkeypatch) -> None:
+    document = _published_catalog(stage_repository)
+    registry = FakeRegistry({BRANCH: document}, _published_runs(document))
+    monkeypatch.setattr(fingerprints, "BENCHMARK_FINGERPRINT_VERSION", fingerprints.BENCHMARK_FINGERPRINT_VERSION + 1)
 
     plan = _plan(stage_repository, registry)
 
