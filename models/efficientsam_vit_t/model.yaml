@@ -17,6 +17,7 @@ license:
 upstream:
   repository: https://huggingface.co/yunyangx/EfficientSAM
   revision: 1cf49585c39567bfc49e991ab8eb31f491ad4877
+  paper_url: https://arxiv.org/abs/2312.00863
   derived_from: https://github.com/yformer/EfficientSAM/tree/d525f622e6f640acf5a0fc37c7ca1f243da5bde0
 
 resources:
