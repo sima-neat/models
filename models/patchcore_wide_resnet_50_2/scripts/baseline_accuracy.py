@@ -22,7 +22,7 @@ from surgery import INPUT, OUTPUTS
 
 def patch_features(session: ort.InferenceSession) -> accuracy.Extract:
     def extract(paths: Sequence[Path]) -> np.ndarray:
-        features = np.empty((len(paths) * accuracy.PATCHES, accuracy.FEATURES), dtype=np.float16)
+        features = np.empty((len(paths) * accuracy.PATCHES, accuracy.FEATURES), dtype=np.float32)
         with contextlib.closing(prefetched(lambda path: preprocess_image(path.read_bytes()), paths)) as images:
             for index, image in enumerate(images):
                 (grid,) = session.run(list(OUTPUTS), {INPUT: image.transpose(2, 0, 1)[None]})
@@ -58,7 +58,9 @@ def main(argv: list[str] | None = None) -> int:
         f"over {accuracy.NEIGHBOURS} neighbours; mean image AUROC of {len(evaluated)} whole categories drawn with "
         "the shared seed"
     )
-    onnx_baseline.save(args, {graph: session}, evaluated, available, result["metrics"], conditions)
+    onnx_baseline.save(
+        args, {graph: session}, evaluated, available, result["metrics"], conditions, split=result["split"]
+    )
 
     return 0
 

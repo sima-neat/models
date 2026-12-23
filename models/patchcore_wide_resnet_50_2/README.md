@@ -32,12 +32,12 @@ Preprocessing:
 
 Postprocessing:
 
-1. Read the output as 784 rows of 1,536 values, row i being grid row i ÷ 28, rounded down, and grid column i mod 28, counting from the top left.
-2. Build the memory bank: stack the rows of every known-good image, and keep 1% of them, picked one at a time as the row farthest from those already kept.
+1. Read the output as 784 rows of 1,536 values: the grid's cells from the top left, row by row.
+2. Build the memory bank: stack all known-good images' rows, in file-name order. Project them to 128 dimensions with NumPy's `default_rng(0).standard_normal((1536, 128), dtype=float32)`. Keep row 0, then repeatedly the row whose projection is farthest from every kept one, up to 1% of the rows. The bank holds those rows' original 1,536 values.
 3. For a new image, find each row's Euclidean distance to its nearest bank row. These 784 distances, in grid order, are the anomaly map.
 4. Take the largest distance s and its nearest bank row m. Find the 9 bank rows nearest to m, m included, and the distances d₁ … d₉ from the image's row to them, d₁ being the distance to m. The image score is s × (1 − e^d₁ ÷ (e^d₁ + … + e^d₉)).
-5. Set a threshold from the scores of known-good images that the bank does not hold, such as their 99th percentile. A score above it marks a defect.
-6. To locate the defect, set a second threshold the same way from those images' anomaly maps, resize the new map to the image size with a bilinear filter, and outline the area above it.
+5. Set a threshold from the scores of known-good images outside the bank, such as their 99th percentile. Higher scores mark defects.
+6. To locate the defect, set a second threshold the same way from those images' anomaly maps, resize the new map bilinearly to the image size, and outline the area above it.
 
 ## Building applications
 

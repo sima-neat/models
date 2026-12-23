@@ -84,7 +84,7 @@ performance: {}
 reference_metrics:
 - origin: baseline
   script: scripts/baseline_accuracy.py
-  dataset: {id: mvtec-ad, split: full}
+  dataset: {id: mvtec-ad, split: test}
   conditions: FP32 ONNX Runtime, 5 samples, 224x224 OpenCV bilinear stretch; PatchCore with a 1% coreset and Eq. 7 over 9 neighbours; mean image AUROC of 5 whole categories drawn with the shared seed
   metrics: {image_auroc: 0.9942}
 - source: https://arxiv.org/abs/2106.08265v2

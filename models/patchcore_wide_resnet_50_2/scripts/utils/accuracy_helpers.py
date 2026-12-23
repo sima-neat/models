@@ -44,7 +44,7 @@ def coreset(features: np.ndarray, ratio: float, seed: int) -> np.ndarray:
     projection = np.random.default_rng(seed).standard_normal((features.shape[1], PROJECTION), dtype=np.float32)
     projected = np.empty((len(features), PROJECTION), dtype=np.float32)
     for start in range(0, len(features), 65536):
-        projected[start : start + 65536] = features[start : start + 65536].astype(np.float32) @ projection
+        projected[start : start + 65536] = features[start : start + 65536] @ projection
     selected = np.empty(count, dtype=np.int64)
     selected[0] = seed % len(features)
     # |p - x|^2 = |p|^2 + |x|^2 - 2 p.x: one matrix-vector product per pick, without a copy of the projection.

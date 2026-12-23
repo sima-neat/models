@@ -76,7 +76,7 @@ def test_auroc_counts_the_pairs_ranked_right(
 def test_coreset_keeps_the_ratio_and_picks_the_farthest_rows(load_script: Callable[[str], ModuleType]) -> None:
     script = load_script("accuracy")
     # 99 rows near the origin and one far away: the second pick, after the seeded first row, is the far one.
-    rows = np.random.default_rng(0).normal(scale=0.01, size=(100, 16)).astype(np.float16)
+    rows = np.random.default_rng(0).normal(scale=0.01, size=(100, 16)).astype(np.float32)
     rows[57] = 100
 
     selected = script.coreset(rows, 0.02, 0)
@@ -129,7 +129,7 @@ def test_evaluation_scores_a_seeded_sample_of_whole_categories(
     # A good image's patches all match the train patches, and a defect's are moved off them.
     def extract(paths: Sequence[Path]) -> np.ndarray:
         defects = [path.read_bytes()[0] % 2 for path in paths]
-        return np.concatenate([np.full((PATCHES, FEATURES), 3.0 * defect, np.float16) for defect in defects])
+        return np.concatenate([np.full((PATCHES, FEATURES), 3.0 * defect, np.float32) for defect in defects])
 
     result = script.evaluate(dataset, extract, 2)
 
@@ -156,8 +156,7 @@ def test_queued_patch_features_match_synchronous_infer(
         features = accuracy.predict(model, paths)
         expected = [model.infer(image) for image in images]
 
-    assert features.dtype == np.float16
-    np.testing.assert_array_equal(features, np.concatenate(expected).astype(np.float16), strict=True)
+    np.testing.assert_array_equal(features, np.concatenate(expected), strict=True)
     for (pushed,), image in zip(runners[0].inputs, images, strict=True):
         np.testing.assert_array_equal(pushed, image)
 
@@ -269,4 +268,4 @@ def test_baseline_feeds_the_onnx_the_nchw_image_and_reads_one_row_per_patch(
         (grid,) = session.run(None, {"pixel_values": image.transpose(2, 0, 1)[None]})
         cells = grid[0, 0].reshape(PATCHES, 1)
         rows = features[index * PATCHES : (index + 1) * PATCHES]
-        np.testing.assert_array_equal(rows, np.repeat(cells, FEATURES, axis=1).astype(np.float16))
+        np.testing.assert_array_equal(rows, np.repeat(cells, FEATURES, axis=1), strict=True)

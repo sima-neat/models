@@ -63,7 +63,7 @@ def load_dataset(dataset: Path, limit: int | None) -> tuple[list[str], int]:
 
 
 def predict(model: PatchcoreWideResnet_50_2, paths: Sequence[Path]) -> np.ndarray:
-    """Every image's patch features from the class's graph, float16 to halve the memory of a large category."""
+    """Every image's float32 patch features from the class's graph, the rows infer() returns for each image."""
 
     def load_tensor(path: Path) -> Any:
         return model.frame_tensor(read_rgb(path))
@@ -78,7 +78,7 @@ def predict(model: PatchcoreWideResnet_50_2, paths: Sequence[Path]) -> np.ndarra
     options = pyneat.RunOptions()
     options.queue_depth = QUEUE_DEPTH
 
-    features = np.empty((len(paths) * PATCHES, FEATURES), dtype=np.float16)
+    features = np.empty((len(paths) * PATCHES, FEATURES), dtype=np.float32)
     count = 0
     started = time.monotonic()
     with RunnerQueue(model.model, options) as queue:
@@ -102,9 +102,18 @@ def evaluate(dataset: Path, extract: Extract, limit: int | None = None) -> dict[
     """Score extract on MVTec AD or its --limit sample of categories, as save_accuracy_report expects."""
     evaluated, available = load_dataset(dataset, limit)
     started = time.monotonic()
+    inference_seconds = 0.0
     per_category = {}
+
+    def timed(paths: Sequence[Path]) -> np.ndarray:
+        nonlocal inference_seconds
+        extracting = time.monotonic()
+        features = extract(paths)
+        inference_seconds += time.monotonic() - extracting
+        return features
+
     for category in evaluated:
-        per_category[category] = score_category(dataset, category, extract)
+        per_category[category] = score_category(dataset, category, timed)
         log(f"{category}: image AUROC {per_category[category]['auroc']:.4f}, {time.monotonic() - started:.0f} s")
 
     return {
@@ -119,7 +128,9 @@ def evaluate(dataset: Path, extract: Extract, limit: int | None = None) -> dict[
             "categories": {
                 category: {**result, "auroc": round(result["auroc"], 4)} for category, result in per_category.items()
             },
-            "inference_seconds": round(time.monotonic() - started, 1),
+            "inference_seconds": round(inference_seconds, 1),
+            # Building the banks and scoring the test images.
+            "scoring_seconds": round(time.monotonic() - started - inference_seconds, 1),
         },
     }
 
@@ -128,14 +139,14 @@ def score_category(dataset: Path, category: str, extract: Extract) -> dict[str, 
     """Build the category's bank from its train images and score its test images."""
     train, test, labels = category_images(dataset, category)
     features = extract(train)
-    bank = features[coreset(features, CORESET_RATIO, SEED)].astype(np.float32)
+    bank = features[coreset(features, CORESET_RATIO, SEED)]
     del features
     bank_norms = np.einsum("ij,ij->i", bank, bank)
 
     test_features = extract(test).reshape(len(test), PATCHES, FEATURES)
     # numpy releases the GIL inside einsum, so test images score on every core.
     with ThreadPoolExecutor(os.cpu_count()) as pool:
-        scores = pool.map(lambda patches: image_score(patches.astype(np.float32), bank, bank_norms), test_features)
+        scores = pool.map(lambda patches: image_score(patches, bank, bank_norms), test_features)
         scores = np.fromiter(scores, dtype=np.float64, count=len(test))
 
     return {"auroc": auroc(scores, labels), "train_images": len(train), "test_images": len(test), "bank": len(bank)}
