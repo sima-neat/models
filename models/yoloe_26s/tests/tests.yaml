@@ -1,0 +1,11 @@
+conversion:
+  run_tests: true
+compile:
+  run_tests: false
+  skip_reason: The compile recipe and its tests are not written yet.
+accuracy:
+  run_tests: false
+  skip_reason: The accuracy script and its tests are not written yet.
+performance:
+  run_tests: false
+  skip_reason: The performance script and its tests are not written yet.

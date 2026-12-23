@@ -1,0 +1,112 @@
+display_name: YOLOE-26s
+description: Open-vocabulary detection prompted by text, with a BF16 MobileCLIP2-B text encoder and a YOLOE-26s detector
+  with 80 prompt slots.
+model_type: vlm
+tasks: [object_detection]
+
+modalities:
+  # bounding_boxes as an input: the example region of a visual prompt.
+  inputs: [image, text, bounding_boxes]
+  outputs: [bounding_boxes, class_scores]
+
+architecture: yoloe_26
+
+license:
+  spdx: AGPL-3.0-only
+  redistribution: restricted
+  attribution: YOLOE-26 is developed by Ultralytics and distributed under AGPL-3.0. Its text encoder is Apple's
+    MobileCLIP2-B, distributed under the Apple Machine Learning Research Model License.
+
+upstream:
+  repository: https://github.com/ultralytics/assets
+  revision: dcececebff9fe00420c144baa5cd25a641d10aa6
+  paper_url: https://arxiv.org/abs/2606.03748
+  derived_from: https://github.com/ultralytics/ultralytics/tree/b62088e5cd032d92de9476ac84a00013b8da9256
+
+resources:
+  license:
+    source:
+      uri: https://raw.githubusercontent.com/ultralytics/ultralytics/b62088e5cd032d92de9476ac84a00013b8da9256/LICENSE
+      sha256: 0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0
+      size_bytes: 34523
+    install_path: licenses/LICENSE
+  license_mobileclip2:
+    # The text encoder is Apple's MobileCLIP2-B.
+    source:
+      uri: hf://models/apple/MobileCLIP2-B@c61288acd0f82f59f99bc4b8691ba1c2c100597a/LICENSE
+      sha256: 30c59d255d2b4075ba11b81ce5aa0109c28d28138d66d52f7f5d8cbba814df8b
+      size_bytes: 5816
+    install_path: licenses/LICENSE-MobileCLIP2
+
+conversion:
+  # The text encoder graph, the detector graph, and the CLIP tokenizer the package ships unchanged.
+  outputs: [text_encoder.onnx, detector.onnx, tokenizer.json]
+  source:
+    # MobileCLIP2-B, the text encoder, comes from Apple's Hugging Face repository: its text tower gives the features of
+    # Ultralytics' TorchScript copy, mobileclip2_b.ts (cosine 0.9999998 or more on 96 prompts, 2026-12-23).
+    repository: apple/MobileCLIP2-B
+    revision: c61288acd0f82f59f99bc4b8691ba1c2c100597a
+    main_file: yoloe-26s-seg.pt
+    files:
+      yoloe-26s-seg.pt:
+        # No Hugging Face repository holds the YOLOE-26 checkpoints; use the official ultralytics/assets release file.
+        uri: https://github.com/ultralytics/assets/releases/download/v8.4.0/yoloe-26s-seg.pt
+        sha256: 48f24206bc8680d60cbbfa296b0140da849669b9515058b72f5a945142df0654
+        size_bytes: 31072171
+      mobileclip2_b.pt:
+        sha256: 144b1344f5f01f08af8be1077f0db5eec95bf0fd1e349c1e9ca6102724448486
+        size_bytes: 599216287
+      mobileclip2_b.ts:
+        # The text model Ultralytics' get_text_pe runs. The conversion tests compare the text encoder with it.
+        uri: https://github.com/ultralytics/assets/releases/download/v8.4.0/mobileclip2_b.ts
+        sha256: 35d7f213e4d75f38514e4656ad3cb91158bd33e3805d8ac349f23b186f66982f
+        size_bytes: 253794476
+      tokenizer/tokenizer.json:
+        # CLIP's BPE tokenizer, the one MobileCLIP2-B and Ultralytics use, in the Hugging Face format.
+        uri: hf://models/openai/clip-vit-base-patch32@3d74acf9a28c67741b2f4f2ea7635f0aaf6f0268/tokenizer.json
+        sha256: b556ac8c99757ffb677208af34bc8c6721572114111a6e0aaf5fa69ff0b8d842
+        size_bytes: 2224041
+
+compilation:
+  format: onnx
+  source: conversion
+  components:
+  - text_encoder
+  - detector
+
+calibrations:
+- id: coco-2017-cal
+  dataset: {id: coco-2017, variant: cal, sha256: 54c64d84122eba371ac014d7b43849a461551c2e6c5c430b5ead90ec1dec12b1, size_bytes: 187510866}
+
+build_profiles:
+  w16a16:
+    components:
+      text_encoder:
+        parameters: {precision: w16a16, context_tokens: 77}
+      detector:
+        parameters: {precision: w16a16, prompt_slots: 80}
+
+  w16a16_w8a8_mixed:
+    calibration_dataset: coco-2017-cal
+    components:
+      text_encoder:
+        parameters: {precision: w16a16, context_tokens: 77}
+      detector:
+        parameters: {precision: w8a8, prompt_slots: 80, calibration_samples: 20}
+
+pipeline:
+- cpu: Tokenize prompts and look up tokens
+- component: text_encoder
+- cpu: Letterbox RGB to 640x640
+- component: detector
+- cpu: Decode boxes, NMS, restore original image coordinates
+
+accuracy:
+  datasets:
+  - id: coco-2017
+    variant: val
+    sha256: a40de1caf42b47c5a8976eb97efe3c83f3a41337c4d16d318eb15d65c293f2da
+    size_bytes: 898368520
+
+performance:
+  scope: components
