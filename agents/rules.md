@@ -175,11 +175,11 @@ later or never. Apply them while you write.
   fewer, because each sample adds compile time to every build. Check the quantization
   configuration to decide which components need a count. Validation checks only that a
   declared ONNX count is a positive integer.
-- **A stage script shows the SiMa workflow, and shared or optional local helpers hold the rest.**
+- **A stage script shows the SiMa workflow, and shared or local helpers hold the rest.**
   Keep SiMa API calls, named graph rewrites, quantization and precision choices, `Model.benchmark()`,
   clocks and `TelemetryMonitor`, and `subset.sample` visible in each stage script. Reuse generic
-  utilities in `tools/model_utils/` first, and add an optional `scripts/utils/<stage>_helpers.py`
-  only for remaining model-specific support mechanics, never as a trivial forwarding wrapper
+  utilities in `tools/model_utils/` first, and move the model-specific support mechanics that
+  remain to `scripts/utils/<stage>_helpers.py`, never as a trivial forwarding wrapper
   ([shared and local helpers](references/architecture.md#shared-and-local-helpers),
   [helpers.md](skills/models-write-scripts/references/helpers.md)). Delete `scripts/utils/__init__.py`
   when no stage helper remains. Shared helpers under `tools/` hold zero per-model switches or flags,

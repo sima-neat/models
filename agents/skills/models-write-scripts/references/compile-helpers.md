@@ -1,6 +1,6 @@
 # `utils/compile_helpers.py`
 
-This optional helper holds model-specific non-AFE mechanics behind [`compile.py`](compile.md) and
+This helper holds model-specific non-AFE mechanics behind [`compile.py`](compile.md) and
 [`quantize.py`](quantize.md) beyond `tools/model_utils/` ([helpers.md](helpers.md#where-code-goes)):
 custom manifest audits, multi-component sample/reference/output handoff, custom fidelity pairing,
 prompt caching, and model-specific precision-hint insertion. Every Model Compiler (AFE) call stays

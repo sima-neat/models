@@ -1,6 +1,6 @@
 # `utils/surgery_helpers.py`
 
-This optional helper holds architecture-specific ONNX graph plumbing behind [`surgery.py`](surgery.md)
+This helper holds architecture-specific ONNX graph plumbing behind [`surgery.py`](surgery.md)
 beyond `model_utils.onnx_graph` ([helpers.md](helpers.md#where-code-goes)): custom pattern
 matchers, subgraph extraction, splicing, and custom post-rewrite validation. `surgery.py` then
 reads cleanly as interface constants, `prepare_model`, `split_model` and named rewrites.

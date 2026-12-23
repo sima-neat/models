@@ -14,7 +14,7 @@ Check the [README](../../references/writing-model-readmes.md) again after the ch
 1. Read [`coding-style.md`](../../coding-style.md) through
    [Every script](../../coding-style.md#every-script). It applies to every file below.
 2. For an ONNX model, read [workflow.md](references/workflow.md) for stage ownership and reruns,
-   and [helpers.md](references/helpers.md) for shared `tools/model_utils/` utilities, optional
+   and [helpers.md](references/helpers.md) for shared `tools/model_utils/` utilities,
    `scripts/utils/<stage>_helpers.py`, and import boundaries. Keep each stage script focused on the
    SiMa workflow. Only `compile.py` and `quantize.py` use the Model Compiler (AFE). Check which
    stages and models a future edit would affect.
@@ -82,8 +82,8 @@ Check the [README](../../references/writing-model-readmes.md) again after the ch
    - **Host baseline** keeps the evaluation steps and model choices in `baseline_accuracy.py`.
      [Share the math and ONNX utilities](references/baseline-accuracy.md#sharing-host-code).
 2. Keep `main()` short and last, and use the [standard step names](references/workflow.md#standard-step-names)
-   for the steps the model has. Reuse `tools/model_utils/` before adding an optional
-   `scripts/utils/<stage>_helpers.py` ([helpers.md](references/helpers.md#when-to-extract)).
+   for the steps the model has. Reuse `tools/model_utils/`, and move the support code that remains
+   to `scripts/utils/<stage>_helpers.py` ([helpers.md](references/helpers.md#when-to-extract)).
 3. Keep each decision in its owning script ([workflow.md](references/workflow.md)):
    precision marks, Q/DQ overrides, `require_mixed_precision`, and `quantize_cpu_graph` in
    `quantize.py`, sample choice in `calibration.py` (returning plain arrays), and AFE wrapping,
@@ -103,7 +103,8 @@ Check the [README](../../references/writing-model-readmes.md) again after the ch
 2. **Check coding style even when Ruff passes.** Work through the applicable sections
    of [Coding style](../../coding-style.md) for each changed script. Read the module
    and each changed function in full. Trace one input through validation, processing
-   and the result. Check the script against its guide's **Checks**. After any edits,
+   and the result. Check the script against its guide's **Checks**. Then
+   [read each script alone](references/helpers.md#read-each-script-alone). After any edits,
    reread the function and rerun the affected checks.
 3. When inputs, outputs, commands or measurements change, check the
    [public guides with models-update-docs](../models-update-docs/SKILL.md) and the shipped

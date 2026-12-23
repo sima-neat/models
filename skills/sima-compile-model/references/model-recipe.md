@@ -47,7 +47,7 @@ reads no calibration data.
 
 Only `compile.py` and `quantize.py` import `afe` or `sima_utils` or call Model
 Compiler methods. Generic ONNX, compile, and fidelity utilities live in
-`tools/model_utils/` ([the folder](#the-folder)), while optional
+`tools/model_utils/` ([the folder](#the-folder)), while
 `scripts/utils/<stage>_helpers.py` files hold only model-specific support
 mechanics beyond them (never compiler imports or method calls). Every other
 script and helper runs on plain files and arrays, so you can inspect the
@@ -106,7 +106,7 @@ models/<model-id>/
     performance.py                # performance stage, when model.yaml declares performance
     accuracy.py                   # accuracy stage, when model.yaml declares accuracy
     baseline_accuracy.py          # with accuracy.py: scores the source model on a host
-    utils/                        # optional, only the helpers this model needs
+    utils/                        # only the helpers this model needs
       convert_helpers.py          #   used only by conversion
       surgery_helpers.py          #   used only by surgery.py
       compile_helpers.py          #   used by compile.py, quantize.py, calibration.py
@@ -139,7 +139,7 @@ Code that several models share the same way lives in the Models repository's
   (`compare_with_onnx`, `write_fidelity_report`, `fidelity_report`,
   `measure_fidelity`).
 
-A model's `scripts/utils/` is **optional** and holds only model-specific
+A model's `scripts/utils/` holds only the model-specific
 support mechanics that `tools/model_utils/` does not cover (such as checkpoint
 config checks, custom ONNX matchers, custom manifest audits, multi-component
 handoff, or benchmark CLI, dataset I/O, queue, runner, and report plumbing).
@@ -302,8 +302,8 @@ calls `surgery.py` and publishes the graphs after surgery.
   the source file's path in the graph's `doc_string`. Two conversions of one
   TFLite file then differ in bytes, and each new conversion recompiles every
   build of the model. Rename the initializers in order of first use and clear
-  the doc strings, as BlazePose GHUM Heavy's `convert.py` does in
-  `name_constants`. Two conversions then write the same file.
+  the doc strings, as BlazePose GHUM Heavy does in `name_constants`
+  in `utils/convert_helpers.py`. Two conversions then write the same file.
 - `requirements-convert.txt` pins every package `convert.py` and `surgery.py`
   import, because the conversion environment comes from that file.
   `requirements-convert-nodeps.txt` optionally pins packages to install without

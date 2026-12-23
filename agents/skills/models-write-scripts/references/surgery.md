@@ -28,7 +28,7 @@ graph stays beside that trace, as in DINOv3.
 in PyTorch before export, as in [YOLO-World S](../../../../models/yolo_world_s/scripts/surgery.py).
 `convert.py` imports `surgery.py`. `compile.py` and build tests import its constants. Keep
 runtime constants on the standalone inference class and test that they agree with these.
-`surgery.py`, `model_utils.onnx_graph`, and optional `utils/surgery_helpers.py` stay 100% free of
+`surgery.py`, `model_utils.onnx_graph`, and `utils/surgery_helpers.py` stay 100% free of
 `afe` and `sima_utils`.
 
 The pipeline never runs `surgery.py` as a script. The one exception is a maintenance command that
@@ -52,9 +52,10 @@ and comments.
    `onnx.checker.check_model` before `prepare_model` returns.
 5. Keep the interface constants and named rewrites in `surgery.py`. If the graph needs a split,
    make the cut in `split_model`.
-6. Reuse `model_utils.onnx_graph` directly ([helpers.md](helpers.md#where-code-goes)), and create
-   optional [`utils/surgery_helpers.py`](surgery-helpers.md) only for architecture-specific graph
-   matching, extraction, splicing, or validation. Keep [conversion helpers](convert-helpers.md)
+6. Reuse `model_utils.onnx_graph` directly ([helpers.md](helpers.md#where-code-goes)), and move
+   architecture-specific graph matching, extraction, splicing, or validation to
+   [`utils/surgery_helpers.py`](surgery-helpers.md). A one-line `_require` or a match of a few lines
+   can stay beside the one rewrite that uses it. Keep [conversion helpers](convert-helpers.md)
    out of surgery because compilation imports it too.
 
 In [D-FINE Nano](../../../../models/dfine_n/scripts/surgery.py), the order is visible in `prepare_model`.

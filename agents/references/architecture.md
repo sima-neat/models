@@ -98,12 +98,11 @@ Three places hold code that is not a recipe step:
   ONNX graph and export utilities (`onnx_graph.py`), compile CLI, parameters, log level, build dir,
   MPK audits, and subprocess workers (`compile.py`), and fidelity comparison and reporting
   (`fidelity.py`). It runs in the conversion or Model Compiler environment, never on a DevKit.
-- **`models/<model_id>/scripts/utils/`** holds **optional** stage helpers (`convert_helpers.py`,
+- **`models/<model_id>/scripts/utils/`** holds the stage helpers (`convert_helpers.py`,
   `surgery_helpers.py`, `compile_helpers.py`, `accuracy_helpers.py`, `performance_helpers.py`)
-  beside a docstring-only `__init__.py`, deleted when no stage helper remains. Create a helper only
-  for model- or task-specific support beyond `tools/model_utils/`, `model_report.accuracy`,
-  `model_report.performance`, and
-  `frame.load_frame`, never as a trivial forwarding wrapper. Each file is an
+  beside a docstring-only `__init__.py`, deleted when no stage helper remains. They hold
+  the model- or task-specific support that `tools/model_utils/`, `model_report.accuracy`,
+  `model_report.performance`, and `frame.load_frame` do not cover, never as a trivial forwarding wrapper. Each file is an
   input of its own stage only (and `surgery_helpers.py` of conversion and compile), so editing an
   accuracy helper remeasures accuracy and nothing else. Follow
   [helpers.md](../skills/models-write-scripts/references/helpers.md) for the exact boundaries and

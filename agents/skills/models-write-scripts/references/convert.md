@@ -105,9 +105,9 @@ precise name when a step has two forms, such as D-FINE's `compare_with_pytorch` 
 7. The output directory must not exist. Export, rewrite and check in temporary storage, then move
    the outputs. A failed check then leaves no graph a later command could mistake for a result.
 
-Reuse `model_utils.onnx_graph` directly ([helpers.md](helpers.md#where-code-goes)), and create
-optional [`utils/convert_helpers.py`](convert-helpers.md) only for architecture- or
-framework-specific conversion support. Keep `validate_source`, `load_model`, `export_model`,
+Reuse `model_utils.onnx_graph` directly ([helpers.md](helpers.md#where-code-goes)), and move
+architecture- or framework-specific conversion support to
+[`utils/convert_helpers.py`](convert-helpers.md). Keep `validate_source`, `load_model`, `export_model`,
 `SEEDS`, tolerances, `compare_outputs` intent, `convert` and a short final `main()` visible here.
 
 ## Mistakes to avoid

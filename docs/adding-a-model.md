@@ -68,7 +68,7 @@ models/<model-id>/
     surgery.py                    # structural graph changes, imported by convert.py
     calibration.py                # calibration samples as plain arrays, imported by compile.py
     quantize.py                   # quantization settings and precision marks, imported by compile.py
-    utils/                        # optional helpers for the scripts above
+    utils/                        # support code of the scripts above
       convert_helpers.py
       surgery_helpers.py
       compile_helpers.py
@@ -99,8 +99,8 @@ calls, calibration sample choice, `Model.benchmark()`, clocks and
 `TelemetryMonitor`, `subset.sample`, and evaluation metrics). First reuse the
 shared utilities in `tools/model_utils/` listed in [step 6](#6-define-build-profiles)
 along with `model_report.accuracy`, `model_report.performance`, and `model_inputs.frame.load_frame` for generic
-benchmark plumbing. Create an optional `scripts/utils/<stage>_helpers.py` only for
-remaining model- or task-specific support mechanics (such as framework checks, custom
+benchmark plumbing. Move the model- or task-specific support mechanics that remain to
+`scripts/utils/<stage>_helpers.py` (such as framework checks, custom
 ONNX matchers, custom manifest audits, multi-component handoff, or task-specific
 dataset I/O, format conversion, and dependent runner threads), never as a trivial
 forwarding wrapper. Delete `scripts/utils/__init__.py` (and `scripts/utils/`) when no

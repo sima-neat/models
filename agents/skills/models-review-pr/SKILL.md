@@ -318,7 +318,11 @@ the introduction says, and check the change against every requirement they state
   ([review and merge expectations](../../../docs/contributing.md#review-and-merge-expectations)).
   For a readability finding, name the step a reader could miss and show a clearer
   version that preserves behavior and timing.
-- **Script ownership.** Check each file against
+- **Script ownership.** [Read each stage script alone](../models-write-scripts/references/helpers.md#read-each-script-alone)
+  for every changed model, over the whole file and before its helpers. In **Shape**, name the
+  scripts you read and each function, or part of one, that shows no SiMa step or model decision,
+  or state that none remains. Report each one as a finding with the file it belongs in. Check each
+  file against
   [model scripts](../../references/architecture.md#model-scripts),
   [`helpers.md`](../models-write-scripts/references/helpers.md), and
   [host imports](../models-write-scripts/references/workflow.md#host-imports-stay-compiler-free).
