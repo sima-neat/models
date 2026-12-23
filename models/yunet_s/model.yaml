@@ -21,6 +21,7 @@ upstream:
   repository: https://github.com/ShiqiYu/libfacedetection.train
   revision: dca340aa082c71081a68d17db8e58b33a58a914b
   model_card: https://huggingface.co/opencv/face_detection_yunet/blob/3cc26e7f1014a5ee5d74a42acee58bafc9d0a310/README.md
+  paper_url: https://link.springer.com/article/10.1007/s11633-023-1423-y
 
 resources:
   license:

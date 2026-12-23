@@ -228,6 +228,7 @@ def test_paper_url_is_optional_and_kept_as_declared() -> None:
         "https://aclanthology.org/2020.acl-main.1/",
         "https://proceedings.mlr.press/v139/radford21a.html",
         "https://proceedings.neurips.cc/paper/2017/hash/paper.html",
+        "https://link.springer.com/article/10.1007/s11633-023-1423-y",
         "https://arxiv.org/abs/cs/0112017",
         "https://github.com/owner/repo/blob/main/report.pdf",
         "https://huggingface.co/owner/model/blob/main/report.pdf",

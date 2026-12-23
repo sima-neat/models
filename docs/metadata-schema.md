@@ -134,7 +134,7 @@ Validation and the website build reject every other address:
 | Source | Accepted address | Use it when |
 | --- | --- | --- |
 | arXiv | `https://arxiv.org/abs/<id>`, without a version | the paper is on arXiv |
-| Conferences and journals | a page on `openreview.net`, `openaccess.thecvf.com`, `aclanthology.org`, `proceedings.mlr.press`, or `proceedings.neurips.cc` | the paper is not on arXiv |
+| Conferences and journals | a page on `openreview.net`, `openaccess.thecvf.com`, `aclanthology.org`, `proceedings.mlr.press`, `proceedings.neurips.cc`, or `link.springer.com` | the paper is not on arXiv |
 | The authors' repository | a file page, `https://github.com/<owner>/<repo>/blob/<revision>/<file>` or the same form on `huggingface.co` | the authors publish the document only there |
 
 `doi.org` is not accepted, because it forwards the reader to another site. When the authors
