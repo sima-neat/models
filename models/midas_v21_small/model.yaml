@@ -19,6 +19,7 @@ license:
 upstream:
   repository: https://github.com/isl-org/MiDaS
   revision: 454597711a62eabcbf7d1e89f3fb9f569051ac9b
+  paper_url: https://arxiv.org/abs/1907.01341
 
 resources:
   license:
