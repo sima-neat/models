@@ -213,6 +213,70 @@ def test_model_card_must_be_https(model_card: str) -> None:
         validate_model(FIXTURE, authored, SCHEMA)
 
 
+def test_paper_url_is_optional_and_kept_as_declared() -> None:
+    authored = _authored()
+    assert "paper_url" not in validate_model(FIXTURE, authored, SCHEMA)["upstream"]
+    authored["upstream"]["paper_url"] = "https://arxiv.org/abs/2005.12872"
+    assert validate_model(FIXTURE, authored, SCHEMA)["upstream"]["paper_url"] == "https://arxiv.org/abs/2005.12872"
+
+
+@pytest.mark.parametrize(
+    "paper_url",
+    (
+        "https://openreview.net/forum?id=YicbFdNTTy",
+        "https://openaccess.thecvf.com/content/CVPR2021/papers/paper.pdf",
+        "https://aclanthology.org/2020.acl-main.1/",
+        "https://proceedings.mlr.press/v139/radford21a.html",
+        "https://proceedings.neurips.cc/paper/2017/hash/paper.html",
+        "https://arxiv.org/abs/cs/0112017",
+        "https://github.com/owner/repo/blob/main/report.pdf",
+        "https://huggingface.co/owner/model/blob/main/report.pdf",
+    ),
+)
+def test_paper_url_accepts_publishers_and_repository_files(paper_url: str) -> None:
+    authored = _authored()
+    authored["upstream"]["paper_url"] = paper_url
+    assert validate_model(FIXTURE, authored, SCHEMA)["upstream"]["paper_url"] == paper_url
+
+
+@pytest.mark.parametrize(
+    "paper_url",
+    (
+        "http://arxiv.org/abs/2005.12872",
+        "javascript:alert(1)",
+        "2005.12872",
+        "https://example.org/paper.pdf",
+        "https://arxiv.org.example.com/abs/2005.12872",
+        "https://arxiv.org@example.com/abs/2005.12872",
+        "https://example.com/https://arxiv.org/abs/2005.12872",
+        "https://arxiv.org/",
+        "https://arxiv.org/abs/2005.12872v3",
+        "https://arxiv.org/pdf/2005.12872",
+        "https://doi.org/10.1109/CVPR.2016.90",
+        "https://github.com/owner/repo",
+        "https://github.com/owner/repo/raw/main/report.pdf",
+        "https://github.com/owner/repo/releases/download/v1/report.pdf",
+        "https://huggingface.co/owner/model",
+        "https://huggingface.co/owner/model/resolve/main/report.pdf",
+    ),
+)
+def test_paper_url_rejects_other_sites_and_model_pages(paper_url: str) -> None:
+    authored = _authored()
+    authored["upstream"]["paper_url"] = paper_url
+    with pytest.raises(ValidationError, match="upstream.paper_url"):
+        validate_model(FIXTURE, authored, SCHEMA)
+
+
+def test_upstream_pins_the_revision_the_source_compiles() -> None:
+    # A model.yaml that names one repository in both places must not describe a revision it does not compile.
+    for path in sorted((ROOT / "models").glob("*/model.yaml")):
+        authored = yaml.safe_load(path.read_text(encoding="utf-8"))
+        source = authored["compilation"]["source"]
+        upstream = authored.get("upstream", {})
+        if "repository" in source and upstream.get("repository") == f"https://huggingface.co/{source['repository']}":
+            assert upstream["revision"] == source["revision"], path.parent.name
+
+
 def test_example_app_accepts_an_apps_portal_page() -> None:
     authored = _authored()
     authored["example_app"] = "https://developer.sima.ai/examples/app/object-detection%2Fyolo26-object-detector"

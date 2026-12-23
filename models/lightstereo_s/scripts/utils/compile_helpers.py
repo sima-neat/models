@@ -1,4 +1,4 @@
-"""Audit compiled MPKs, run ONNX fidelity references, write fidelity.json and annotate BF16 marks."""
+"""Audit compiled MPKs, run ONNX fidelity references, write fidelity.json and annotate precision marks."""
 
 from __future__ import annotations
 
@@ -42,29 +42,12 @@ def audit_mpk(archive: Path) -> None:
         raise RuntimeError(f"MPK output interface mismatch: {outputs}")
 
 
-def downstream_operations(graph: onnx.GraphProto, seeds: list[onnx.NodeProto]) -> list[onnx.NodeProto]:
-    """Return every seed node and every operation reachable downstream from them, in graph order."""
-    readers: dict[str, list[onnx.NodeProto]] = {}
-    for node in graph.node:
-        for name in node.input:
-            readers.setdefault(name, []).append(node)
-    pending = list(seeds)
-    names = {node.name for node in pending}
-    while pending:
-        for name in pending.pop().output:
-            for reader in readers.get(name, []):
-                if reader.name not in names:
-                    names.add(reader.name)
-                    pending.append(reader)
-    return [node for node in graph.node if node.name in names]
-
-
-def annotate_bf16(model: onnx.ModelProto, marked: set[str]) -> None:
-    """Follow each marked operation with a BF16 AnnotatePrecision that keeps its output name, in place."""
+def annotate_precisions(model: onnx.ModelProto, marks: dict[str, str]) -> None:
+    """Follow each marked operation with an AnnotatePrecision that keeps its output name, in place."""
     nodes = []
     for node in model.graph.node:
         nodes.append(node)
-        if node.name in marked:
+        if node.name in marks:
             (value,) = node.output
             node.output[0] = f"{value}/unannotated"
             nodes.append(
@@ -74,7 +57,7 @@ def annotate_bf16(model: onnx.ModelProto, marked: set[str]) -> None:
                     [value],
                     name=f"{node.name}/AnnotatePrecision",
                     domain="ai.sima",
-                    precision="bfloat16",
+                    precision=marks[node.name],
                 )
             )
     del model.graph.node[:]

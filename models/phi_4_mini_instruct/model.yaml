@@ -16,6 +16,11 @@ license:
   redistribution: allowed
   attribution: Derived from microsoft/Phi-4-mini-instruct under MIT; AutoRound checkpoint provided by SiMa.ai.
 
+upstream:
+  repository: https://huggingface.co/simaai/Phi-4-mini-instruct-Autoround-Safetensors
+  revision: 047f7b157ce23842834c209296d734d56ad0532b
+  paper_url: https://arxiv.org/abs/2503.01743
+
 compilation:
   format: huggingface
   source:

@@ -17,6 +17,7 @@ license:
 upstream:
   repository: https://huggingface.co/timm/resnext101_32x8d.tv_in1k
   revision: d92e95e07fb02fb6fcc15bfef8c5d93177142263
+  paper_url: https://arxiv.org/abs/1611.05431
   derived_from: https://github.com/pytorch/vision/blob/134f6382956071833f05f072763c03f9858453f2/torchvision/models/resnet.py
 
 resources:
