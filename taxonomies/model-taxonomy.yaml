@@ -160,6 +160,11 @@ architectures:
     description: Estimates depth by finding disparities between stereo image pairs.
     paradigm: cnn
     allowed_model_types: [vision]
+  lite_any_stereo:
+    display_name: Lite Any Stereo
+    description: Estimates depth by finding disparities between stereo image pairs, trained to generalize to new scenes.
+    paradigm: cnn
+    allowed_model_types: [vision]
   llama:
     display_name: Llama
     description: Generates text for conversational and instruction-following tasks.

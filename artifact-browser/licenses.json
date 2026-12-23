@@ -39,6 +39,11 @@
     "summary": "Use and redistribution are subject to Liquid AI's license. Commercial use by organizations meeting its revenue threshold requires a separate license. Include the license and notices.",
     "downloadable": true
   },
+  "LicenseRef-LiteAnyStereo-Weights": {
+    "name": "Lite Any Stereo weights, MIT License",
+    "summary": "The weights are published under the MIT License, but some of their training datasets allow only noncommercial use, so SiMa.ai does not offer this model for download.",
+    "downloadable": false
+  },
   "LicenseRef-Llama-3.1-Community": {
     "name": "Llama 3.1 Community License",
     "summary": "Use and redistribution are subject to Meta’s Community License and Acceptable Use Policy. Include the license, attribution and notices.",
