@@ -54,19 +54,12 @@ def compile_model(
     # Calibration takes the first pairs of the seeded order whose later span fidelity compares.
     seed = int(fidelity["selection"]["seed"])
 
-    # Returns the source itself when the build marks nothing.
     converted = onnx.load(source)
-    marked = apply_mixed_precision(converted, profile_id)
-    mixed = marked is not converted
 
     with temporary_build_dir() as build_dir:
-        graph = source
-        if mixed:
-            # Fidelity runs the unmarked published graph in ONNX Runtime, so the marks go on a copy.
-            graph = build_dir / "model-bf16-regions.onnx"
-            onnx.save(marked, graph)
-            LOG.info("Marked the BF16 regions %s", parameters["bf16_regions"])
-        del marked
+        # Fidelity runs the unmarked published graph in ONNX Runtime, so the marks go on a copy.
+        graph = build_dir / "model-marked.onnx"
+        onnx.save(apply_mixed_precision(converted, profile_id), graph)
 
         count = int(parameters["calibration_samples"])
         frames = prepare_calibration_data(dataset, count, seed)
@@ -87,8 +80,7 @@ def compile_model(
             # AFE reports a failed quantization or compile by raising SystemExit, which would exit with status 0.
             raise RuntimeError(f"Model Compiler failed to quantize {MODEL_ID} {profile_id}") from error
         log_precisions(quantized)
-        if mixed:
-            require_mixed_precision(quantized, converted)
+        require_mixed_precision(quantized, converted, parameters)
 
         LOG.info("Measuring numerical fidelity on %d pairs", fidelity["selection"]["samples"])
         report = measure_fidelity(source, quantized, fidelity_dataset, fidelity, profile_id)

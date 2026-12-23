@@ -37,21 +37,41 @@ calibrations:
   dataset: {id: scene-flow, variant: cal, sha256: bc17d4c23539824b4dc5d159579a59c1727a80e6d7f82597a13c90be493a66ff, size_bytes: 1688561036}
 
 # Every profile calibrates: each instance normalization ends in a square root, which the Model Compiler runs as an
-# INT8 lookup table even when activations are BF16.
+# INT8 lookup table even when activations are BF16. Outside the backbone's stem the GELUs run INT8 in every profile
+# (quantize.py, which also names the regions).
 build_profiles:
-  # W8A8 with a BF16 readout: the two softmaxes, the disparity regression and the context upsampling, where a rounding
-  # step of an INT8 disparity would be most of a pixel.
+  # The fast build: W8A8 with BF16 in the readout, where a rounding step of an INT8 disparity would be most of a pixel,
+  # in the aggregation's last layers and in the backbone's first ones. The stem gives most of the INT8 error: its
+  # activations reach past 80 while half of them are near 1 or below, which is less than two INT8 steps.
   w8a8_mixed:
     calibration_dataset: scene-flow-cal
     components:
       model:
-        parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 16, bf16_regions: [readout]}
+        parameters:
+          precision: w8a8
+          calibration_bins: 2048
+          calibration_samples: 16
+          bf16_regions: [readout, aggregation_tail, backbone_stem, backbone_stage1]
 
+  # The accurate build: W16A16 with INT8 in the regions that add the least error for the time they save.
   w16a16:
     calibration_dataset: scene-flow-cal
     components:
       model:
-        parameters: {precision: w16a16, calibration_bins: 2048, calibration_samples: 16}
+        parameters:
+          precision: w16a16
+          calibration_bins: 2048
+          calibration_samples: 16
+          int8_regions:
+          - views
+          - backbone_stage2
+          - backbone_stage3
+          - pyramid_coarse
+          - feature_norms
+          - cost_volume
+          - aggregation_4
+          - aggregation_8
+          - context
 
 numerical_fidelity:
   # Mean absolute error of the disparity output is its end-point error against the ONNX source, in pixels.

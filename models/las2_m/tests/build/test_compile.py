@@ -96,39 +96,91 @@ def test_true_disparities_come_from_the_pixels_the_scaled_and_cropped_view_shows
     np.testing.assert_allclose(model_disparity(columns)[0, [0, 639]] * 1.5, [0, 959])
 
 
+STEM = "/network/fnet/backbone/stages_0/act"
+TAIL = "/network/cost_agg/conv6"
+
+
+def _gelu(prefix: str, value: str, result: str) -> list[onnx.NodeProto]:
+    """The five operations the export writes a GELU as."""
+    return [
+        helper.make_node("Div", [value, "one"], [f"{result}/scaled"], name=f"{prefix}/Div"),
+        helper.make_node("Erf", [f"{result}/scaled"], [f"{result}/erf"], name=f"{prefix}/Erf"),
+        helper.make_node("Add", [f"{result}/erf", "one"], [f"{result}/shifted"], name=f"{prefix}/Add"),
+        helper.make_node("Mul", [value, f"{result}/shifted"], [f"{result}/gated"], name=f"{prefix}/Mul"),
+        helper.make_node("Mul", [f"{result}/gated", "one"], [result], name=f"{prefix}/Mul_1"),
+    ]
+
+
 def _export(path: Path) -> Path:
-    """An INT8 convolution of the frame, then a read-out with both softmaxes and a layout operation."""
+    """The stem's convolution and GELU, a convolution of the cost volume, the aggregation's tail with a GELU and a fused
+    convolution, then a read-out with both softmaxes and a layout operation."""
     nodes = [
-        helper.make_node("Conv", ["stereo", "weight"], ["cost"], name="cost"),
-        helper.make_node("Softmax", ["cost"], ["bins"], name="bins", axis=1),
-        helper.make_node("Softmax", ["cost"], ["weights"], name="weights", axis=1),
+        helper.make_node("Conv", ["stereo", "weight"], ["patches"], name="/network/fnet/backbone/proj/Conv"),
+        *_gelu(STEM, "patches", "stem"),
+        helper.make_node("Conv", ["stem", "weight"], ["cost"], name="/network/Conv"),
+        *_gelu(f"{TAIL}/act", "cost", "active"),
+        helper.make_node("Conv", ["active", "weight"], ["raised"], name=f"{TAIL}/Conv"),
+        helper.make_node("Relu", ["raised"], ["tail"], name=f"{TAIL}/Relu"),
+        helper.make_node("Softmax", ["tail"], ["bins"], name="bins", axis=1),
+        helper.make_node("Softmax", ["tail"], ["weights"], name="weights", axis=1),
         helper.make_node("Mul", ["bins", "weights"], ["blend"], name="blend"),
         helper.make_node("Identity", ["blend"], ["disparity"], name="copy"),
     ]
     shape = [1, 3, 704, 640]
+    constants = {"weight": np.ones((3, 3, 1, 1), np.float32), "one": np.ones((), np.float32)}
     graph = helper.make_graph(
         nodes,
         "fixture",
         [helper.make_tensor_value_info("stereo", TensorProto.FLOAT, shape)],
         [helper.make_tensor_value_info("disparity", TensorProto.FLOAT, shape)],
-        [onnx.numpy_helper.from_array(np.ones((3, 3, 1, 1), np.float32), "weight")],
+        [onnx.numpy_helper.from_array(value, name) for name, value in constants.items()],
     )
     onnx.save(helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)]), path)
     return path
 
 
-def test_only_the_readout_of_the_mixed_build_is_marked_bf16(
-    tmp_path: Path, load_script: Callable[[str], ModuleType]
+@pytest.mark.parametrize(
+    ("profile_id", "expected"),
+    [
+        (
+            "w8a8_mixed",
+            {
+                "/network/fnet/backbone/proj/Conv": "bfloat16",
+                f"{STEM}/Mul_1": "bfloat16",
+                "/network/Conv": "int8",
+                f"{TAIL}/Relu": "bfloat16",
+                **dict.fromkeys(["bins", "weights", "blend", "copy"], "bfloat16"),
+            },
+        ),
+        ("w16a16", {"/network/Conv": "int8", f"{TAIL}/act/Mul_1": "int8", f"{TAIL}/Relu": "bfloat16"}),
+    ],
+)
+def test_builds_are_marked_where_their_fused_groups_change_precision(
+    profile_id: str, expected: dict[str, str], tmp_path: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
-    quantize = load_script("quantize")
     source = onnx.load(_export(tmp_path / "model.onnx"))
 
-    marked = quantize.apply_mixed_precision(source, "w8a8_mixed")
-    marks = [node for node in marked.graph.node if node.op_type == "AnnotatePrecision"]
+    marked = load_script("quantize").apply_mixed_precision(source, profile_id)
 
-    assert [node.name.partition("/")[0] for node in marks] == ["bins", "weights", "blend", "copy"]
-    assert {node.attribute[0].s for node in marks} == {b"bfloat16"}
-    assert quantize.apply_mixed_precision(source, "w16a16") is source
+    marks = [node for node in marked.graph.node if node.op_type == "AnnotatePrecision"]
+    assert {node.name.removesuffix("/AnnotatePrecision"): node.attribute[0].s.decode() for node in marks} == expected
+    assert not any(node.op_type == "AnnotatePrecision" for node in source.graph.node)
+
+
+@pytest.mark.parametrize(
+    "parameters",
+    [
+        {"precision": "w8a8"},
+        {"precision": "w8a8", "bf16_regions": ["readout", "neck"]},
+        {"precision": "w16a16", "int8_regions": ["views", "views"]},
+        {"precision": "w16a16", "int8_regions": ["readout"]},
+    ],
+)
+def test_a_build_names_known_regions_and_keeps_the_readout_bf16(
+    parameters: dict[str, object], load_script: Callable[[str], ModuleType]
+) -> None:
+    with pytest.raises(ValueError, match="_regions"):
+        load_script("quantize").moved_regions(parameters)
 
 
 class _Precision(Enum):
@@ -137,11 +189,19 @@ class _Precision(Enum):
 
 
 @pytest.mark.parametrize(
-    ("int8", "error"),
-    [(["cost"], None), (["cost", "blend"], r"\['blend'\]: int8"), (["cost", "bins"], r"\['bins'\]: int8")],
+    ("changed", "error"),
+    [
+        ({}, None),
+        ({"/network/Conv": "bfloat16"}, r"\['/network/Conv'\]: bfloat16"),
+        ({"blend": "int8"}, r"\['blend'\]: int8"),
+        ({f"{STEM}/Mul_1": "int8"}, r"Mul_1'\]: int8"),
+        ({f"{TAIL}/act/Mul_1": "bfloat16"}, r"Mul_1'\]: bfloat16"),
+        ({"bins": None}, "expected 2 BF16 softmaxes, found 1"),
+        ({f"{TAIL}/act/Mul_1": None}, "expected 2 GELUs, found 1"),
+    ],
 )
-def test_mixed_build_fails_when_a_readout_operation_runs_int8(
-    int8: list[str],
+def test_build_fails_when_an_operation_runs_at_another_precision(
+    changed: dict[str, str | None],
     error: str | None,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -149,22 +209,26 @@ def test_mixed_build_fails_when_a_readout_operation_runs_int8(
 ) -> None:
     quantize = load_script("quantize")
     monkeypatch.setitem(sys.modules, "afe.core.configs", SimpleNamespace(QuantizationPrecision=_Precision))
+    operators = {name: "SoftmaxOp" for name in ("bins", "weights")}
+    operators |= {name: "GeluOp" for name in (f"{STEM}/Mul_1", f"{TAIL}/act/Mul_1")}
+    precisions = {f"{STEM}/Mul_1": "bfloat16", "/network/Conv": "int8", f"{TAIL}/act/Mul_1": "int8"}
+    precisions |= dict.fromkeys([f"{TAIL}/Conv", "bins", "weights", "blend"], "bfloat16") | changed
 
-    def node(name: str) -> SimpleNamespace:
-        precision = _Precision.INT_8 if name in int8 else _Precision.BFLOAT_16
-        operation = type("SoftmaxOp" if name in ("bins", "weights") else "OtherOp", (), {})()
-        config = SimpleNamespace(quantization_precision=SimpleNamespace(value=precision))
+    def node(name: str, precision: str) -> SimpleNamespace:
+        operation = type(operators.get(name, "OtherOp"), (), {})()
+        config = SimpleNamespace(quantization_precision=SimpleNamespace(value=_Precision(precision)))
         return SimpleNamespace(source_node_names=[name], ir=SimpleNamespace(operation=operation, quant_config=config))
 
-    nodes = [node(name) for name in ("cost", "bins", "weights", "blend")]
+    nodes = [node(name, precision) for name, precision in precisions.items() if precision]
     quantized = SimpleNamespace(_net=SimpleNamespace(iter_nodes_recursive=lambda: nodes))
     source = onnx.load(_export(tmp_path / "model.onnx"))
+    parameters = {"precision": "w8a8", "bf16_regions": ["readout", "aggregation_tail", "backbone_stem"]}
 
     if error is None:
-        quantize.require_mixed_precision(quantized, source)
+        quantize.require_mixed_precision(quantized, source, parameters)
     else:
         with pytest.raises(RuntimeError, match=error):
-            quantize.require_mixed_precision(quantized, source)
+            quantize.require_mixed_precision(quantized, source, parameters)
 
 
 def _write_mpk(path: Path, processors: list[str]) -> None:
@@ -216,16 +280,15 @@ def test_compile_quantizes_measures_fidelity_and_copies_the_audited_mpk(
     monkeypatch.setattr(recipe, "onnx_source", onnx_source)
     monkeypatch.setattr(recipe, "onnx_reference", lambda path, frames: calls.append(path) or reference)
     monkeypatch.setattr(recipe, "log_precisions", lambda quantized: calls.append("precisions"))
-    monkeypatch.setattr(recipe, "require_mixed_precision", lambda quantized, model: calls.append("mixed"))
+    monkeypatch.setattr(recipe, "require_mixed_precision", lambda quantized, model, parameters: calls.append("mixed"))
     if isinstance(recipe.InputName, MagicMock):
         monkeypatch.setattr(recipe, "InputName", str)
 
     archive = recipe.compile_model(source, tmp_path / "out", profile_id, dataset, dataset)
 
-    mixed = profile_id == "w8a8_mixed"
     # Fidelity runs the unmarked source, before the MLA compile.
-    assert calls == ["precisions", *(["mixed"] if mixed else []), source, "compile"]
-    assert (onnx_source.call_args.args[0] == str(source)) is not mixed
+    assert calls == ["precisions", "mixed", source, "compile"]
+    assert onnx_source.call_args.args[0] != str(source)
     assert onnx_source.call_args.kwargs["shape_dict"] == {"stereo": (1, 3, 704, 640)}
     assert archive == tmp_path / "out/model" / f"las2_m_{profile_id}_mpk.tar.gz" and archive.is_file()
     (metric,) = json.loads((tmp_path / "out/fidelity.json").read_text(encoding="utf-8"))["metrics"]
