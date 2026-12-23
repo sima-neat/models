@@ -296,11 +296,11 @@
       "tvm_transforms_constraints": "NCHW and NCDHW layout only.",
       "spatial_dimensions": "2D",
       "fived": null,
-      "sima_hw_sw_constraints": "Limited kernel for RaftStereo: sampling on W axis only. (SW)\nmode = 'linear'\npadding_mode != 'reflection'",
+      "sima_hw_sw_constraints": "2D sampling on H and W with mode = 'bilinear' is the only mode verified. (SW)\npadding_mode != 'reflection'",
       "business_study": "mode = bicubic\npadding_mode = reflection",
       "int8": "N",
       "bfloat16": "Y",
-      "notes": "The compiler support for this is not standard and is only specific to the requirement of raft stereo(?). If needed, we need to revisit the kernel and determine how to implement it."
+      "notes": "On Model Compiler 3.0.1.0, 2D bilinear sampling with padding_mode = 'zeros' and align_corners = 0 runs on the MLA in BF16, for 8x32x80x80, 8x32x40x40, and 8x32x20x20 value maps with an 8x300x4x2 grid. At INT8 the compiler stops with 'Only bfloat16 is supported for quantization of GridSample'. A connected MatMul of two activations moves a batch above one off the MLA. See references/compatibility_patterns.md, 'Attention heads in the GridSample batch'."
     },
     "HardSigmoid": {
       "onnx-opset-version": "6",

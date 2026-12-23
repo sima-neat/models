@@ -791,6 +791,12 @@ output channel, and activations never take one per channel.
   [`centred-softmax-readout`](optimization_patterns.md#centred-softmax-readout). On a DevKit,
   this and BF16 first layers cut LightStereo-S's `w8a8_mixed` loss against FP32 from 15.7% to
   7.4%.
+- A BF16 build can lose detection accuracy although every operator runs on the MLA, because
+  BF16's `Sigmoid`, `Log` and rounding move box coordinates. When a transformer detector loses
+  box accuracy at W16A16, apply [Inverse sigmoid of a sigmoid in a BF16
+  build](compatibility_patterns.md#inverse-sigmoid-of-a-sigmoid-in-a-bf16-build) and
+  [`bf16-coordinate-table`](optimization_patterns.md#bf16-coordinate-table). To find which part
+  loses it, run each compiled component with the others in FP32.
 - An `ai.sima` `AnnotatePrecision` node sets the precision of the operation before it, and
   one between a convolution or addition and its activation stops the two from fusing. Put
   one mark after the activation, and it covers both. A `ConvTranspose` and the
