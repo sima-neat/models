@@ -71,7 +71,8 @@ if (config.deploymentEnvironment === 'production') {
 writeFileSync(join(output, 'index.html'), browserHtml);
 
 // api.js requests these files by their original names. The registry exports component order,
-// measured baselines, dataset names and example applications. The browser supplies licenses.json.
+// measured baselines, dataset names, example applications and paper links. The browser supplies
+// licenses.json.
 const apiModule = join(output, `api.${revision}.js`);
 let apiSource = readFileSync(apiModule, 'utf8');
 function shipModelData(name, write) {
@@ -83,7 +84,7 @@ function shipModelData(name, write) {
   }
   apiSource = apiSource.replace(`"${url}"`, `"./${file}"`);
 }
-for (const name of ['component-pipelines', 'reference-metrics', 'dataset-names', 'example-apps']) {
+for (const name of ['component-pipelines', 'reference-metrics', 'dataset-names', 'example-apps', 'paper-links']) {
   shipModelData(name, (file) => execFileSync(process.env.PYTHON || 'python3', [
     '-m', 'model_registry', name, '--repository', repository, '--output', file,
   ], {env: {...process.env, PYTHONPATH: join(repository, 'tools')}, stdio: 'inherit'}));

@@ -16,6 +16,11 @@ license:
   redistribution: restricted
   attribution: Built with Llama. Llama 3.1 is licensed under the Llama 3.1 Community License, Copyright © Meta Platforms, Inc. All Rights Reserved. Derived from tokyotech-llm/Llama-3.1-Swallow-8B-Instruct-v0.5; upstream Llama and Gemma terms apply. GPTQ checkpoint provided by SiMa.ai.
 
+upstream:
+  repository: https://huggingface.co/simaai/Llama-3.1-Swallow-8B-Instruct-v0.5-GPTQ-Safetensors
+  revision: 9cc2b899cacb6f42cf401c5018292f3a75efd040
+  paper_url: https://arxiv.org/abs/2404.17790
+
 compilation:
   format: huggingface
   source:

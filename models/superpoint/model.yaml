@@ -20,6 +20,7 @@ license:
 upstream:
   repository: https://huggingface.co/magic-leap-community/superpoint
   revision: 734450e9ffe229074f5998494ddc615475cdb20a
+  paper_url: https://arxiv.org/abs/1712.07629
   derived_from: https://github.com/magicleap/SuperPointPretrainedNetwork
 
 conversion:

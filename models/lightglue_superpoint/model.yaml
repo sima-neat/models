@@ -19,6 +19,7 @@ license:
 upstream:
   repository: https://huggingface.co/ETH-CVG/lightglue_superpoint
   revision: 5f5f626efee99f37dbc9eafea879d24d297aeab8
+  paper_url: https://arxiv.org/abs/2306.13643
   derived_from: https://github.com/cvg/LightGlue/tree/5a650c444718caffc2669dc0094cde908f42dd73
 
 resources:
