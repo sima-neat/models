@@ -20,6 +20,8 @@ class Las2M:
     """Left-view stereo disparity on a Modalix DevKit from an RGB frame holding the left view above the right."""
 
     GRID_HEIGHT, GRID_WIDTH = 352, 640
+    # The wide builds take the same view stretched to more columns, which Neat's resize does.
+    WIDE_GRID_WIDTHS = (960, 1280)
     # Neat resizes frames up to 4096x4096, and the joined frame is two views high.
     MAX_VIEW_WIDTH, MAX_VIEW_HEIGHT = 4096, 2048
 
@@ -66,7 +68,9 @@ class Las2M:
             runner.close()
 
     def infer(self, left_rgb: np.ndarray, right_rgb: np.ndarray, *, timeout_ms: int = 120_000) -> np.ndarray:
-        """Run one pass on HWC uint8 RGB stereo views and return float32 [352, 640] disparity in 640-wide pixels."""
+        """Run one pass on HWC uint8 RGB stereo views and return float32 [352, 640] disparity in 640-wide pixels.
+
+        A wide build returns its own 960 or 1280 columns, with the disparity in those pixels."""
         tensor = self.stereo_tensor(left_rgb, right_rgb)
         if self._runner is None:
             self._runner = self.model.build([tensor])
@@ -105,12 +109,14 @@ class Las2M:
             raise RuntimeError(f"LAS2-M expected one disparity tensor, got {len(outputs)}")
 
         raw = outputs[0].to_numpy(copy=True)
-        if raw.size != self.GRID_HEIGHT * self.GRID_WIDTH or not np.isfinite(raw).all():
+        widths = (self.GRID_WIDTH, *self.WIDE_GRID_WIDTHS)
+        if raw.size not in [self.GRID_HEIGHT * width for width in widths] or not np.isfinite(raw).all():
             raise RuntimeError(
-                f"expected a finite {self.GRID_HEIGHT}x{self.GRID_WIDTH} disparity, got {raw.dtype} {raw.shape}"
+                f"expected a finite disparity of {self.GRID_HEIGHT} rows and one of {widths} columns, "
+                f"got {raw.dtype} {raw.shape}"
             )
 
-        return np.array(raw.reshape(self.GRID_HEIGHT, self.GRID_WIDTH), dtype=np.float32)
+        return np.array(raw.reshape(self.GRID_HEIGHT, -1), dtype=np.float32)
 
     @staticmethod
     def _find_mpk(model_package_dir: Path) -> Path:
@@ -164,7 +170,10 @@ def main(argv: list[str] | None = None) -> int:
 
         args.output.parent.mkdir(parents=True, exist_ok=True)
         np.save(args.output, disparity)
-        print(f"{args.output}: median disparity {float(np.median(disparity)):.2f} px on the 640x352 grid")
+        print(
+            f"{args.output}: median disparity {float(np.median(disparity)):.2f} px "
+            f"on the {disparity.shape[1]}x{disparity.shape[0]} grid"
+        )
 
     return 0
 

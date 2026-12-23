@@ -15,11 +15,11 @@ rectified. It covers disparities up to 188 pixels.
 
 ## Inputs
 
-One 704×640×3 (height, width, channel) RGB frame, `stereo`, normalized with the ImageNet mean and standard deviation. It holds a rectified pair, one view above the other, with each scene point on the same row of both views.
+One 704×640×3 (height, width, channel) RGB frame, `stereo`, normalized with the ImageNet mean and standard deviation. It holds a rectified pair, one view above the other, with each scene point on the same row of both views. The builds whose name ends in `iw960` or `iw1280` take a frame of 960 or 1280 columns instead: the same views stretched in width only.
 
 Preprocessing:
 
-1. Scale or crop each image to 640×352.
+1. Scale or crop each image to 640×352. For an `iw960` or `iw1280` build, stretch it to that width.
 2. Join the two: the left image in the first 352 rows, the right image in the last 352. Two images stored one after the other in memory already have this layout.
 3. Divide by 255.
 4. Subtract (0.485, 0.456, 0.406) and divide by (0.229, 0.224, 0.225).
@@ -30,7 +30,7 @@ Preprocessing:
 
 Postprocessing:
 
-1. If you scaled your images, resize the map to your left image and multiply each value by its width divided by 640.
+1. If you scaled your images, resize the map to your left image and multiply each value by its width divided by 640, or by 960 or 1280 for those builds.
 2. A pixel at column x with disparity d matches column x − d of the same row in the right image.
 3. For d above 0, depth = focal length in pixels × baseline / d.
 4. Treat disparities near 0 as too far away to measure.

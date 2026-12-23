@@ -1,4 +1,4 @@
-"""Read Scene Flow views as LAS2-M's stacked 640x352 input, and score its disparities."""
+"""Read Scene Flow views as LAS2-M's stacked input, and score its disparities."""
 
 from __future__ import annotations
 
@@ -8,6 +8,8 @@ import numpy as np
 
 # The size of each view the model takes. Both are multiples of 32, the backbone's total stride.
 HEIGHT, WIDTH = 352, 640
+# A build can take the same views stretched in width only. Its disparities grow by the same factor.
+WIDTHS = (WIDTH, 960, 1280)
 # Scene Flow views are 960x540. Two thirds of that is 640x360, whose first and last 4 rows are cropped.
 SOURCE_HEIGHT, SOURCE_WIDTH = 540, 960
 SCALE = WIDTH / SOURCE_WIDTH
@@ -24,14 +26,17 @@ MAX_DISPARITY = 192
 Pair = tuple[str, str, str]
 
 
-def preprocess_image(content: bytes) -> np.ndarray:
-    """Return one view as model input: 640x352 RGB scaled to [0, 1] and ImageNet-normalized, HWC float32."""
+def preprocess_image(content: bytes, width: int = WIDTH) -> np.ndarray:
+    """Return one view as model input: 640x352 RGB, stretched to the build's width, scaled to [0, 1] and
+    ImageNet-normalized, HWC float32."""
     from PIL import Image
 
     with Image.open(io.BytesIO(content)) as source:
         if source.size != (SOURCE_WIDTH, SOURCE_HEIGHT):
             raise ValueError(f"expected a {SOURCE_WIDTH}x{SOURCE_HEIGHT} view, found {source.width}x{source.height}")
         scaled = source.convert("RGB").resize((WIDTH, SCALED_HEIGHT), Image.Resampling.BILINEAR)
+        if width != WIDTH:
+            scaled = scaled.resize((width, SCALED_HEIGHT), Image.Resampling.BILINEAR)
     image = np.asarray(scaled, dtype=np.float32)[CROP : CROP + HEIGHT]
     return (image / np.float32(255) - MEAN) / STD
 
@@ -48,15 +53,16 @@ def read_pfm(content: bytes) -> np.ndarray:
     return np.flipud(data.reshape(height, width)).astype(np.float32)
 
 
-def model_disparity(truth: np.ndarray) -> np.ndarray:
-    """Return a 960x540 disparity map on the model's 640x352 grid, in its pixels.
+def model_disparity(truth: np.ndarray, width: int = WIDTH) -> np.ndarray:
+    """Return a 960x540 disparity map on the grid of a build that takes views of this width, in its pixels.
 
     Each pixel takes the nearest value, because averaging across a depth edge would invent a disparity between the
     two surfaces.
     """
     rows = ((np.arange(HEIGHT) + CROP + 0.5) / SCALE).astype(int)
-    columns = ((np.arange(WIDTH) + 0.5) / SCALE).astype(int)
-    return truth[np.ix_(rows, columns)] * np.float32(SCALE)
+    column_scale = width / SOURCE_WIDTH
+    columns = ((np.arange(width) + 0.5) / column_scale).astype(int)
+    return truth[np.ix_(rows, columns)] * np.float32(column_scale)
 
 
 def end_point_error(disparity: np.ndarray, truth: np.ndarray) -> float:

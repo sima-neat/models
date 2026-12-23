@@ -9,6 +9,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from model_registry.model import conversion_outputs
 
 
 @pytest.fixture
@@ -55,16 +56,29 @@ def test_centred_readout_equals_upstreams_unfold_readout(load_script: Callable[[
     np.testing.assert_allclose(actual.numpy(), expected.numpy(), atol=2e-4)
 
 
-def test_converted_graph_keeps_the_stacked_interface_and_the_supported_operators(
-    converted: Path, load_script: Callable[[str], ModuleType]
+@pytest.mark.parametrize("width", [640, 960, 1280])
+def test_converted_graphs_keep_the_stacked_interface_and_the_supported_operators(
+    converted: Path, load_script: Callable[[str], ModuleType], width: int
 ) -> None:
     pytest.importorskip("onnx")
     from model_utils.onnx_graph import validate_export
 
     surgery = load_script("surgery")
+    # The fixture is the first graph conversion.outputs declares. The others lie beside it.
     model = validate_export(
-        converted, {"stereo": [1, 3, 704, 640]}, {"disparity": [1, 1, 352, 640]}, forbidden_ops=surgery.FORBIDDEN_OPS
+        converted.with_name(surgery.graph_name(width)),
+        {"stereo": [1, 3, 704, width]},
+        {"disparity": [1, 1, 352, width]},
+        forbidden_ops=surgery.FORBIDDEN_OPS,
     )
 
     # quantize.py marks the read-out from these two softmaxes on.
     assert sum(node.op_type == "Softmax" for node in model.graph.node) == 2
+
+
+def test_the_conversion_declares_a_graph_for_every_width(load_script: Callable[[str], ModuleType]) -> None:
+    surgery, widths = load_script("surgery"), load_script("scene_flow").WIDTHS
+    model_dir = Path(__file__).resolve().parents[2]
+
+    # compile.py receives the graphs in this order.
+    assert conversion_outputs(model_dir) == [surgery.graph_name(width) for width in widths]

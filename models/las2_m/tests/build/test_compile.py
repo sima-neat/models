@@ -84,6 +84,13 @@ def test_frames_hold_the_left_view_above_the_right_and_disparities_follow_the_sc
     with pytest.raises(ValueError, match="expected a 960x540 view"):
         scene_flow.preprocess_image(_png(0, (1242, 375)))
 
+    wide_frames, wide_truths = calibration.read_pairs(
+        dataset, [("left/3.png", "right/3.png", "disparity/3.pfm")], width=1280
+    )
+    # Twice as many columns for the same view: 3 px become 4 px.
+    assert wide_frames.shape == (1, 704, 1280, 3) and np.allclose(wide_frames[0, [351, 352], 7, 0], grey, rtol=1e-6)
+    assert wide_truths.shape == (1, 352, 1280) and np.allclose(wide_truths, 4)
+
 
 def test_true_disparities_come_from_the_pixels_the_scaled_and_cropped_view_shows(
     load_script: Callable[[str], ModuleType],
@@ -94,6 +101,9 @@ def test_true_disparities_come_from_the_pixels_the_scaled_and_cropped_view_shows
     # Pixel centre (y, x) of the model's grid lies at ((y + 4.5) * 1.5, (x + 0.5) * 1.5) of the source.
     np.testing.assert_allclose(model_disparity(rows)[[0, 351], 0] * 1.5, [6, 533])
     np.testing.assert_allclose(model_disparity(columns)[0, [0, 639]] * 1.5, [0, 959])
+    # At 960 columns each one of the source keeps its own, and the rows do not change.
+    np.testing.assert_array_equal(model_disparity(columns, 960)[0], np.arange(960))
+    np.testing.assert_allclose(model_disparity(rows, 960)[[0, 351], 0], [6, 533])
 
 
 STEM = "/network/fnet/backbone/stages_0/act"
@@ -231,12 +241,13 @@ def test_build_fails_when_an_operation_runs_at_another_precision(
             quantize.require_mixed_precision(quantized, source, parameters)
 
 
-def _write_mpk(path: Path, processors: list[str]) -> None:
+def _write_mpk(path: Path, processors: list[str], width: int = 640) -> None:
+    view_bytes = VIEW_BYTES * width // 640
     plugins = [
-        {"sequence": index, "processor": processor, "config_params": {}, "output_nodes": [{"size": VIEW_BYTES}]}
+        {"sequence": index, "processor": processor, "config_params": {}, "output_nodes": [{"size": view_bytes}]}
         for index, processor in enumerate(processors)
     ]
-    manifest = {"input_nodes": [{"name": "stereo", "size": 2 * 3 * VIEW_BYTES}], "plugins": plugins}
+    manifest = {"input_nodes": [{"name": "stereo", "size": 2 * 3 * view_bytes}], "plugins": plugins}
     _tar(path, {"model.elf": b"elf", "model_mpk.json": json.dumps(manifest).encode()})
 
 
@@ -255,9 +266,42 @@ def test_mpk_audit_requires_one_mla_segment_without_host_code(
             audit_mpk(archive)
 
 
-@pytest.mark.parametrize("profile_id", ["w8a8_mixed", "w16a16"])
+def test_mpk_audit_requires_the_builds_width(tmp_path: Path, load_script: Callable[[str], ModuleType]) -> None:
+    audit_mpk = load_script("compile").audit_mpk
+    archive = tmp_path / "model_mpk.tar.gz"
+    _write_mpk(archive, ["EV74", "MLA", "EV74"], width=1280)
+
+    audit_mpk(archive, 1280)
+    with pytest.raises(RuntimeError, match="input interface"):
+        audit_mpk(archive)
+
+
+def test_wide_builds_run_the_same_regions_as_the_640_wide_ones(load_script: Callable[[str], ModuleType]) -> None:
+    input_width = load_script("compile").input_width
+    builds = {
+        profile["id"]: dict(profile["components"][0]["parameters"])
+        for profile in load_metadata(MODEL_DIR)["build_profiles"]
+    }
+
+    assert {name: input_width(name) for name in builds} == {
+        f"{base}{suffix}": width
+        for base in ("w8a8_mixed", "w16a16")
+        for suffix, width in (("", 640), ("_iw960", 960), ("_iw1280", 1280))
+    }
+    for name, parameters in builds.items():
+        parameters.pop("input_shape", None)
+        assert parameters == builds[name.partition("_iw")[0]]
+
+
+@pytest.mark.parametrize(
+    ("profile_id", "width"), [("w8a8_mixed", 640), ("w16a16", 640), ("w8a8_mixed_iw1280", 1280), ("w16a16_iw960", 960)]
+)
 def test_compile_quantizes_measures_fidelity_and_copies_the_audited_mpk(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType], profile_id: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    load_script: Callable[[str], ModuleType],
+    profile_id: str,
+    width: int,
 ) -> None:
     recipe = load_script("compile")
     source = _export(tmp_path / "model.onnx")
@@ -267,15 +311,15 @@ def test_compile_quantizes_measures_fidelity_and_copies_the_audited_mpk(
     def compile_mpk(output_path: str, log_level: int) -> None:
         calls.append("compile")
         Path(output_path).mkdir()
-        _write_mpk(Path(output_path) / f"las2_m_{profile_id}_mpk.tar.gz", ["EV74", "MLA", "EV74"])
+        _write_mpk(Path(output_path) / f"las2_m_{profile_id}_mpk.tar.gz", ["EV74", "MLA", "EV74"], width)
 
     quantized = MagicMock()
     quantized.compile.side_effect = compile_mpk
-    quantized.execute.side_effect = lambda inputs, use_jax: [np.zeros((1, 352, 640, 1), np.float32)]
+    quantized.execute.side_effect = lambda inputs, use_jax: [np.zeros((1, 352, width, 1), np.float32)]
     loaded = MagicMock()
     loaded.quantize.return_value = quantized
     onnx_source = MagicMock()
-    reference = [np.ones((1, 1, 352, 640))] * 5
+    reference = [np.ones((1, 1, 352, width))] * 5
     monkeypatch.setattr(recipe, "load_model", lambda importer, target: loaded)
     monkeypatch.setattr(recipe, "onnx_source", onnx_source)
     monkeypatch.setattr(recipe, "onnx_reference", lambda path, frames: calls.append(path) or reference)
@@ -289,7 +333,7 @@ def test_compile_quantizes_measures_fidelity_and_copies_the_audited_mpk(
     # Fidelity runs the unmarked source, before the MLA compile.
     assert calls == ["precisions", "mixed", source, "compile"]
     assert onnx_source.call_args.args[0] != str(source)
-    assert onnx_source.call_args.kwargs["shape_dict"] == {"stereo": (1, 3, 704, 640)}
+    assert onnx_source.call_args.kwargs["shape_dict"] == {"stereo": (1, 3, 704, width)}
     assert archive == tmp_path / "out/model" / f"las2_m_{profile_id}_mpk.tar.gz" and archive.is_file()
     (metric,) = json.loads((tmp_path / "out/fidelity.json").read_text(encoding="utf-8"))["metrics"]
     assert metric["name"] == "disparity" and metric["mean_absolute_error"] == 1
@@ -299,7 +343,7 @@ def test_fidelity_pairs_follow_the_calibration_pairs() -> None:
     model = load_metadata(MODEL_DIR)
     counts = [profile["components"][0]["parameters"]["calibration_samples"] for profile in model["build_profiles"]]
 
-    assert len(counts) == 2 and model["numerical_fidelity"]["selection"]["offset"] >= max(counts)
+    assert len(counts) == 6 and model["numerical_fidelity"]["selection"]["offset"] >= max(counts)
 
 
 def test_compiled_build_holds_the_audited_mpk_and_a_disparity_fidelity_report(

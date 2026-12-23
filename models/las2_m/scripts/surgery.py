@@ -15,7 +15,6 @@ from scene_flow import HEIGHT, INPUT, MAX_DISPARITY, WIDTH
 # The quarter-resolution cost volume holds one bin per 4 pixels of disparity.
 BINS = MAX_DISPARITY // 4
 OUTPUT = "disparity"
-INTERFACE = {INPUT: [1, 3, 2 * HEIGHT, WIDTH], OUTPUT: [1, 1, HEIGHT, WIDTH]}
 # Upstream unfolds the right features and the disparity into patches, which exports as index arithmetic the MLA cannot
 # run. Edge-mode Pad and INT8 InstanceNormalization do not compile either.
 FORBIDDEN_OPS = {
@@ -33,25 +32,37 @@ FORBIDDEN_OPS = {
 }
 
 
-def prepare_model(checkpoint: Path, output_dir: Path) -> Path:
-    """Export the rewritten network from the upstream checkpoint to output_dir/model.onnx and return its path."""
+def interface(width: int = WIDTH) -> dict[str, list[int]]:
+    """The input and output shapes of the graph for views of this width."""
+    return {INPUT: [1, 3, 2 * HEIGHT, width], OUTPUT: [1, 1, HEIGHT, width]}
+
+
+def graph_name(width: int = WIDTH) -> str:
+    """The file conversion.outputs declares for views of this width."""
+    return "model.onnx" if width == WIDTH else f"model_{width}.onnx"
+
+
+def prepare_model(checkpoint: Path, output_dir: Path, width: int = WIDTH) -> Path:
+    """Export the rewritten network from the upstream checkpoint to output_dir for views of this width and return the
+    graph's path. The weights do not depend on the width."""
     import torch
 
     torch.set_num_threads(4)
-    output_path = output_dir / "model.onnx"
+    output_path = output_dir / graph_name(width)
+    shapes = interface(width)
     network = stacked(load_network(checkpoint, export=True))
     with torch.inference_mode():
         torch.onnx.export(
             network,
-            (torch.zeros(INTERFACE[INPUT]),),
+            (torch.zeros(shapes[INPUT]),),
             output_path,
             input_names=[INPUT],
             output_names=[OUTPUT],
             opset_version=onnx_opset_version(),
             dynamo=False,
         )
-    fold_constants(output_path, {INPUT: INTERFACE[INPUT]})
-    validate_export(output_path, {INPUT: INTERFACE[INPUT]}, {OUTPUT: INTERFACE[OUTPUT]}, forbidden_ops=FORBIDDEN_OPS)
+    fold_constants(output_path, {INPUT: shapes[INPUT]})
+    validate_export(output_path, {INPUT: shapes[INPUT]}, {OUTPUT: shapes[OUTPUT]}, forbidden_ops=FORBIDDEN_OPS)
     return output_path
 
 
@@ -354,7 +365,7 @@ def fuse_upsampling_norms(network: Any) -> Any:
 
 
 def stacked(network: Any) -> Any:
-    """Wrap the two-view network so it takes one 704x640 frame, the left view above the right one.
+    """Wrap the two-view network so it takes one 704-row frame, the left view above the right one.
 
     Rows are contiguous in memory, so two views stored one after the other already are this frame. Views side by side
     would have to be interleaved row by row.

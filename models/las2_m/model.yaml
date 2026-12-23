@@ -27,6 +27,8 @@ conversion:
     uri: hf://models/tomtomtommi/LiteAnyStereoV2@17788d91618646fa781a14462e2926a034b9f49d/LAS2_M.pth
     sha256: c41b61efce9b36e6b8b38b580421cd20cc9e84a47f0f45361767281938f69696
     size_bytes: 41925933
+  # One graph per width of the views, 640 first. All hold the same weights.
+  outputs: [model.onnx, model_960.onnx, model_1280.onnx]
 
 compilation:
   format: onnx
@@ -38,7 +40,7 @@ calibrations:
 
 # Every profile calibrates: each instance normalization ends in a square root, which the Model Compiler runs as an
 # INT8 lookup table even when activations are BF16. Outside the backbone's stem the GELUs run INT8 in every profile
-# (quantize.py, which also names the regions).
+# (quantize.py, which also names the regions). Without an input_shape a build takes views 640 columns wide.
 build_profiles:
   # The fast build: W8A8 with BF16 in the readout, where a rounding step of an INT8 disparity would be most of a pixel,
   # in the aggregation's last layers and in the backbone's first ones. The stem gives most of the INT8 error: its
@@ -73,8 +75,74 @@ build_profiles:
           - aggregation_8
           - context
 
+  # The same two builds for views stretched in width only, to 960 or 1280 columns. A thin upright object then covers
+  # more of the network's cells, which are 4 pixels wide. The disparities grow with the width while their limit stays
+  # at 192 pixels, so the nearest measurable distance grows with it too.
+  w8a8_mixed_iw960:
+    calibration_dataset: scene-flow-cal
+    components:
+      model:
+        parameters:
+          precision: w8a8
+          input_shape: [1, 3, 704, 960]
+          calibration_bins: 2048
+          calibration_samples: 16
+          bf16_regions: [readout, aggregation_tail, backbone_stem, backbone_stage1]
+
+  w8a8_mixed_iw1280:
+    calibration_dataset: scene-flow-cal
+    components:
+      model:
+        parameters:
+          precision: w8a8
+          input_shape: [1, 3, 704, 1280]
+          calibration_bins: 2048
+          calibration_samples: 16
+          bf16_regions: [readout, aggregation_tail, backbone_stem, backbone_stage1]
+
+  w16a16_iw960:
+    calibration_dataset: scene-flow-cal
+    components:
+      model:
+        parameters:
+          precision: w16a16
+          input_shape: [1, 3, 704, 960]
+          calibration_bins: 2048
+          calibration_samples: 16
+          int8_regions:
+          - views
+          - backbone_stage2
+          - backbone_stage3
+          - pyramid_coarse
+          - feature_norms
+          - cost_volume
+          - aggregation_4
+          - aggregation_8
+          - context
+
+  w16a16_iw1280:
+    calibration_dataset: scene-flow-cal
+    components:
+      model:
+        parameters:
+          precision: w16a16
+          input_shape: [1, 3, 704, 1280]
+          calibration_bins: 2048
+          calibration_samples: 16
+          int8_regions:
+          - views
+          - backbone_stage2
+          - backbone_stage3
+          - pyramid_coarse
+          - feature_norms
+          - cost_volume
+          - aggregation_4
+          - aggregation_8
+          - context
+
 numerical_fidelity:
-  # Mean absolute error of the disparity output is its end-point error against the ONNX source, in pixels.
+  # Mean absolute error of the disparity output is its end-point error against the ONNX source, in pixels of the
+  # build's width.
   status: diagnostic
   dataset: {id: scene-flow, variant: cal, sha256: bc17d4c23539824b4dc5d159579a59c1727a80e6d7f82597a13c90be493a66ff, size_bytes: 1688561036}
   # Calibration takes the first pairs of the same seeded order, so the fidelity pairs start after them.

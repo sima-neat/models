@@ -25,8 +25,8 @@ def benchmark(stereo: Las2M, left_rgb: np.ndarray, right_rgb: np.ndarray) -> mod
 
     workload = (
         f"Synthetic stereo pair, joined as one {stereo.GRID_WIDTH}x{2 * stereo.GRID_HEIGHT} RGB frame, Neat "
-        "preprocessing (ImageNet normalization), disparity map. Not timed: joining the views, copying the disparity "
-        "to NumPy and validating it."
+        "preprocessing (ImageNet normalization, and the stretch to 960 or 1280 columns for a wide build), disparity "
+        "map. Not timed: joining the views, copying the disparity to NumPy and validating it."
     )
 
     model = stereo.model
@@ -36,7 +36,7 @@ def benchmark(stereo: Las2M, left_rgb: np.ndarray, right_rgb: np.ndarray) -> mod
 
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(__doc__, argv)
-    # The model's own size, so Neat resizes nothing.
+    # The 640-wide builds' own size, so Neat resizes nothing for them.
     left_rgb, right_rgb = synthetic_pair(Las2M.GRID_HEIGHT, Las2M.GRID_WIDTH)
 
     with model_package("las2_m", {"model": args.mpk}) as model_package_dir:

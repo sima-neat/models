@@ -15,16 +15,14 @@ import onnx
 from model_utils.compile import read_mpk_manifest
 from model_utils.fidelity import fidelity_report
 from onnx import helper
-from scene_flow import INPUT, Pair, end_point_error
-from surgery import INTERFACE, OUTPUT
-
-# MPK manifests record each public tensor's size in bytes. The MPK keeps the ONNX float32 interface.
-INPUT_BYTES = {INPUT: math.prod(INTERFACE[INPUT]) * 4}
-OUTPUT_BYTES = [math.prod(INTERFACE[OUTPUT]) * 4]
+from scene_flow import INPUT, WIDTH, Pair, end_point_error
+from surgery import OUTPUT, interface
 
 
-def audit_mpk(archive: Path) -> None:
-    """Require the whole network on one MLA segment, with no host code, and the declared interface."""
+def audit_mpk(archive: Path, width: int = WIDTH) -> None:
+    """Require the whole network on one MLA segment, with no host code, and the interface for views of this width."""
+    # MPK manifests record each public tensor's size in bytes. The MPK keeps the ONNX float32 interface.
+    sizes = {name: math.prod(shape) * 4 for name, shape in interface(width).items()}
     names, manifest = read_mpk_manifest(archive)
     elfs = [name for name in names if name.endswith(".elf")]
     shared_objects = [name for name in names if name.endswith(".so") or ".so." in name]
@@ -37,10 +35,10 @@ def audit_mpk(archive: Path) -> None:
             f"shared_objects={shared_objects}"
         )
     inputs = {node.get("name"): node.get("size") for node in manifest.get("input_nodes", [])}
-    if inputs != INPUT_BYTES:
+    if inputs != {INPUT: sizes[INPUT]}:
         raise RuntimeError(f"MPK input interface mismatch: {inputs}")
     outputs = [node.get("size") for node in plugins[-1].get("output_nodes", [])]
-    if outputs != OUTPUT_BYTES:
+    if outputs != [sizes[OUTPUT]]:
         raise RuntimeError(f"MPK output interface mismatch: {outputs}")
 
 

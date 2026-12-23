@@ -36,6 +36,7 @@ order:
   - per_token
   - layout_search
   - l2_caching
+  - input_width
 
 rules:
   - Tokens describe the recipe's precision policy, not every operation's measured dtype.
@@ -75,3 +76,4 @@ numeric_tokens:
   h: Histogram bin count, such as h1024
   ls: Layout search effort level, such as ls1
   pct: Histogram percentile, using p for the decimal point, such as pct99p9; occupies the calibration position
+  iw: Input width in pixels where one model's variants differ in it, such as iw1280; occupies the input_width position

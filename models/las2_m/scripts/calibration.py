@@ -9,19 +9,19 @@ import tarfile
 from pathlib import Path
 
 import numpy as np
-from scene_flow import Pair, model_disparity, preprocess_image, read_pfm
+from scene_flow import WIDTH, Pair, model_disparity, preprocess_image, read_pfm
 
 # The scene-flow cal archive holds scene_flow/cal.txt (left, right, disparity per line) and the listed files.
 ROOT = "scene_flow"
 CAL_LIST = "cal.txt"
 
 
-def prepare_calibration_data(dataset: Path, sample_count: int, seed: int) -> np.ndarray:
+def prepare_calibration_data(dataset: Path, sample_count: int, seed: int, width: int = WIDTH) -> np.ndarray:
     """Return the first sample_count pairs of the seeded order as one NHWC float32 batch of stacked frames.
 
     The ONNX input is NCHW. The Model Compiler takes calibration data channels-last.
     """
-    frames, _ = read_pairs(dataset, selected_pairs(dataset, seed, 0, sample_count))
+    frames, _ = read_pairs(dataset, selected_pairs(dataset, seed, 0, sample_count), width)
 
     return frames
 
@@ -47,9 +47,9 @@ def _lines(dataset: Path) -> list[Pair]:
     return lines
 
 
-def read_pairs(dataset: Path, pairs: list[Pair]) -> tuple[np.ndarray, np.ndarray]:
+def read_pairs(dataset: Path, pairs: list[Pair], width: int = WIDTH) -> tuple[np.ndarray, np.ndarray]:
     """Return the pairs as one NHWC batch of stacked frames, left view above right, and their left views' true
-    disparities on the model's grid, in order."""
+    disparities on the grid of a build that takes views of this width, in order."""
     wanted = {path for pair in pairs for path in pair}
     found: dict[str, bytes] = {}
     with tarfile.open(dataset, "r|gz") as archive:
@@ -62,8 +62,8 @@ def read_pairs(dataset: Path, pairs: list[Pair]) -> tuple[np.ndarray, np.ndarray
         raise ValueError(f"{dataset} lacks {len(missing)} listed files, e.g. {missing[:2]}")
     frames = np.stack(
         [
-            np.concatenate([preprocess_image(found[left]), preprocess_image(found[right])], axis=0)
+            np.concatenate([preprocess_image(found[view], width) for view in (left, right)], axis=0)
             for left, right, _ in pairs
         ]
     )
-    return frames, np.stack([model_disparity(read_pfm(found[disparity])) for _, _, disparity in pairs])
+    return frames, np.stack([model_disparity(read_pfm(found[disparity]), width) for _, _, disparity in pairs])
