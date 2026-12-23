@@ -2,15 +2,18 @@
 
 See docs/getting-started.md for DevKit setup and accuracy commands.
 
-Protocol, after Ultralytics' COCO validation (conf 0.001, IoU 0.7, max 300 detections; Ultralytics 8.4.220):
+Protocol: Ultralytics 8.4.220's COCO validation thresholds (conf 0.001, IoU 0.7, max 300 detections), with two
+differences. BoxDecode keeps a single label per cell, where Ultralytics' val NMS is multi_label, and every image is a
+square 640x640 letterbox (rect=False), where val batches images by aspect ratio.
 
 - Split: the 5000 images of instances_val2017.json, scored per image. --limit scores a seeded sample.
 - Prompts: the 80 COCO names in category-ID order, encoded once by the BF16 text encoder and saved beside the
   report as prompts_bf16.npz. Class index i maps to the i-th category ID.
 - Transform: the class's prepare_image, a 640x640 letterbox with gray padding and RGB / 255, on images read without
   their EXIF orientation.
-- Decoding: the detector's YOLO26 BoxDecode keeps the best class per cell and the top 300 above 0.001 after
-  class-wise NMS at IoU 0.7, and the class's detections() maps the boxes to source pixels, as its infer() does.
+- Decoding: the detector's YOLO26 BoxDecode keeps the best class per cell (single label) and the top 300 above
+  0.001 after class-wise NMS at IoU 0.7, and the class's detections() maps the boxes to source pixels, as its infer()
+  does.
 - Metrics: faster-coco-eval bbox AP and AR at maxDets 1, 10 and 100 over every sampled image, including those with
   no detection.
 """

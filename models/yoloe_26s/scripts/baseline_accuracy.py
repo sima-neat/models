@@ -5,8 +5,9 @@ See docs/local-accuracy-development.md for host baseline setup and commands.
 The image selection, prompt names, category order and COCO scorer are accuracy.py's. The tokenizer, RGB reader and
 letterbox are calibration.py's, which the inference class's prepare_image repeats on the CPU. The FP32 text encoder
 encodes the 80 COCO names once, as the class's encode_prompts() does with the BF16 MPK. boxdecode.py stands in for
-Neat's YOLO26 BoxDecode with the class's defaults: the best class of each cell, class-wise NMS and whole letterbox
-pixels, which the class's detections() maps back to the image. FP64 decoding can round differently than the DevKit.
+Neat's YOLO26 BoxDecode with the class's defaults: the best class of each cell (single label, unlike Ultralytics
+val's multi_label NMS), class-wise NMS and whole letterbox pixels, which the class's detections() maps back to the
+image. FP64 decoding can round differently than the DevKit.
 """
 
 # Copied from models/yolo_world_s/scripts/baseline_accuracy.py.
@@ -33,7 +34,7 @@ SELECTION = boxdecode.Selection(
 )
 CONDITIONS = (
     f"FP32 MobileCLIP2-B text encoder, all {accuracy.COCO_CLASS_COUNT} COCO prompts, {IMAGE_SIZE}x{IMAGE_SIZE} "
-    f"letterbox, best class per cell, {SELECTION}"
+    f"letterbox (rect=False), single label per cell unlike Ultralytics val's multi_label, {SELECTION}"
 )
 
 

@@ -124,8 +124,8 @@ reference_metrics:
     id: coco-2017
     split: val
   conditions: FP32 ONNX Runtime, 5000 samples, FP32 MobileCLIP2-B text encoder, all
-    80 COCO prompts, 640x640 letterbox, best class per cell, score at least 0.001,
-    class-wise NMS IoU 0.7, top 300
+    80 COCO prompts, 640x640 letterbox (rect=False), single label per cell unlike Ultralytics
+    val's multi_label, score at least 0.001, class-wise NMS IoU 0.7, top 300
   metrics:
     coco_map: 0.3688325657801729
     coco_ap50: 0.5266040033492442

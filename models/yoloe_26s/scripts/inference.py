@@ -42,7 +42,7 @@ class Yoloe26s:
     # Ultralytics pads CLIP tokens after the end-of-text token with token 0, "!".
     PAD_TOKEN = 0
     INFERENCE_TIMEOUT_MS = 120_000
-    # Ultralytics' COCO validation settings: low-confidence detections for the precision-recall curves, class-wise NMS.
+    # Ultralytics' COCO val thresholds: low-confidence detections for the precision-recall curves, class-wise NMS.
     TOP_K = 300
     SCORE_THRESHOLD = 0.001
     IOU_THRESHOLD = 0.7
