@@ -2,21 +2,22 @@ conversion:
   run_tests: true
 compile:
   run_tests: true
+# Modalix measurements from CI run 51301871763; shared regression limits apply.
 accuracy:
   run_tests: true
   expected:
     w16a16:
       imagenet-2012-val:
-        top1_accuracy: 0.8258
-        top5_accuracy: 0.9627
+        top1_accuracy: 0.8257
+        top5_accuracy: 0.9624
     w8a8:
       imagenet-2012-val:
-        top1_accuracy: 0.8234
-        top5_accuracy: 0.9612
+        top1_accuracy: 0.8231
+        top5_accuracy: 0.9615
 performance:
   run_tests: true
   expected:
     w16a16:
-      throughput_fps: 293.9
+      throughput_fps: 296.8
     w8a8:
-      throughput_fps: 802.8
+      throughput_fps: 803.0
