@@ -18,6 +18,7 @@ license:
 upstream:
   repository: https://huggingface.co/timm/densenet121.tv_in1k
   revision: f0d0f2698a02cb133b09d48396db6e1e46fe9f3b
+  paper_url: https://arxiv.org/abs/1608.06993
   derived_from: https://github.com/pytorch/vision/blob/134f6382956071833f05f072763c03f9858453f2/torchvision/models/densenet.py
 
 resources:

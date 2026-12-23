@@ -356,6 +356,16 @@ def test_compile_fingerprint_ignores_model_documentation_and_board_stage_scripts
     assert _fingerprint(model_repository, "alpha", "2.1.3") == first
 
 
+def test_compile_fingerprint_ignores_the_paper_url(model_repository: Path) -> None:
+    manifest = model_repository / "models" / "alpha" / "model.yaml"
+    first = _fingerprint(model_repository, "alpha", "2.1.3")
+    model = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    for paper_url in ("https://arxiv.org/abs/2005.12872", "https://arxiv.org/abs/1512.03385"):
+        model["upstream"]["paper_url"] = paper_url
+        manifest.write_text(yaml.safe_dump(model), encoding="utf-8")
+        assert _fingerprint(model_repository, "alpha", "2.1.3") == first
+
+
 def test_compile_fingerprint_ignores_display_name_and_description(model_repository: Path) -> None:
     manifest = model_repository / "models" / "alpha" / "model.yaml"
     first = _fingerprint(model_repository, "alpha", "2.1.3")
@@ -409,6 +419,17 @@ def test_benchmark_fingerprints_ignore_the_license(stage: str) -> None:
     assert benchmark_fingerprint(ROOT, relicensed, "w8a8_mixed_w16a16", RF_DETR_BUILDS, stage) == benchmark_fingerprint(
         ROOT, model, "w8a8_mixed_w16a16", RF_DETR_BUILDS, stage
     )
+
+
+@pytest.mark.parametrize("stage", ["performance", "accuracy"])
+def test_benchmark_fingerprints_ignore_the_paper_url(stage: str) -> None:
+    model = load_and_validate_model(ROOT / "models" / "rf_detr_small", SCHEMA)
+    other_paper = {**model, "upstream": {**model["upstream"], "paper_url": "https://arxiv.org/abs/1512.03385"}}
+    assert other_paper != model
+
+    assert benchmark_fingerprint(
+        ROOT, other_paper, "w8a8_mixed_w16a16", RF_DETR_BUILDS, stage
+    ) == benchmark_fingerprint(ROOT, model, "w8a8_mixed_w16a16", RF_DETR_BUILDS, stage)
 
 
 @pytest.mark.parametrize("stage", ["performance", "accuracy"])
