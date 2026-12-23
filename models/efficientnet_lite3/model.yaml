@@ -17,6 +17,7 @@ license:
 upstream:
   repository: https://huggingface.co/timm/tf_efficientnet_lite3.in1k
   revision: a7bd55f25c6046c32e256d4eebb6c936701fa176
+  paper_url: https://arxiv.org/abs/1905.11946
   derived_from: https://github.com/tensorflow/tpu/tree/0a56e1e338d9b8022ef32f426643c91a1a5e6521/models/official/efficientnet/lite
 
 resources:
