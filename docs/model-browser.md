@@ -190,7 +190,9 @@ section, and its Details section has no package card. The GitHub link in the hea
 the model's folder at the commit the README comes from. The original-model link
 beside it opens the page `upstream.model_card` names. It shows the Hugging Face
 logo for a Hugging Face page and an external-link icon for any other host, such
-as a GitHub release page. LLM and VLM pages show
+as a GitHub release page. A model whose `model.yaml` names an `upstream.paper_url`
+also shows a paper icon there, which opens the research paper or technical report
+in a new tab. LLM and VLM pages show
 the selected build's maximum context length (input plus output tokens) and image
 input resolution directly below the variant selector. Native deployments supply
 their verified settings, including fixed image resolutions without compiler

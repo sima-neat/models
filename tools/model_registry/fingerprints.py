@@ -67,11 +67,12 @@ NON_COMPILE_SCRIPTS = {
 
 # Each benchmark stage's registry run type.
 BENCHMARK_RUN_TYPES = {"performance": "model_performance", "accuracy": "model_accuracy"}
-# The workflow runs the benchmark, model_report writes its report, and report_publication checks and publishes it.
+# Bump only when a non-fingerprinted workflow or Core-installer change could alter measured results.
+BENCHMARK_FINGERPRINT_VERSION = 1
+# Report writing, schema validation, and publication. Workflow YAML and neat_core.py stay out because the pinned
+# Core is hashed under runtime, and CI plumbing or install-retry edits must not re-measure every model.
 # metrics.json is left out: it names and labels metrics, so adding or editing one must not rerun every benchmark.
 BOARD_STAGE_TOOLING = (
-    ".github/workflows/vulcan-model-benchmarking.yml",
-    "tools/model_registry/neat_core.py",
     "tools/model_report/__init__.py",
     "schemas/model-report.schema.json",
     "tools/model_registry/report_publication.py",
@@ -409,6 +410,7 @@ def benchmark_fingerprint(
         }
     return _fingerprint(
         {
+            "version": BENCHMARK_FINGERPRINT_VERSION,
             "stage": stage,
             "model_id": model_id,
             "build_profile_id": build_profile_id,

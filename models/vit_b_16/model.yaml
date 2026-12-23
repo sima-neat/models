@@ -17,6 +17,7 @@ license:
 upstream:
   repository: https://huggingface.co/onnx-community/vit-base-patch16-224-ONNX
   revision: cbd8c61cf91321b8dc986b5cbf84af9db7eac1a7
+  paper_url: https://arxiv.org/abs/2010.11929
   derived_from: https://huggingface.co/google/vit-base-patch16-224/tree/3f49326eb077187dfe1c2a2bb15fbd74e6ab91e3
 
 resources:
