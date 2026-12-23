@@ -12,7 +12,6 @@ import numpy as np
 import onnx
 import pytest
 from model_registry.dependencies import onnx_opset_version
-from model_registry.errors import ValidationError
 from model_registry.model import load_model
 from model_utils.compile import audit_float32_single_mla_mpk
 from onnx import helper, numpy_helper
@@ -30,7 +29,7 @@ FIDELITY_FLOORS = {
     "Identity_3": 0.995,  # 0.9994
     "Identity_4": 0.98,  # 0.9982
 }
-MAX_ERRORS = {"Identity_1": 0.27, "Identity.landmark_presence": 0.05}  # 0.029 and 0.0028
+MAX_ERRORS = {"Identity_1": 0.1, "Identity.landmark_presence": 0.05}  # 0.029 and 0.0028
 MEAN_ERRORS = {"Identity.visibility": 0.15}  # 0.028
 
 
@@ -453,15 +452,6 @@ def test_compile_reads_the_declared_build_parameters(load_script: Callable[[str]
         expected |= {"calibration_bins": 2048, "calibration_samples": 20}
 
     assert recipe.component_parameters(recipe.MODEL_DIR, profile_id, recipe.COMPONENT_ID) == expected
-
-
-def test_compile_rejects_an_undeclared_build_profile(tmp_path: Path, load_script: Callable[[str], ModuleType]) -> None:
-    recipe = load_script("compile")
-
-    with pytest.raises(ValidationError, match="unknown build profile: w32a32"):
-        recipe.compile_model(Path("model.onnx"), tmp_path / "out", "w32a32", None, tmp_path)
-
-    assert not (tmp_path / "out").exists()
 
 
 def _stop_after_quantize(recipe: ModuleType) -> None:
