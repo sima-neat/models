@@ -18,6 +18,7 @@ upstream:
   repository: https://github.com/open-mmlab/mmsegmentation
   revision: b040e147adfa027bbc071b624bedf0ae84dfc922
   model_card: https://github.com/open-mmlab/mmsegmentation/blob/b040e147adfa027bbc071b624bedf0ae84dfc922/configs/hrnet/README.md
+  paper_url: https://arxiv.org/abs/1908.07919
   derived_from: https://github.com/HRNet/HRNet-Semantic-Segmentation/tree/0bbb2880446ddff2d78f8dd7e8c4c610151d5a51
 
 conversion:
