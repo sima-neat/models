@@ -39,8 +39,9 @@ resources:
     install_path: licenses/LICENSE-MobileCLIP2
 
 conversion:
-  # The text encoder graph, the detector graph, and the CLIP tokenizer the package ships unchanged.
-  outputs: [text_encoder.onnx, detector.onnx, tokenizer.json]
+  # The graphs surgery.py prepares, the text encoder first, then the files the package ships unchanged in prompt_assets:
+  # the CLIP tokenizer, and the token embedding table the host looks each token up in.
+  outputs: [text_encoder.onnx, detector.onnx, tokenizer.json, token_embedding_table.npy]
   source:
     # MobileCLIP2-B, the text encoder, comes from Apple's Hugging Face repository: its text tower gives the features of
     # Ultralytics' TorchScript copy, mobileclip2_b.ts (cosine 0.9999998 or more on 96 prompts, 2026-12-23).
@@ -92,7 +93,10 @@ build_profiles:
       text_encoder:
         parameters: {precision: w16a16, context_tokens: 77}
       detector:
-        parameters: {precision: w8a8, prompt_slots: 80, calibration_samples: 20}
+        # INT8, except per level the last box convolution, the class branch's last convolution, and the class logits
+        # computed from it (quantize.py). The 2048 histogram bins are YOLO26n's and YOLO-World's.
+        parameters: {precision: w8a8, prompt_slots: 80, calibration_samples: 20, calibration_bins: 2048,
+                     bf16_regions: [box_conv, class_conv, class_logits]}
 
 pipeline:
 - cpu: Tokenize prompts and look up tokens

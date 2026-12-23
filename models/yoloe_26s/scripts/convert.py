@@ -1,4 +1,5 @@
-"""Export YOLOE-26's MobileCLIP2-B text encoder and open-vocabulary detector to ONNX, and check both against PyTorch.
+"""Export YOLOE-26's MobileCLIP2-B text encoder and open-vocabulary detector to ONNX, prepare both for the compiler
+with surgery.py, and check the prepared graphs against PyTorch.
 
 - The text encoder is the path of Ultralytics' get_text_pe from token IDs: MobileCLIP2-B's text tower, as open_clip
   builds it from Apple's checkpoint, then this checkpoint's reprta and the L2 norm. Its output is the class embedding
@@ -24,6 +25,21 @@ from model_registry.conversion import conversion_outputs
 from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
 from model_utils.convert import fetch_source, parse_arguments
 from model_utils.onnx_graph import fold_constants, open_session
+from surgery import (
+    ANCHORS,
+    CONTEXT_TOKENS,
+    DETECTOR_OUTPUTS,
+    GRIDS,
+    IMAGE_SIZE,
+    MASK_COEFFICIENTS,
+    SOURCE_DETECTOR_INPUTS,
+    SOURCE_DETECTOR_OUTPUTS,
+    SOURCE_TEXT_INPUTS,
+    SOURCE_TEXT_OUTPUTS,
+    STRIDES,
+    prepare_model,
+    token_lookup,
+)
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
@@ -35,28 +51,25 @@ TOKENIZER = "tokenizer/tokenizer.json"
 EXPORTER = "8.4.220"
 
 INT64, FLOAT = onnx.TensorProto.INT64, onnx.TensorProto.FLOAT
-CONTEXT_TOKENS, EMBEDDING = 77, 512
-IMAGE_SIZE, STRIDES, PROMPT_SLOTS, MASK_COEFFICIENTS, PROTOTYPE_SIZE = 640, (8, 16, 32), 80, 32, 160
-ANCHORS = sum((IMAGE_SIZE // stride) ** 2 for stride in STRIDES)
-# Each graph's inputs and outputs, in order, with their element types and shapes.
-TEXT_ENCODER = ({"token_ids": (INT64, [1, CONTEXT_TOKENS])}, {"class_embedding": (FLOAT, [1, EMBEDDING])})
-DETECTOR = (
-    {"images": (FLOAT, [1, 3, IMAGE_SIZE, IMAGE_SIZE]), "text_embeddings": (FLOAT, [1, PROMPT_SLOTS, EMBEDDING])},
-    {
-        "output0": (FLOAT, [1, 4 + PROMPT_SLOTS + MASK_COEFFICIENTS, ANCHORS]),
-        "output1": (FLOAT, [1, MASK_COEFFICIENTS, PROTOTYPE_SIZE, PROTOTYPE_SIZE]),
-    },
+# Each exported graph's inputs and outputs, in order, with their element types and shapes.
+TEXT_ENCODER = (
+    {name: (INT64, shape) for name, shape in SOURCE_TEXT_INPUTS.items()},
+    {name: (FLOAT, shape) for name, shape in SOURCE_TEXT_OUTPUTS.items()},
 )
-# How far ONNX Runtime may be from PyTorch: on the class embeddings, and on the detector's outputs for the bus image
-# with the 80 COCO names, where the boxes are pixels and the rest are scores, coefficients and prototypes.
-EMBEDDING_ATOL, BOX_ATOL, ATOL = 1e-5, 1e-2, 1e-3
+DETECTOR = (
+    {name: (FLOAT, shape) for name, shape in SOURCE_DETECTOR_INPUTS.items()},
+    {name: (FLOAT, shape) for name, shape in SOURCE_DETECTOR_OUTPUTS.items()},
+)
+# How far the prepared graphs in ONNX Runtime may be from PyTorch: on the class embeddings, and on the detector's boxes
+# (pixels) and class scores for the bus image with the 80 COCO names.
+EMBEDDING_ATOL, BOX_ATOL, SCORE_ATOL = 1e-5, 1e-2, 1e-3
 
 
 def convert(source, output_dir):
     import torch
 
     output_dir.mkdir(parents=True, exist_ok=False)
-    text_file, detector_file, tokenizer_file = (output_dir / name for name in conversion_outputs(MODEL_DIR))
+    output_files = [output_dir / name for name in conversion_outputs(MODEL_DIR)]
     torch.set_num_threads(4)
 
     with tempfile.TemporaryDirectory(prefix=f"{MODEL_DIR.name}-") as temporary:
@@ -65,20 +78,25 @@ def convert(source, output_dir):
         text_encoder = text_encoder_module(load_text_tower(source.parent / TEXT_CHECKPOINT), yoloe.model)
         detector = detector_module(yoloe.model)
 
-        export(text_encoder, work / text_file.name, TEXT_ENCODER)
-        export(detector, work / detector_file.name, DETECTOR)
-        compare_outputs(text_encoder, detector, work / text_file.name, work / detector_file.name, work)
+        (work / "export").mkdir()
+        text_export, detector_export = work / "export/text_encoder.onnx", work / "export/detector.onnx"
+        export(text_encoder, text_export, TEXT_ENCODER)
+        export(detector, detector_export, DETECTOR)
 
-        shutil.copyfile(source.parent / TOKENIZER, work / tokenizer_file.name)
-        for output_file in (text_file, detector_file, tokenizer_file):
-            shutil.move(work / output_file.name, output_file)
+        # compile.py compiles the graphs surgery.py prepares, so those are checked and published.
+        text_graph, detector_graph, token_table = prepare_model(text_export, detector_export, work / "prepared")
+        compare_outputs(text_encoder, detector, text_graph, detector_graph, token_table, work)
+
+        prepared_files = [text_graph, detector_graph, source.parent / TOKENIZER, token_table]
+        for prepared_file, output_file in zip(prepared_files, output_files, strict=True):
+            shutil.copyfile(prepared_file, output_file)
 
     print(
-        "PyTorch/ONNX Runtime check passed: the text encoder on the 80 COCO names, the detector on Ultralytics' bus "
-        f"image with their embeddings: {text_file}"
+        "PyTorch/ONNX Runtime check passed: the prepared text encoder on the 80 COCO names, the prepared detector on "
+        f"Ultralytics' bus image with their embeddings: {output_files[0]}"
     )
 
-    return [text_file, detector_file, tokenizer_file]
+    return output_files
 
 
 def validate_source(source):
@@ -221,9 +239,10 @@ def check_interface(path, inputs, outputs):
         raise ValueError(f"{path.name}: expected inputs {inputs} and outputs {outputs}, found {actual}")
 
 
-def compare_outputs(text_encoder, detector, text_graph, detector_graph, directory):
-    """Compare each graph with the PyTorch module it was exported from (checks the export): the text encoder on the 80
-    COCO names, then the detector on Ultralytics' bus image with those 80 class embeddings."""
+def compare_outputs(text_encoder, detector, text_graph, detector_graph, token_table, directory):
+    """Compare each prepared graph with the PyTorch module it was exported from (checks the export and the surgery):
+    the text encoder on the 80 COCO names, its tokens looked up on the host, then the detector on Ultralytics' bus
+    image with those 80 class embeddings, its heads decoded as Ultralytics decodes them."""
     import clip
     import cv2
     import torch
@@ -234,25 +253,44 @@ def compare_outputs(text_encoder, detector, text_graph, detector_graph, director
     tokens = clip.clip.tokenize(names).to(torch.int64)
     with torch.inference_mode():
         expected = text_encoder(tokens).numpy()
+    table = np.load(token_table, allow_pickle=False)
     session = open_session(text_graph)
-    embeddings = np.concatenate([session.run(None, {"token_ids": row[None].numpy()})[0] for row in tokens])
+    rows = [session.run(None, token_lookup(row, table))[0].reshape(1, -1) for row in tokens.numpy()]
+    embeddings = np.concatenate(rows)
     np.testing.assert_allclose(embeddings, expected, rtol=0, atol=EMBEDDING_ATOL, err_msg="class_embedding")
 
     image = LetterBox((IMAGE_SIZE, IMAGE_SIZE), auto=False)(image=cv2.imread(str(ASSETS / "bus.jpg")))
     images = np.ascontiguousarray(image[..., ::-1].transpose(2, 0, 1))[None].astype(np.float32) / 255
-    inputs = {"images": images, "text_embeddings": expected[None]}
     with torch.inference_mode():
-        reference, prototypes = (value.numpy() for value in detector(*map(torch.from_numpy, inputs.values())))
-    actual, actual_prototypes = open_session(detector_graph).run(None, inputs)
+        reference, _ = (value.numpy() for value in detector(torch.from_numpy(images), torch.from_numpy(expected[None])))
+    inputs = {"images": images, "text_embeddings": expected[None], "prompt_mask": np.ones((1, len(names)), np.float32)}
+    actual = decode_heads(open_session(detector_graph).run(list(DETECTOR_OUTPUTS), inputs))
 
     for name, value, wanted, atol in (
         ("boxes", actual[:, :4], reference[:, :4], BOX_ATOL),
-        ("class scores and mask coefficients", actual[:, 4:], reference[:, 4:], ATOL),
-        ("mask prototypes", actual_prototypes, prototypes, ATOL),
+        ("class scores", actual[:, 4:], reference[:, 4 : 4 + len(names)], SCORE_ATOL),
     ):
         if value.shape != wanted.shape or not np.isfinite(value).all():
             raise ValueError(f"Unexpected or non-finite {name}: {value.shape} vs {wanted.shape}")
         np.testing.assert_allclose(value, wanted, rtol=0, atol=atol, err_msg=name)
+
+
+def decode_heads(heads):
+    """Ultralytics' decode of the prepared detector's heads into [1, 4 + slots, anchors]: each anchor's box as centre
+    and size in pixels (the cell centre minus left and top, plus right and bottom, in strides), then the sigmoid of
+    its class logits, levels from stride 8 to 32."""
+    boxes, logits = heads[: len(STRIDES)], heads[len(STRIDES) :]
+    decoded = []
+    for distances, stride, grid in zip(boxes, STRIDES, GRIDS, strict=True):
+        rows, columns = np.mgrid[0:grid, 0:grid].astype(np.float32) + 0.5
+        left, top, right, bottom = distances[0]
+        x1, y1, x2, y2 = columns - left, rows - top, columns + right, rows + bottom
+        decoded.append(np.stack([(x1 + x2) / 2, (y1 + y2) / 2, x2 - x1, y2 - y1]).reshape(4, -1) * stride)
+    # Clipped, so a masked slot's logit gives a score of 0 without overflowing exp.
+    logits = np.clip(np.concatenate([value.reshape(value.shape[1], -1) for value in logits], axis=1), -80, 80)
+    scores = 1 / (1 + np.exp(-logits))
+
+    return np.concatenate([np.concatenate(decoded, axis=1), scores])[None]
 
 
 def main():

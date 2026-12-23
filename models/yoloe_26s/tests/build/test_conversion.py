@@ -1,4 +1,5 @@
-"""Checks of the conversion's source pin, the graphs and tokenizer it publishes, and their agreement with Ultralytics.
+"""Checks of the conversion's source pin, the graphs, tokenizer and token table it publishes, and their agreement with
+Ultralytics.
 
 The tests of the converted files read the pinned checkpoint through the Fetcher's cache, which the conversion filled,
 and run in the conversion environment: they need Ultralytics and torch, which the compile and DevKit environments
@@ -21,14 +22,22 @@ from model_registry.model import load_model
 
 OPSET = onnx_opset_version()
 INT64, FLOAT = onnx.TensorProto.INT64, onnx.TensorProto.FLOAT
-# What the compile reads: token IDs at MobileCLIP2's 77-token context to one class embedding, and the detector's
-# 640x640 image with 80 class embeddings to Ultralytics' outputs: per anchor 4 box values, 80 class scores and 32
-# mask coefficients, then the 160x160 mask prototypes.
-TEXT_ENCODER = ({"token_ids": (INT64, [1, 77])}, {"class_embedding": (FLOAT, [1, 512])})
-DETECTOR = (
-    {"images": (FLOAT, [1, 3, 640, 640]), "text_embeddings": (FLOAT, [1, 80, 512])},
-    {"output0": (FLOAT, [1, 4 + 80 + 32, 8400]), "output1": (FLOAT, [1, 32, 160, 160])},
+# What the compile reads: the token embeddings of MobileCLIP2's 77-token context and the end-of-text selector to one
+# class embedding, and the detector's 640x640 image with 80 class embeddings and their prompt mask to the box distances
+# and class logits of each level, at strides 8, 16 and 32.
+TEXT_ENCODER = (
+    {"token_embeddings": (FLOAT, [1, 512, 1, 77]), "eos_selector": (FLOAT, [1, 1, 1, 77])},
+    {"class_embedding": (FLOAT, [1, 512, 1, 1])},
 )
+DETECTOR = (
+    {"images": (FLOAT, [1, 3, 640, 640]), "text_embeddings": (FLOAT, [1, 80, 512]), "prompt_mask": (FLOAT, [1, 80])},
+    {
+        **{f"bbox_{level}": (FLOAT, [1, 4, grid, grid]) for level, grid in enumerate((80, 40, 20))},
+        **{f"class_logit_{level}": (FLOAT, [1, 80, grid, grid]) for level, grid in enumerate((80, 40, 20))},
+    },
+)
+# CLIP's vocabulary, each token a 512-wide embedding.
+TOKEN_TABLE_SHAPE = (49408, 512)
 TOKENIZER = "tokenizer/tokenizer.json"
 # Ultralytics' sample image, as the pinned Ultralytics wheel ships it.
 BUS_SHA256 = "c02019c4979c191eb739ddd944445ef408dad5679acab6fd520ef9d434bfbc63"
@@ -66,11 +75,22 @@ def converter(load_script: Callable[[str], ModuleType]) -> ModuleType:
 
 
 @pytest.fixture
+def surgery(load_script: Callable[[str], ModuleType]) -> ModuleType:
+    return load_script("surgery")
+
+
+@pytest.fixture
 def published(converted: Path, model_dir: Path) -> dict[str, Path]:
     """The conversion's files, in the order model.yaml declares them."""
     names = conversion_outputs(model_dir)
-    assert len(names) == 3 and converted.name == names[0]
-    return dict(zip(("text_encoder", "detector", "tokenizer"), (converted.with_name(name) for name in names)))
+    assert len(names) == 4 and converted.name == names[0]
+    roles = ("text_encoder", "detector", "tokenizer", "token_table")
+    return dict(zip(roles, (converted.with_name(name) for name in names), strict=True))
+
+
+@pytest.fixture
+def token_table(published: dict[str, Path]) -> np.ndarray:
+    return np.load(published["token_table"], allow_pickle=False)
 
 
 @pytest.fixture
@@ -102,6 +122,16 @@ def test_converted_graphs_have_the_declared_interface(published: dict[str, Path]
         assert list(interface(graph.graph.output).items()) == list(outputs.items())
 
 
+def test_token_table_is_the_text_towers_token_embedding(
+    token_table: np.ndarray, converter: ModuleType, source_checkpoint: Path
+) -> None:
+    pytest.importorskip("open_clip")
+    tower = converter.load_text_tower(source_checkpoint.parent / converter.TEXT_CHECKPOINT)
+
+    assert token_table.shape == TOKEN_TABLE_SHAPE and token_table.dtype == np.float32
+    np.testing.assert_array_equal(token_table, tower.text.token_embedding.weight.detach().numpy())
+
+
 def test_tokenizer_is_the_pinned_file_and_tokenizes_as_ultralytics(
     published: dict[str, Path], declared_source: dict[str, Any], coco_names: list[str]
 ) -> None:
@@ -120,51 +150,109 @@ def test_tokenizer_is_the_pinned_file_and_tokenizes_as_ultralytics(
         assert expected == ids + [0] * (len(expected) - len(ids)), prompt
 
 
-def test_text_encoder_matches_get_text_pe(published: dict[str, Path], yoloe: Any, coco_names: list[str]) -> None:
+def test_compile_tokenizes_the_coco_prompts_as_ultralytics(
+    published: dict[str, Path], coco_names: list[str], load_script: Callable[[str], ModuleType]
+) -> None:
+    """The calibration prompts are Ultralytics' COCO names, and compile.py tokenizes them as clip.tokenize does."""
+    pytest.importorskip("tokenizers")
+    clip = pytest.importorskip("clip")
+    calibration = load_script("calibration")
+
+    assert list(calibration.COCO_PROMPTS) == coco_names
+    np.testing.assert_array_equal(
+        calibration.tokenize(coco_names + PHRASES, published["tokenizer"]),
+        clip.clip.tokenize(coco_names + PHRASES).numpy(),
+    )
+
+
+def test_text_encoder_matches_get_text_pe(
+    published: dict[str, Path], token_table: np.ndarray, surgery: ModuleType, yoloe: Any, coco_names: list[str]
+) -> None:
+    """With each token looked up on the host, the prepared text encoder gives get_text_pe's class embeddings."""
     clip = pytest.importorskip("clip")
     from model_utils.onnx_graph import open_session
 
     expected = yoloe.model.get_text_pe(coco_names)[0].numpy().astype(np.float64)
     session = open_session(published["text_encoder"])
     tokens = clip.clip.tokenize(coco_names).numpy().astype(np.int64)
-    actual = np.concatenate([session.run(["class_embedding"], {"token_ids": row[None]})[0] for row in tokens])
+    rows = [session.run(["class_embedding"], surgery.token_lookup(row, token_table))[0] for row in tokens]
+    actual = np.concatenate([row.reshape(1, -1) for row in rows])
 
     cosine = (actual * expected).sum(axis=1) / np.linalg.norm(actual, axis=1) / np.linalg.norm(expected, axis=1)
     assert actual.shape == expected.shape == (80, 512)
     assert cosine.min() >= 0.9999, coco_names[int(cosine.argmin())]
 
 
-def test_detector_matches_ultralytics_on_bus(published: dict[str, Path], yoloe: Any) -> None:
-    """With person, bus and shoe in slots 0-2, Ultralytics' NMS on the graph's outputs gives predict's detections."""
-    torch = pytest.importorskip("torch")
+def bus_inputs(yoloe: Any) -> tuple[np.ndarray, np.ndarray, Any]:
+    """Ultralytics' bus image as predict preprocesses it at 640x640 (letterbox, BGR to RGB, divided by 255), the
+    original image, and the class embeddings of person, bus and shoe."""
     import cv2
-    from model_utils.onnx_graph import open_session
     from ultralytics.data.augment import LetterBox
-    from ultralytics.utils import ASSETS, nms, ops
-    from ultralytics.utils.metrics import box_iou
+    from ultralytics.utils import ASSETS
 
     bus = ASSETS / "bus.jpg"
     assert hashlib.sha256(bus.read_bytes()).hexdigest() == BUS_SHA256
-    embeddings = yoloe.model.get_text_pe(BUS_CLASSES)
-    yoloe.set_classes(BUS_CLASSES, embeddings)
-    # The graph takes a 640x640 letterbox; predict pads only to a multiple of the stride unless rect is off.
-    reference = yoloe.predict(bus, rect=False, verbose=False)[0].boxes
-    arguments = yoloe.predictor.args
-    assert len(reference) >= 3
-
-    # predict's preprocessing: the letterbox, BGR to RGB, divided by 255.
     image = cv2.imread(str(bus))
     letterboxed = LetterBox((640, 640), auto=False)(image=image)
     images = np.ascontiguousarray(letterboxed[..., ::-1].transpose(2, 0, 1))[None].astype(np.float32) / 255
-    slots = np.zeros((1, 80, 512), np.float32)
-    slots[0, : len(BUS_CLASSES)] = embeddings[0].numpy()
-    output0, _ = open_session(published["detector"]).run(
-        ["output0", "output1"], {"images": images, "text_embeddings": slots}
-    )
 
-    # The predictor's NMS sees only the prompted classes: the boxes, their scores, then the mask coefficients.
+    return images, image, yoloe.model.get_text_pe(BUS_CLASSES)
+
+
+def prompt_slots(embeddings: Any) -> dict[str, np.ndarray]:
+    """The class embeddings in the first slots, and the prompt mask that marks them."""
+    slots = np.zeros((1, 80, 512), np.float32)
+    slots[0, : embeddings.shape[1]] = embeddings[0].numpy()
+    mask = np.zeros((1, 80), np.float32)
+    mask[0, : embeddings.shape[1]] = 1
+    return {"text_embeddings": slots, "prompt_mask": mask}
+
+
+def test_detector_logits_match_ultralytics_and_masked_slots_score_nothing(
+    published: dict[str, Path], converter: ModuleType, yoloe: Any
+) -> None:
+    """On the bus with three classes, each level's class logits are those of Ultralytics' BNContrastiveHead in the
+    used slots, and every masked slot's logit is at most -1e4, so its sigmoid is 0."""
+    torch = pytest.importorskip("torch")
+    from model_utils.onnx_graph import open_session
+
+    images, _, embeddings = bus_inputs(yoloe)
+    inputs = {"images": images, **prompt_slots(embeddings)}
+    detector = converter.detector_module(yoloe.model)
+    reference = []
+    for contrast in detector.model.model[-1].cv4:
+        contrast.register_forward_hook(lambda module, arguments, output: reference.append(output.numpy()))
+    with torch.inference_mode():
+        detector(torch.from_numpy(images), torch.from_numpy(inputs["text_embeddings"]))
+
+    outputs = open_session(published["detector"]).run(None, inputs)
+
+    used = len(BUS_CLASSES)
+    for logits, expected in zip(outputs[3:], reference, strict=True):
+        np.testing.assert_allclose(logits[:, :used], expected[:, :used], rtol=0, atol=2e-4)
+        assert logits[:, used:].max() <= -1e4
+
+
+def test_detector_matches_ultralytics_on_bus(published: dict[str, Path], converter: ModuleType, yoloe: Any) -> None:
+    """With person, bus and shoe in slots 0-2, Ultralytics' decode and NMS on the graph's heads give predict's
+    detections."""
+    torch = pytest.importorskip("torch")
+    from model_utils.onnx_graph import open_session
+    from ultralytics.utils import ASSETS, nms, ops
+    from ultralytics.utils.metrics import box_iou
+
+    images, image, embeddings = bus_inputs(yoloe)
+    yoloe.set_classes(BUS_CLASSES, embeddings)
+    # The graph takes a 640x640 letterbox; predict pads only to a multiple of the stride unless rect is off.
+    reference = yoloe.predict(ASSETS / "bus.jpg", rect=False, verbose=False)[0].boxes
+    arguments = yoloe.predictor.args
+    assert len(reference) >= 3
+
+    heads = open_session(published["detector"]).run(None, {"images": images, **prompt_slots(embeddings)})
+
+    # The predictor's NMS sees only the prompted classes: the decoded boxes and their scores.
     classes = len(BUS_CLASSES)
-    predictions = torch.from_numpy(np.concatenate([output0[:, : 4 + classes], output0[:, 4 + 80 :]], axis=1))
+    predictions = torch.from_numpy(converter.decode_heads(heads)[:, : 4 + classes].copy())
     (kept,) = nms.non_max_suppression(
         predictions,
         arguments.conf,
@@ -173,7 +261,7 @@ def test_detector_matches_ultralytics_on_bus(published: dict[str, Path], yoloe: 
         max_det=arguments.max_det,
         nc=classes,
     )
-    boxes = ops.scale_boxes(letterboxed.shape[:2], kept[:, :4].clone(), image.shape[:2])
+    boxes = ops.scale_boxes(images.shape[2:], kept[:, :4].clone(), image.shape[:2])
 
     assert len(kept) == len(reference)
     overlap = box_iou(reference.xyxy, boxes)
@@ -204,7 +292,7 @@ def test_source_must_be_the_pinned_checkpoint_text_tower_and_tokenizer(model_dir
 @pytest.mark.parametrize("case", ["valid", "opset", "order", "dtype", "shape"])
 def test_interface_check_rejects_another_interface(tmp_path: Path, converter: ModuleType, case: str) -> None:
     helper = onnx.helper
-    inputs, outputs = TEXT_ENCODER
+    inputs, outputs = converter.TEXT_ENCODER
     actual = {**inputs, **outputs}
     if case == "dtype":
         actual["token_ids"] = (onnx.TensorProto.INT32, [1, 77])
