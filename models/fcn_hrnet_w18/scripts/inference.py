@@ -21,6 +21,8 @@ class FcnHrnetW18:
 
     FRAME_WIDTH, FRAME_HEIGHT = 1280, 720
     NUM_CLASSES = 150
+    # Neat resizes images up to this wide and tall.
+    MAX_SOURCE_SIDE = 4096
 
     def __init__(
         self,
@@ -41,6 +43,9 @@ class FcnHrnetW18:
         for name, value in dimensions.items():
             if value < 1:
                 raise ValueError(f"{name} must be a positive integer, got {value!r}")
+        for name in ("max_frame_width", "max_frame_height"):
+            if dimensions[name] > self.MAX_SOURCE_SIDE:
+                raise ValueError(f"{name} must be at most {self.MAX_SOURCE_SIDE}, got {dimensions[name]!r}")
 
         mpk = self._find_mpk(Path(model_package_dir))
 
