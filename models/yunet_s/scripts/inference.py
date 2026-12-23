@@ -138,7 +138,9 @@ class YunetS:
             -(-side * self.INPUT_SIZE // longest) for side in (source_width, source_height)
         )
         left, top = (self.INPUT_SIZE - resized_width) // 2, (self.INPUT_SIZE - resized_height) // 2
-        faces = self.unletterbox(faces, self.INPUT_SIZE / longest, left, top)
+        # Rounding the shorter side up scales it slightly more than the longer one, so each axis has its own gain.
+        gain = (resized_width / source_width, resized_height / source_height)
+        faces = self.unletterbox(faces, gain, left, top)
 
         # Undo frame_tensor()'s shrink of a frame over MAX_SOURCE_SIDE on each axis.
         scale = np.array([width / source_width, height / source_height])
@@ -152,7 +154,12 @@ class YunetS:
 
     @classmethod
     def decode(cls, heads: Sequence[np.ndarray]) -> Faces:
-        """Decode the 12 channels-last head maps as FaceDetectorYN does, into faces in model-input pixels after NMS."""
+        """Decode the 12 channels-last head maps as FaceDetectorYN does, into faces in model-input pixels after NMS.
+
+        One difference: FaceDetectorYN truncates the boxes to whole pixels before NMS, and this NMS compares them
+        unrounded, so a face whose overlap with a better one is close to the NMS threshold can be kept or dropped
+        differently.
+        """
         if len(heads) != len(cls.HEADS) * len(cls.STRIDES):
             raise RuntimeError(f"expected {len(cls.HEADS) * len(cls.STRIDES)} head maps, got {len(heads)}")
 
@@ -191,8 +198,9 @@ class YunetS:
         return Faces(boxes[keep], scores[keep], landmarks[keep])
 
     @staticmethod
-    def unletterbox(faces: Faces, gain: float, left: int, top: int) -> Faces:
-        """Map faces from a letterbox that scaled the image by gain and padded it left and top, to image pixels."""
+    def unletterbox(faces: Faces, gain: float | tuple[float, float], left: int, top: int) -> Faces:
+        """Map faces from a letterbox that scaled the image by gain, one for both axes or (x, y), and padded it left
+        and top, to image pixels."""
         offset = np.array([left, top], dtype=np.float64)
         boxes = faces.boxes.astype(np.float64)
         boxes[:, :2] = (boxes[:, :2] - offset) / gain

@@ -170,8 +170,11 @@ def test_customer_command_prints_each_face_in_image_pixels(
 
 
 # Neat rounds the shorter side up: 297x401 fits at 474.01 pixels wide, so 475, with 82 columns of padding on the left
-# where rounding to nearest would leave 83.
-@pytest.mark.parametrize(("width", "height", "left", "top"), [(1024, 768, 0, 80), (297, 401, 82, 0)])
+# where rounding to nearest would leave 83, and the image scales by 475/297 across and 640/401 down.
+@pytest.mark.parametrize(
+    ("width", "height", "left", "top", "gain"),
+    [(1024, 768, 0, 80, (640 / 1024, 640 / 1024)), (297, 401, 82, 0, (475 / 297, 640 / 401))],
+)
 def test_faces_return_to_frame_pixels_through_neats_letterbox(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -180,17 +183,46 @@ def test_faces_return_to_frame_pixels_through_neats_letterbox(
     height: int,
     left: int,
     top: int,
+    gain: tuple[float, float],
 ) -> None:
     inference = load_script("inference")
     heads = _heads(inference.YunetN, {(8, 20 * 80 + 40): (0.9, [0.0, 0.0, np.log(4.0), np.log(4.0)])})
     monkeypatch.setattr(inference, "pyneat", _pyneat(lambda frame: heads))
     model = inference.YunetN(_package(tmp_path))
-    gain = 640 / max(width, height)
+    gain_x, gain_y = gain
 
     faces = model.faces([_Tensor(head) for head in heads], width, height)
 
-    np.testing.assert_allclose(faces.boxes, [[(304 - left) / gain, (144 - top) / gain, 32 / gain, 32 / gain]])
-    np.testing.assert_allclose(faces.landmarks, [[[(320 - left) / gain, (160 - top) / gain]] * 5])
+    np.testing.assert_allclose(faces.boxes, [[(304 - left) / gain_x, (144 - top) / gain_y, 32 / gain_x, 32 / gain_y]])
+    np.testing.assert_allclose(faces.landmarks, [[[(320 - left) / gain_x, (160 - top) / gain_y]] * 5])
+
+
+# Neat fits 1024x1365 at 481x640, 480.12 rounded up, with 79 columns of padding on the left. A face covering exactly
+# the resized image covers the whole frame; one gain of 640/1365 for both axes would make it 1025.9 pixels wide.
+@pytest.mark.parametrize(
+    ("width", "height", "box"),
+    [(1024, 1365, [79, 0, 481, 640]), (1365, 1024, [0, 79, 640, 481])],
+)
+def test_a_face_covering_neats_resized_image_returns_to_the_whole_frame(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    load_script: Callable[[str], ModuleType],
+    width: int,
+    height: int,
+    box: list[int],
+) -> None:
+    inference = load_script("inference")
+    left, top, box_width, box_height = box
+    # At stride 32, the face's centre falls in one cell, with the remainder as the offset within it.
+    column, row = divmod(left + box_width / 2, 32), divmod(top + box_height / 2, 32)
+    offsets = [column[1] / 32, row[1] / 32, np.log(box_width / 32), np.log(box_height / 32)]
+    heads = _heads(inference.YunetN, {(32, int(row[0]) * 20 + int(column[0])): (0.9, offsets)})
+    monkeypatch.setattr(inference, "pyneat", _pyneat(lambda frame: heads))
+    model = inference.YunetN(_package(tmp_path))
+
+    faces = model.faces([_Tensor(head) for head in heads], width, height)
+
+    np.testing.assert_allclose(faces.boxes, [[0, 0, width, height]], atol=1e-3)
 
 
 def test_a_frame_over_neats_source_limit_shrinks_first_and_faces_return_to_frame_pixels(
@@ -202,16 +234,17 @@ def test_a_frame_over_neats_source_limit_shrinks_first_and_faces_return_to_frame
     monkeypatch.setattr(inference, "pyneat", _pyneat(lambda frame: received.append(frame.shape) or heads))
     model = inference.YunetN(_package(tmp_path), max_frame_width=4096, max_frame_height=4096)
 
-    # A 1024x5541 WIDER FACE image halves to 512x2770, which Neat fits at 640/2770 with 260 columns of padding on the
+    # A 1024x5541 WIDER FACE image halves to 512x2770, which Neat fits at 119x640 with 260 columns of padding on the
     # left; the faces then scale back by 1024/512 across and 5541/2770 down.
     faces = model.infer(np.zeros((5541, 1024, 3), np.uint8))
 
     assert received == [(2770, 512, 3)]
-    gain, (scale_x, scale_y) = 640 / 2770, (1024 / 512, 5541 / 2770)
+    (gain_x, gain_y), (scale_x, scale_y) = (119 / 512, 640 / 2770), (1024 / 512, 5541 / 2770)
     np.testing.assert_allclose(
-        faces.boxes, [[(304 - 260) / gain * scale_x, 144 / gain * scale_y, 32 / gain * scale_x, 32 / gain * scale_y]]
+        faces.boxes,
+        [[(304 - 260) / gain_x * scale_x, 144 / gain_y * scale_y, 32 / gain_x * scale_x, 32 / gain_y * scale_y]],
     )
-    np.testing.assert_allclose(faces.landmarks, [[[(320 - 260) / gain * scale_x, 160 / gain * scale_y]] * 5])
+    np.testing.assert_allclose(faces.landmarks, [[[(320 - 260) / gain_x * scale_x, 160 / gain_y * scale_y]] * 5])
 
 
 def test_queued_predictions_match_synchronous_infer(
@@ -348,4 +381,6 @@ def test_baseline_scores_with_the_accuracy_evaluation(
 
 
 def test_accuracy_meets_its_expected_values(accuracy: dict[str, Any], model_dir: Path, build_profile: str) -> None:
+    scored = accuracy["datasets"]["wider-face-val"]
+    assert (scored["evaluated_samples"], scored["available_samples"]) == (3226, 3226)
     assert measured_shortfalls(model_dir, "accuracy", build_profile, accuracy) == []
