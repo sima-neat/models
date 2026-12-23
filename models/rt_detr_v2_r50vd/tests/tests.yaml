@@ -2,6 +2,7 @@ conversion:
   run_tests: true
 compile:
   run_tests: true
+# Modalix measurements from CI run 51206087588; shared regression limits apply.
 accuracy:
   run_tests: true
   expected:

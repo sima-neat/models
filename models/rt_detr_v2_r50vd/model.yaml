@@ -20,6 +20,7 @@ license:
 upstream:
   repository: https://huggingface.co/PekingU/rtdetr_v2_r50vd
   revision: 282494075698cab9faa1096ae26856890030c817
+  paper_url: https://arxiv.org/abs/2407.17140
 resources:
   license:
     # The checkpoint repository omits LICENSE. The RT-DETR authors' repository carries the Apache-2.0 text.
@@ -89,6 +90,25 @@ accuracy:
     size_bytes: 898368520
 performance: {}
 reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: coco-2017
+    split: val
+  conditions: FP32 ONNX Runtime, 5000 samples, 640x640 stretch, pixels scaled to [0, 1], top 300 of 8400 queries, top 300 box-class pairs, no threshold
+  metrics:
+    coco_map: 0.5339309477169886
+    coco_ap50: 0.7160448596071369
+    coco_ap75: 0.5743440432110307
+    coco_ap_small: 0.3603859395801066
+    coco_ap_medium: 0.578248472126984
+    coco_ap_large: 0.7089032678708295
+    coco_ar1: 0.3915864971435433
+    coco_ar10: 0.6593228685835864
+    coco_ar100: 0.725250871125042
+    coco_ar_small: 0.5640769439792169
+    coco_ar_medium: 0.7647645467141628
+    coco_ar_large: 0.8896031958823905
 - source: https://github.com/lyuwenyu/RT-DETR/blob/df2a96c8c3a098567a1149bf0248da6efe6d495d/rtdetrv2_pytorch/README.md
   dataset:
     id: coco-2017
