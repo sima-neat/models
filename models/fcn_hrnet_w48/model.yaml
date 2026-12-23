@@ -84,7 +84,7 @@ reference_metrics:
   script: scripts/baseline_accuracy.py
   dataset: {id: ade20k, split: val}
   conditions: FP32 ONNX Runtime, 2000 samples, 512x512 OpenCV bilinear stretch, ImageNet-normalized; single scale; logits interpolated bilinearly to 1280x720 before argmax, then nearest-neighbor to each label map
-  metrics: {miou: 0.4112}
+  metrics: {miou: 0.41118756194092926}
 - source: https://github.com/open-mmlab/mmsegmentation/blob/b040e147adfa027bbc071b624bedf0ae84dfc922/configs/hrnet/README.md
   dataset: {id: ade20k, split: val}
   conditions: 512x512 training crops, 160k iterations; evaluation resizes each image to fit 2048x512 keeping the aspect ratio; single scale
