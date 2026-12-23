@@ -16,7 +16,7 @@ One 640×640×3 (height, width, channel) BGR image with values from 0 to 255.
 
 Preprocessing:
 
-1. Resize with bilinear resampling so the longer side is 640, rounding the shorter side up to whole pixels.
+1. Shrink an image over 4096 px by the smallest whole factor that fits (area resampling), then resize with bilinear resampling so the longer side is 640, rounding the shorter side up to whole pixels.
 2. Center it on a 640×640 black (0, 0, 0) frame, with any odd padding pixel on the right or bottom.
 3. Keep the blue, green, red channel order and the 0 to 255 values.
 
@@ -37,7 +37,8 @@ Postprocessing:
 4. Landmark k is at ((dx_k + c) × s, (dy_k + r) × s).
 5. Keep the 5,000 highest-scoring faces whose score is above 0.3.
 6. Remove each box that overlaps a higher-scoring box by more than 0.45.
-7. Subtract the padding from every x and y, then divide all coordinates and sizes by the resize scale.
+7. Subtract the left and top padding, then scale x and width by image width / resized width, and y and height by image height / resized height.
+8. Undo any step 1 shrink the same way, with original over shrunk sizes.
 
 The landmarks come in this order: the person's right eye, left eye, nose tip, right mouth corner, and left mouth corner.
 

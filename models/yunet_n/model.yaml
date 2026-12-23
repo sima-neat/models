@@ -77,7 +77,7 @@ reference_metrics:
   script: scripts/baseline_accuracy.py
   dataset: {id: wider-face, split: val}
   conditions: FP32 ONNX Runtime, 3226 samples, each image letterboxed to 640x640 on the host, centered and zero-padded, BGR pixel values; FaceDetectorYN decode; score threshold 0.3, NMS IoU 0.45, top 5000
-  metrics: {widerface_ap_easy: 0.8973, widerface_ap_medium: 0.8649, widerface_ap_hard: 0.6809}
+  metrics: {widerface_ap_easy: 0.8972612107433559, widerface_ap_medium: 0.8648671338363371, widerface_ap_hard: 0.6809157906908985}
 - source: https://github.com/ShiqiYu/libfacedetection.train/blob/dca340aa082c71081a68d17db8e58b33a58a914b/README.md
   dataset: {id: wider-face, split: val}
   conditions: the released YuNet_n PyTorch checkpoint, each image at its own size (eval_widerface --mode origin); score threshold 0.02, NMS IoU 0.45, no limit on detections
