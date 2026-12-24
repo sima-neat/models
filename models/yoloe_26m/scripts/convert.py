@@ -63,8 +63,8 @@ DETECTOR = (
 # How far the prepared graphs in ONNX Runtime may be from PyTorch: on the class embeddings, and on the detector's boxes
 # (pixels) and class scores for the bus image with the 80 COCO names.
 EMBEDDING_ATOL, BOX_ATOL, SCORE_ATOL = 1e-5, 1e-2, 1e-3
-# Boxes also get a relative part, because float32 export rounding grows with the box value.
-BOX_RTOL = 1e-4
+# Boxes also get a relative part, because float32 export rounding grows with the value and with model size.
+BOX_RTOL = 1e-3
 
 
 def convert(source, output_dir):

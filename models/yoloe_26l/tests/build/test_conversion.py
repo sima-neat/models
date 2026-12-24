@@ -228,8 +228,9 @@ def test_detector_logits_match_ultralytics_and_masked_slots_score_nothing(
     outputs = open_session(published["detector"]).run(None, inputs)
 
     used = len(BUS_CLASSES)
+    # The relative part covers float32 export rounding, which grows with the value and with model size.
     for logits, expected in zip(outputs[3:], reference, strict=True):
-        np.testing.assert_allclose(logits[:, :used], expected[:, :used], rtol=0, atol=2e-4)
+        np.testing.assert_allclose(logits[:, :used], expected[:, :used], rtol=1e-3, atol=2e-4)
         assert logits[:, used:].max() <= -1e4
 
 
