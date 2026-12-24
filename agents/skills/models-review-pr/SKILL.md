@@ -322,7 +322,7 @@ the introduction says, and check the change against every requirement they state
   for every changed model, over the whole file and before its helpers. In **Shape**, name the
   scripts you read and each function, or part of one, that shows no SiMa step or model decision,
   or state that none remains. Report each one as a finding with the file it belongs in. Report as
-  a blocker any file under `scripts/` outside the
+  a blocker any file the change adds under `scripts/` outside the
   [allowed files](../models-write-scripts/references/helpers.md#allowed-files), and any new entry in
   the test's list of older ones. Check each file against
   [model scripts](../../references/architecture.md#model-scripts),

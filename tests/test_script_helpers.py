@@ -74,16 +74,17 @@ def documented_scripts() -> set[str]:
 
 def undocumented_scripts(models: Path) -> dict[str, set[str]]:
     """Each model's files under scripts/ that the documentation does not list."""
-    allowed = documented_scripts() | {"utils/__init__.py"}
+    allowed = documented_scripts()
     found = {}
     for scripts in sorted(models.glob("*/scripts")):
         files = {
             path.relative_to(scripts).as_posix()
             for path in scripts.rglob("*")
-            if path.is_file() and "__pycache__" not in path.parts and path.name != ".DS_Store"
+            if (path.is_file() or path.is_symlink()) and "__pycache__" not in path.parts and path.name != ".DS_Store"
         }
-        # The listing allows config.py for a LLiMa model, which compiles with compile.sh.
-        extra = files - (allowed if "compile.sh" in files else allowed - {"config.py"})
+        # config.py holds the settings of a LLiMa recipe that has no compile.py.
+        settings_only = "compile.sh" in files and "compile.py" not in files
+        extra = files - (allowed if settings_only else allowed - {"config.py"})
         if extra:
             found[scripts.parent.name] = extra
     return found
@@ -98,6 +99,15 @@ def test_an_undocumented_script_is_reported(tmp_path: Path, name: str) -> None:
     write_scripts(tmp_path / "detector", {**HELPER_FILES, "compile.py": "", "requirements-convert.txt": "", name: ""})
 
     assert undocumented_scripts(tmp_path) == {"detector": {name}}
+
+
+def test_a_linked_folder_and_a_second_llima_module_are_reported(tmp_path: Path) -> None:
+    write_scripts(tmp_path / "models/llm", {"compile.sh": "", "config.py": ""})
+    write_scripts(tmp_path / "models/speech", {"compile.sh": "", "compile.py": "", "config.py": ""})
+    write_scripts(tmp_path / "models/linked", {"compile.py": ""})
+    (tmp_path / "models/linked/scripts/lib").symlink_to(tmp_path)
+
+    assert undocumented_scripts(tmp_path / "models") == {"linked": {"lib"}, "speech": {"config.py"}}
 
 
 def holds_only_a_docstring(path: Path) -> bool:

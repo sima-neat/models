@@ -155,7 +155,7 @@ boundaries keep a change from rerunning stages it does not affect:
   calibration code during conversion. YOLO26n also uses it to read accuracy inputs.
   Each consumer fingerprints the code it runs.
 - **Helpers stay with their stage.** Follow the [ownership table](helpers.md#stage-ownership).
-  Test isolation before extracting a helper. Keep other nested exporter assets in conversion.
+  Test isolation before extracting a helper.
 
 ## Host imports stay compiler-free
 

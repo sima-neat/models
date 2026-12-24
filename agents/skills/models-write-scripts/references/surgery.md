@@ -31,8 +31,9 @@ runtime constants on the standalone inference class and test that they agree wit
 `surgery.py`, `model_utils.onnx_graph`, and `utils/surgery_helpers.py` stay 100% free of
 `afe` and `sima_utils`.
 
-The pipeline never runs `surgery.py` as a script. The one exception is a maintenance command that
-regenerates a committed file, with the command and checksums in its docstring:
+The pipeline never runs `surgery.py` as a script. Two older models keep a maintenance command that
+regenerates a committed file. Do not copy them, because a new model may not add such a file
+([allowed files](helpers.md#allowed-files)):
 [CLIP ViT-B/16](../../../../models/clip_vit_b_16/scripts/surgery.py) writes `text_probe.npz`
 and [SigLIP 2](../../../../models/siglip2_vit_b_16/scripts/surgery.py) writes
 `text_encoder_check.npz`.

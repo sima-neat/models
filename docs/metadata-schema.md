@@ -48,7 +48,8 @@ models/<model-id>/
   README.md
   hero.png      1200x480 catalog card image
   scripts/      convert.py, compile.py (or compile.sh for LLiMa), inference.py, performance.py,
-                accuracy.py, baseline_accuracy.py, and helpers, as the model needs them
+                accuracy.py, baseline_accuracy.py, and the other files that
+                "Create the directory" in adding-a-model.md lists, as the model needs them
   tests/        tests.yaml and the model's stage tests
 ```
 

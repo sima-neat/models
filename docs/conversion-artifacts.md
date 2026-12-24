@@ -215,11 +215,11 @@ converted files:
 - `scripts/convert.py`, or a module that `convert.py` imports from `scripts/`,
   such as `surgery.py`, `utils/surgery_helpers.py` or `utils/convert_helpers.py`, directly or through
   another such module
-- any other file directly in `scripts/` that is not a `.py` file, such as
-  `requirements-convert.txt` or an exporter patch
+- `scripts/requirements-convert.txt` or `scripts/requirements-convert-nodeps.txt`
 - `tools/model_utils/convert.py` for recipes that import it
-- nested exporter files and assets under `scripts/`. Other stages’ helpers and the
-  empty `utils/__init__.py` stay outside conversion.
+- a data file that an older model still keeps under `scripts/`. New models
+  [add none](adding-a-model.md#2-create-the-directory). Other stages’ helpers and
+  the empty `utils/__init__.py` stay outside conversion.
 - the ONNX opset, `onnx.opset` in `deps/manifest.json`, which changes every
   conversion-backed model at once
 - the model ID, which is its folder name: a renamed or copied model folder has
