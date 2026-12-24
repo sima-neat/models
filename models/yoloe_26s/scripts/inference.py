@@ -86,7 +86,8 @@ class Yoloe26s:
         options = pyneat.ModelOptions()
         options.preprocess.kind = pyneat.InputKind.Tensor
 
-        # Class-wise NMS on the one-to-many head, as Ultralytics predicts with YOLOE-26.
+        # Class-wise NMS on the one-to-many head, as Ultralytics validates YOLOE-26. Its predict suppresses across
+        # classes at IoU 0.5 instead, which BoxDecode cannot: it has no class-agnostic NMS.
         options.decode_type = pyneat.BoxDecodeType.YoloV26
         options.num_classes = self.PROMPT_SLOTS
         options.top_k = self.top_k
