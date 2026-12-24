@@ -56,7 +56,7 @@ depends on.
 - Each file under `models/<id>/scripts/` is an input of the stages that run it, as
   [model scripts](references/architecture.md#model-scripts) lists: `surgery.py`,
   `calibration.py`, `quantize.py`, `compile.py` and compile helpers are compile inputs, and a
-  helper under `scripts/utils/` is an input of its own stage only. The optional
+  helper under `scripts/utils/` is an input of its own stage only.
   `utils/surgery_helpers.py` reruns the same stages as `surgery.py`. Editing a comment in a
   compile input recompiles and then remeasures the model. Before moving code between files,
   list every stage that imports it, because `calibration.py` can feed a conversion check,
@@ -249,7 +249,7 @@ later or never. Apply them while you write.
   benchmark's own helper under `scripts/utils/`.** Reuse `tools/model_report/accuracy.py`,
   `tools/model_report/performance.py`, and
   `frame.load_frame` for generic CLI, `--mpk`, 720p frame loading, queue, prefetch, progress, and
-  report plumbing, and pack remaining task- or pipeline-specific mechanics into optional
+  report plumbing, and move the remaining task- or pipeline-specific mechanics to
   `scripts/utils/accuracy_helpers.py` or `scripts/utils/performance_helpers.py` so the stage script
   keeps `subset.sample`, the evaluation protocol, `Model.benchmark()`, clocks, and
   `TelemetryMonitor` crisp and visible. Board-only code in a compile-stage module

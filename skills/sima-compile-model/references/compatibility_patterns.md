@@ -69,12 +69,13 @@ with the rewrite it compiles to one MLA segment.
 
 Apply it only when:
 
-- the `pads` input is a constant initializer
-- the Pad has no `constant_value` input and no attribute other than
-  `mode` set to `constant`, so it pads with zeros
-- every pad is zero except the end of axis 1 of an NCHW tensor
+- the input is a floating-point 4D NCHW tensor with a static channel dimension `C`
+- the Pad has exactly two inputs (`data` and a constant `pads` initializer),
+  with neither `constant_value` nor an opset-18 `axes` input, and no attribute
+  other than `mode` set to `constant`, so it pads with zeros
+- every pad is zero except the end of axis 1
 
 Find each Pad by its tensor name, not by this shape, so an upstream change that
 moves a Pad fails the check. Validate the rewrite in ONNX Runtime on several
-random inputs: it only copies values and appends zeros, so the outputs should
-match exactly.
+random inputs: it only copies values and appends zeros, so the outputs match
+within floating-point rounding (typically exact on CPU).

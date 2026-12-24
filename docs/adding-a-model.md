@@ -965,8 +965,8 @@ checkpoint and output arguments; `compile.sh` must pass them to `llima-compile`.
 Keep these values in `model.yaml` rather than duplicating them in the recipe.
 
 The recipe takes two positional paths followed by compiler options and only
-compiles. Put supporting Python code in an adjacent `compile.py`, and settings
-alone in `config.py`.
+compiles. Put supporting Python code in an adjacent `compile.py`, or settings
+alone in `config.py` when there is no `compile.py`.
 The shared runner writes a direct reproduction command with download instructions
 and the resolved graph arguments, alongside those Python files. Reproduction
 defaults to four processes; CI keeps the recipe's process count. The Qwen recipe

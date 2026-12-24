@@ -107,7 +107,8 @@ models/<model-id>/
     performance.py                # performance stage, when model.yaml declares performance
     accuracy.py                   # accuracy stage, when model.yaml declares accuracy
     baseline_accuracy.py          # with accuracy.py: scores the source model on a host
-    utils/                        # only the helpers this model needs
+    utils/                        # support code of the scripts above
+      __init__.py                 #   docstring only, present with any helper
       convert_helpers.py          #   used only by conversion
       surgery_helpers.py          #   used only by surgery.py
       compile_helpers.py          #   used by compile.py, quantize.py, calibration.py
@@ -116,7 +117,7 @@ models/<model-id>/
   tests/                          # the model's tests
 ```
 
-Use only the files a model needs. Put every model-specific setting in
+Use only the files a model needs, and add no other file under `scripts/`. Put every model-specific setting in
 `model.yaml`, not in separate configuration files. Keep board-only code inside
 `inference.py`, `performance.py`, or `accuracy.py`.
 
@@ -140,29 +141,29 @@ Code that several models share the same way lives in the Models repository's
   (`compare_with_onnx`, `write_fidelity_report`, `fidelity_report`,
   `measure_fidelity`).
 
-A model's `scripts/utils/` holds only the model-specific
-support mechanics that `tools/model_utils/` does not cover (such as checkpoint
-config checks, custom ONNX matchers, custom manifest audits, multi-component
-handoff, or benchmark CLI, dataset I/O, queue, runner, and report plumbing).
-Never create a trivial forwarding wrapper around `tools/model_utils/`, delete
-`scripts/utils/__init__.py` when no stage helper remains, keep `afe` and
-`sima_utils` (and `.quantize()`, `.compile()`, `.execute()`) out of
-`scripts/utils/`, keep `calibration.py`, `PIL`, `onnxsim`, and `onnxruntime`
-out of top-level imports in `quantize.py`, `utils/compile_helpers.py`, and
-`tools/model_utils/onnx_graph.py`, and keep `inference.py` standalone with no
-`tools/` or `utils/` imports. Keep the SiMa workflow and decisions visible in
-the stage scripts. Each size of a family keeps its own copy of its scripts and
-helpers so you can read or change one size without the others.
+A model's `scripts/utils/` holds the model-specific support mechanics that
+`tools/model_utils/`, `tools/model_report/`, and `tools/model_inputs/` do not
+cover (such as checkpoint config checks, custom ONNX matchers, custom manifest
+audits, multi-component handoff, task-specific dataset parsers, format
+conversion, or dependent runner threads). Never create a trivial forwarding
+wrapper around shared utilities, delete `scripts/utils/__init__.py` when no
+stage helper remains, keep `afe` and `sima_utils` (and `.quantize()`,
+`.compile()`, `.execute()`) out of `scripts/utils/`, keep `calibration.py`,
+`PIL`, `onnxsim`, and `onnxruntime` out of top-level imports in `quantize.py`,
+`utils/compile_helpers.py`, and `tools/model_utils/onnx_graph.py`, and keep
+`inference.py` standalone with no `tools/` or `utils/` imports. Keep the SiMa
+workflow and decisions visible in the stage scripts. Each size of a family keeps
+its own copy of its scripts and helpers so you can read or change one size
+without the others.
 
-Each stage tracks its inputs. Conversion code and optional
-`convert_helpers.py` are conversion inputs. `surgery.py` and optional
-`surgery_helpers.py` are conversion and compile inputs. `compile.py`,
-`quantize.py`, `calibration.py` and optional `compile_helpers.py` are compile
-inputs, and `calibration.py` is also an input to any conversion or benchmark
-that imports it. `tools/model_utils/onnx_graph.py` is hashed import-scoped in
-both conversion and ONNX compile fingerprints, so editing it reruns only the
-conversions and ONNX compiles that import it, never LLiMa or Whisper.
-`inference.py` is an input to the benchmarks that import it, and each
+Each stage tracks its inputs. Conversion code and `convert_helpers.py` are
+conversion inputs. `surgery.py` and `surgery_helpers.py` are conversion and
+compile inputs. `compile.py`, `quantize.py`, `calibration.py` and
+`compile_helpers.py` are compile inputs, and `calibration.py` is also an input to
+any conversion or benchmark that imports it. `tools/model_utils/onnx_graph.py` is
+hashed import-scoped in both conversion and ONNX compile fingerprints, so editing
+it reruns only the conversions and ONNX compiles that import it, never LLiMa or
+Whisper. `inference.py` is an input to the benchmarks that import it, and each
 benchmark's own helper is an input to that benchmark only. So never import
 `inference.py`, `accuracy_helpers.py` or `performance_helpers.py` from
 conversion or compilation code.
@@ -565,7 +566,7 @@ and `run_in_subprocess` come from `model_utils.compile`. Standard float32
 single-MLA MPKs call `audit_float32_single_mla_mpk` directly from `compile.py`
 with their input and output shapes (defaulting to `output_kernel="pass_through"`),
 accepting one ELF and one MLA plugin, no host plugin and no shared object, and
-the exact float32 interface and terminal kernel. Reserve optional
+the exact float32 interface and terminal kernel. Reserve
 `scripts/utils/compile_helpers.py` for non-float32 byte tables, custom manifest
 layouts inspected with `read_mpk_manifest`, multi-component handoff, custom
 fidelity pairing, or model-specific precision-hint helpers.
@@ -604,8 +605,8 @@ derives the invocation from `--build-profile`. The recipe does this:
   named BF16 regions, `require_mixed_precision`, and `quantize_cpu_graph`,
   `calibration.py` holds preprocessing and sample selection, and `compile.py`
   holds direct AFE calls and calls to shared `measure_fidelity`,
-  `audit_float32_single_mla_mpk`, and `run_in_subprocess`. Optional
-  `utils/compile_helpers.py` holds only model-specific support mechanics beyond
+  `audit_float32_single_mla_mpk`, and `run_in_subprocess`.
+  `utils/compile_helpers.py` holds the model-specific support mechanics beyond
   `tools/model_utils/` without any compiler import or AFE method call.
 - `numerical_fidelity` lists every output. When one output packs values of
   different scales, such as pixel coordinates beside logits, its cosine follows
