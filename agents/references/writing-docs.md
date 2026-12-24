@@ -70,6 +70,17 @@ Headings stop at H3.
   account identifiers, and internal host names a reader outside the team cannot reach. A pull
   request description keeps the issue line its skill requires.
 
+## What a reviewer judges
+
+No test can decide these. Read the changed page as its reader would, then report each one that
+fails with the sentence that causes it:
+
+- A reader with no other context finishes the task without guessing.
+- Every added sentence changes what the reader does or decides. Delete one that restates the
+  heading, praises the feature, or announces what comes next.
+- No fact repeats one on another page. Link to that page.
+- A limit or a warning comes before the step it affects, not after it.
+
 ## Before a page merges
 
 1. Check every command, flag, file name, and value against current source.

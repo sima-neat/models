@@ -82,11 +82,23 @@ permit its own exception. Judge each rule edit itself in step 7 on its evidence.
    a package version, option, or setting moves a result is also such a lesson. For skill
    edits, check [how the revised skill guides the task](../../rules.md#updating-a-skill). For
    each rule the change edits, name the evidence for the new text or report it as unsupported.
-8. Open the review with the two required verdicts, then list [Findings](#findings):
+8. Open the review with the three required verdicts, then list [Findings](#findings):
    - **Shape:** whether the change follows `rules.md`, `coding-style.md`, `change-map.md`, and
      the applicable script and test specifications.
    - **Rule, skill, and knowledge updates:** the file and the text to add or correct, or
      `none` with the reason.
+   - **Fit and risk:** three sentences. Say whether the change belongs in the repository in
+     this form, or what simpler form solves the same problem. Say what it could break, and for
+     whom. End with `Owner: look closely`, naming the lines and the question to settle, or
+     `Owner: routine`. This is your judgment, not a checklist. Changes that usually need a
+     close look:
+     - it reruns models it is not about
+     - it changes what customers see or download, or a license
+     - it changes which samples a dataset scores, the calibration, or how a score is computed
+     - it changes permissions, credentials, or runners
+     - it adds a shared tool or a pattern other models will copy
+     - it disables a test, or changes a baseline or an expected value
+     - it changes a rule or the acceptance bar
 
 ## Owners
 
@@ -380,7 +392,8 @@ the introduction says, and check the change against every requirement they state
   metric direction. Check that the standalone test calls `inference.main()` and checks
   the customer's result. Host tests in disabled stage files or behind stage-output
   fixtures will miss the ordinary test run. Flag test-only code in customer scripts.
-  Request another test only for a concrete model, package, measurement or browser
+  A bug fix adds a test that fails without it, or says why no test can catch it.
+  Otherwise request another test only for a concrete model, package, measurement or browser
   failure the current checks miss. For [accuracy scheduling](../models-write-tests/references/model-tests.md#accuracy-scheduling),
   check whether the score covers the right predictions. Avoid prescribing runner
   options, method calls or one recovery test per variant.
@@ -393,9 +406,9 @@ the introduction says, and check the change against every requirement they state
 - **README, public guides, and graph.** The README follows
   [model README](../../../docs/model-readme.md). Its Inputs, Between the components, and
   Outputs match the surgery constants, application decoding, and any separate reference
-  decoder, and explain any differences. Public docs follow
-  [`writing-docs.md`](../../references/writing-docs.md) so a new reader can follow each
-  changed path without guessing. The description's graph follows
+  decoder, and explain any differences. Judge each changed public page by
+  [what makes a page worth reading](../../references/writing-docs.md#what-a-reviewer-judges).
+  The description's graph follows
   [`flowgraph.md`](../../references/flowgraph.md) and matches the components and `pipeline` in
   `model.yaml`.
 - **Structure.** Every `change-map.md` row the change touches is complete in the same commit,

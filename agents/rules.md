@@ -559,6 +559,7 @@ Every pull request feeds what its work taught back into the file that owns the t
 
   | The lesson is about | It goes in |
   |---|---|
+  | A mistake a test can catch, with one right answer and no correct change it would reject | a test under `tests/`, or in `website/scripts/portal-checks.mjs` for a browser page, in place of a rule |
   | A graph surgery pattern, an operator fact, or a quantization or compile option | `skills/sima-compile-model/references/` |
   | A way to measure performance or accuracy | `skills/sima-benchmark-model/` |
   | Python readability across scripts, tests and tooling | [coding-style.md](coding-style.md) |

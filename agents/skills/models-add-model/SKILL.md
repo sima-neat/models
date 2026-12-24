@@ -115,6 +115,8 @@ Read the [acceptance bar](../../references/verification.md#the-acceptance-bar) a
    - For an ONNX model, run `baseline_accuracy.py` on the verified conversion output or
      pinned graph, review its `reference.json` and `reference-metrics.yaml`, and copy the
      entry into `reference_metrics` ([baseline](../../../docs/local-accuracy-development.md#baseline)).
+     When the script needs a GPU, dispatch the
+     [reference accuracy workflow](../../references/ci-flow.md#reference-accuracy).
      It is the model's only reference for the model browser and the 8% check; a published
      score never replaces it. Take `tests/tests.yaml` values from the DevKit reports.
 

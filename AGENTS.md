@@ -131,14 +131,14 @@ plans](agents/references/branch-catalogs.md#which-models-a-push-plans)).
 ## Code Review Rules
 
 Every review, the automatic one included, follows
-[`models-review-pr`](agents/skills/models-review-pr/SKILL.md) and opens with two verdicts:
+[`models-review-pr`](agents/skills/models-review-pr/SKILL.md) and opens with three verdicts:
 
-1. **Shape:** whether the change follows [agents/rules.md](agents/rules.md),
-   [agents/coding-style.md](agents/coding-style.md), and
-   [agents/change-map.md](agents/change-map.md), including the applicable script and test guides.
-2. **Rule, skill, and knowledge updates:** the text the change should add or correct, as
-   [where a lesson goes](agents/rules.md#where-a-lesson-goes) defines, or
-   `Rule, skill, and knowledge updates: none` with the reason.
+1. **Shape:** whether the change follows [agents/rules.md](agents/rules.md), [agents/coding-style.md](agents/coding-style.md),
+   [agents/change-map.md](agents/change-map.md), and the applicable script and test guides.
+2. **Rule, skill, and knowledge updates:** the text to add or correct, as
+   [where a lesson goes](agents/rules.md#where-a-lesson-goes) defines, or `none` with the reason.
+3. **Fit and risk:** whether the change belongs in the repository in this form, what it could
+   break, and whether a code owner should look closely.
 
 Report each of these as P1, because the next agent acts on the stale text:
 

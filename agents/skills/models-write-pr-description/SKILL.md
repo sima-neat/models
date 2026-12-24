@@ -84,7 +84,9 @@ how it meets that need. Say what changed only where the reason does not already 
 - **Paper:** [<title>](<`upstream.paper_url`>) | none. <Where you looked, and why nothing there counts.>
 - **License:** <spdx>, redistribution <allowed, restricted, prohibited, or unknown>, <downloadable or not available for download>. <Which license file ships in the package and where it is pinned, or why none ships. For weights SiMa.ai fine-tuned, also the `NOTICE` and `CREDITS.md` files.>
 - **Components:** <each component in run order, where it runs, and the host step between them>
+- **Conversion:** <the run or pull request that published it, or unchanged>
 - **Surgery:** <each rewrite and why the compiler or the MLA needs it, or none>
+- **Numerical fidelity:** <each build's worst output: its metric, value, and limit, or none declared>
 - **Compile:** <weights, activations, and calibration per build profile, and each compiler option away from its default with its reason>
 - **Variants:** <each build profile and what sets it apart. A commented-out profile with its reason.>
 - **Accuracy:** <dataset and split scored>, judged against <the baseline | the published score (not ONNX) | no reference>. <For a baseline, its command and reviewed `reference-metrics.yaml`.> Published score, as a diagnostic, from [<page>](<pinned source URL>), measured at <its conditions>. <Whether the source model reports its score on this dataset.>
@@ -175,6 +177,8 @@ its line.
 | Variants | `build_profiles` in `model.yaml`, each with the parameters that differ from the others, and each commented-out profile with the reason in its comment |
 | Accuracy | the model's first `accuracy` dataset and its split. The published score's page and conditions are the `source` and `conditions` of its `reference_metrics` entry ([reference metrics](../../../docs/metadata-schema.md#reference-metrics)). The reference is the baseline when `reference_metrics` declares one for that dataset; otherwise an ONNX model has none and another format uses the published score ([comment out a variant far below its reference score](../../../docs/adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)). Compare the dataset with the one the source's paper or model card reports its score on, and say so when they differ |
 | Other changes | each changed file outside `models/`, from the diff |
+| Conversion | the **Vulcan Model Convert** run or the pull request that published the files `conversion.outputs` lists ([publish a conversion](../../../docs/conversion-artifacts.md#publish-a-conversion)). `unchanged` when the conversion fingerprint is the target branch's |
+| Numerical fidelity | the compile's comparison of the build's outputs with ONNX, from its `numerical-fidelity.json`, against the limits `numerical_fidelity` in `model.yaml` declares |
 | Surgery | the rewrites `prepare_model` in `surgery.py` runs, each with the purpose its docstring or comment states |
 | Components | `components` and `pipeline` in `model.yaml`. Trace host steps in the scripts that run them, including `inference.py` when present, and note under the flowgraph which steps timing covers and which CPU steps it leaves out. |
 | Compile | each component's `parameters` in the build profile and the quantization configuration `quantization_config` in `quantize.py` builds from them, the regions `apply_mixed_precision` marks for that profile, and the profile's `calibration_dataset` |
