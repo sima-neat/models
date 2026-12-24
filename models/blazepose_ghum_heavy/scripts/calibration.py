@@ -7,18 +7,20 @@ application in model.yaml's example_app crops 1.65 times its person boxes too.
 
 from __future__ import annotations
 
+import json
 import random
 from collections.abc import Sequence
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import numpy as np
-from people import labelled_people, person_images
+from model_inputs.images import image_names, read_images
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 INPUT_SIZE = 256
 ROI_SCALE = 1.65
 # Calibration draws only from cal2017, so no scored val2017 person calibrates the model.
 CALIBRATION_SPLIT = "cal2017"
+KEYPOINT_ANNOTATIONS = f"person_keypoints_{CALIBRATION_SPLIT}.json"
 CALIBRATION_SEED = 20260930
 
 
@@ -29,7 +31,7 @@ def prepare_calibration_data(dataset: Path, count: int) -> np.ndarray:
 
 def calibration_people(dataset: Path, count: int) -> list[dict]:
     """A seeded sample of the labelled cal2017 people."""
-    people = labelled_people(dataset, CALIBRATION_SPLIT)
+    people = labelled_people(dataset)
     if count < 1 or len(people) < count:
         raise ValueError(
             f"cannot select {count} calibration people from {len(people)} labelled {CALIBRATION_SPLIT} people"
@@ -49,7 +51,7 @@ def fidelity_samples(dataset: Path) -> np.ndarray:
 
 def fidelity_people(dataset: Path, seed: int, offset: int, count: int) -> list[dict]:
     """count labelled cal2017 people from offset in a seeded order, as model.yaml's numerical_fidelity selects."""
-    people = labelled_people(dataset, CALIBRATION_SPLIT)
+    people = labelled_people(dataset)
     if offset + count > len(people):
         raise ValueError(
             f"the selection needs {offset + count} people, and {dataset} labels {len(people)} in {CALIBRATION_SPLIT}"
@@ -58,14 +60,34 @@ def fidelity_people(dataset: Path, seed: int, offset: int, count: int) -> list[d
     return people[offset : offset + count]
 
 
+def labelled_people(dataset: Path) -> list[dict]:
+    """The non-crowd cal2017 people with labelled keypoints, in annotation order, each with its image's file_name."""
+    # image_names and read_images find files by suffix, so they read the annotations as they do the images.
+    annotations = [
+        name for name in image_names(dataset, (".json",)) if PurePosixPath(name).name == KEYPOINT_ANNOTATIONS
+    ]
+    if not annotations:
+        raise ValueError(f"{dataset} has no {KEYPOINT_ANNOTATIONS}")
+    coco = json.loads(read_images(dataset, annotations[:1])[annotations[0]])
+
+    files = {image["id"]: image["file_name"] for image in coco["images"]}
+    return [
+        {**person, "file_name": files[person["image_id"]]}
+        for person in coco["annotations"]
+        if person["num_keypoints"] and not person["iscrowd"]
+    ]
+
+
 def person_crops(dataset: Path, people: list[dict]) -> np.ndarray:
     """Each person cropped from its cal2017 image as the model is fed, as one NHWC float32 batch."""
-    images = person_images(dataset, CALIBRATION_SPLIT, people)
+    names = [PurePosixPath(name) for name in image_names(dataset, (".jpg",))]
+    paths = {name.name: str(name) for name in names if name.parent.name == CALIBRATION_SPLIT}
+    missing = sorted({person["file_name"] for person in people} - paths.keys())
+    if missing:
+        raise ValueError(f"{dataset} lacks {CALIBRATION_SPLIT} images {missing}")
+    images = read_images(dataset, {paths[person["file_name"]] for person in people})
     return np.stack(
-        [
-            crop(decode_image(content), *crop_square(person["bbox"]))
-            for content, person in zip(images, people, strict=True)
-        ]
+        [crop(decode_image(images[paths[person["file_name"]]]), *crop_square(person["bbox"])) for person in people]
     )
 
 
