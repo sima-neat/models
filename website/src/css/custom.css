@@ -491,6 +491,11 @@ html.developer-center-shell-enabled .navbar-sidebar { top: 112px; height: calc(1
   font-size: 0.9rem;
 }
 
+/* Where the text column is narrow, a wide table scrolls inside itself, as Infima's default does. */
+@media (max-width: 1200px) {
+  .theme-doc-markdown table { display: block; }
+}
+
 .theme-doc-markdown th,
 .theme-doc-markdown td {
   border-color: var(--portal-line);

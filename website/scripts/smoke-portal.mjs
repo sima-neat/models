@@ -2,6 +2,7 @@
 // when a page does not start: a module or stylesheet that does not load, an
 // uncaught error, a console error, or a page that never renders its content.
 import {execFileSync} from 'node:child_process';
+import {readdirSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {chromium} from 'playwright';
@@ -635,6 +636,73 @@ async function checkLicensedDownloads(browser, base) {
   }
 }
 
+// An LLM ships as a folder, so its dialog hands over the sima-cli command and starts no browser download.
+async function checkFolderDownload(browser, url) {
+  const context = await browser.newContext({permissions: ['clipboard-read', 'clipboard-write']});
+  const page = await context.newPage();
+  let downloads = 0;
+  page.on('download', () => { downloads += 1; });
+  try {
+    await page.goto(url.href);
+    const open = page.locator('.download-action', {hasText: 'Download folder'});
+    const dialog = page.locator('#download-dialog');
+    await open.click();
+    await dialog.getByRole('heading', {name: 'Download model folder', exact: true}).waitFor();
+    const command = await dialog.locator('dd > code').last().innerText();
+    const [model, variant] = ['model', 'variant'].map(name => url.searchParams.get(name));
+    if (!command.startsWith(`sima-cli models download --id ${model} --variant ${variant}`)) throw new Error(`the folder dialog shows the command "${command}"`);
+    await dialog.getByRole('button', {name: 'Copy CLI command', exact: true}).click();
+    await page.getByText('Copied to clipboard.', {exact: true}).waitFor();
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    if (copied !== command) throw new Error(`the dialog shows "${command}" and copies "${copied}"`);
+    await dialog.getByRole('button', {name: 'Cancel', exact: true}).click();
+    if (await dialog.isVisible()) throw new Error('Cancel left the download dialog open');
+    if (downloads) throw new Error('a model folder started a browser download');
+    console.log(`ok  Folder download · ${model}`);
+  } finally { await context.close(); }
+}
+
+// Compare opens with the model page the reader came from.
+async function checkCompareFromModel(browser, url) {
+  const page = await browser.newPage();
+  try {
+    await page.goto(url.href);
+    await page.locator('.detail-title').waitFor();
+    await page.locator('#nav-compare').click();
+    await page.locator('.compare-table').waitFor();
+    const picked = new URL(page.url()).searchParams.getAll('build');
+    const expected = `${url.searchParams.get('model')}.${url.searchParams.get('variant')}`;
+    if (picked.length !== 1 || picked[0] !== expected) throw new Error(`Compare opened with ${picked.join(', ') || 'no model'}, expected ${expected}`);
+    if (await page.locator('.compare-table thead th').count() !== 1) throw new Error('Compare does not show the model the reader came from');
+    console.log('ok  Compare from a model page');
+  } finally { await page.close(); }
+}
+
+// Every guide fits a phone, and the width where the sidebar leaves the text column narrowest.
+async function checkGuideLayouts(browser, base) {
+  const guides = readdirSync(join(repository, 'docs')).filter(name => name.endsWith('.md'))
+    .map(name => name === 'README.md' ? '' : `${name.slice(0, -3)}/`);
+  // A guide loads its files from the path it is deployed under, and the preview serves the portal at the root.
+  const deployed = `/${process.env.DOCS_BASE_URL?.trim() || ''}/`.replace(/\/+/g, '/');
+  for (const width of [390, 1024]) {
+    const page = await browser.newPage({viewport: {width, height: 1000}});
+    await page.route(url => url.origin === base.origin && url.pathname.startsWith(deployed), (route, request) => {
+      const url = new URL(request.url());
+      url.pathname = `/${url.pathname.slice(deployed.length)}`;
+      return route.continue({url: url.href});
+    });
+    try {
+      for (const guide of guides) {
+        const response = await page.goto(new URL(`${deployed}docs/${guide}`, base).href);
+        if (!response.ok()) throw new Error(`docs/${guide} answered ${response.status()}`);
+        const problems = await layoutProblems(page);
+        if (problems.length) throw new Error(`docs/${guide} at ${width}px: ${problems.join('; ')}`);
+      }
+      console.log(`ok  Guide layouts · ${guides.length} guides at ${width}px`);
+    } finally { await page.close(); }
+  }
+}
+
 // The accuracy table holds what model.yaml and datasets/ declare: one dataset, then several that report different metrics.
 async function checkDeclaredAccuracy(browser, base) {
   const models = ['resnet_50', 'nemotron_3_5_asr_streaming_0_6b_320ms'];
@@ -715,6 +783,9 @@ try {
     await checkTaskComparison(browser, variantUrl);
     await checkGenerativeBenchmark(browser, new URL('/?model=qwen3_5_0_8b&variant=w4a16', variantUrl));
     await checkLicensedDownloads(browser, variantUrl);
+    await checkFolderDownload(browser, new URL('/?model=qwen3_5_0_8b&variant=w4a16', variantUrl));
+    await checkCompareFromModel(browser, variantUrl);
+    await checkGuideLayouts(browser, variantUrl);
     await checkDeclaredAccuracy(browser, variantUrl);
     await checkLayoutFaults(browser);
     for (const [name, url, readySelector] of checks) {
