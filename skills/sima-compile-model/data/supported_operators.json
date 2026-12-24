@@ -296,11 +296,11 @@
       "tvm_transforms_constraints": "NCHW and NCDHW layout only.",
       "spatial_dimensions": "2D",
       "fived": null,
-      "sima_hw_sw_constraints": "Limited kernel for RaftStereo: sampling on W axis only. (SW)\nmode = 'linear'\npadding_mode != 'reflection'",
+      "sima_hw_sw_constraints": "Batch one only: a larger batch stops with 'Zero axis of the input shape must have a value of 1'. (SW)\nmode = 'bilinear' (the only mode verified)\npadding_mode != 'reflection'",
       "business_study": "mode = bicubic\npadding_mode = reflection",
       "int8": "N",
       "bfloat16": "Y",
-      "notes": "The compiler support for this is not standard and is only specific to the requirement of raft stereo(?). If needed, we need to revisit the kernel and determine how to implement it."
+      "notes": "On Model Compiler 3.0.1.0, 2D bilinear sampling with zeros padding and align_corners = 0 compiles to the MLA in BF16 at batch one, for value maps of 1x32x80x80, 1x32x40x40, and 1x32x20x20 with a 1x300x4x2 grid. At INT8 the compiler stops with 'Only bfloat16 is supported for quantization of GridSample'. See references/compatibility_patterns.md, 'Attention heads folded into the GridSample batch'."
     },
     "HardSigmoid": {
       "onnx-opset-version": "6",
@@ -352,7 +352,7 @@
       "business_study": "more than 1 axis",
       "int8": "Y",
       "bfloat16": "Y",
-      "notes": "Second stage of scale and shift are converted to conv2d.\nPossible to support any shape in compiler. Currently only support 1/2/3D.\nAutomatic layout conversion transforms it to the appropriate axis."
+      "notes": "Second stage of scale and shift are converted to conv2d.\nPossible to support any shape in compiler. Currently only support 1/2/3D.\nAutomatic layout conversion transforms it to the appropriate axis.\nOn Model Compiler 3.0.0.2 and 3.0.1.0, a LayerNorm after a Linear failed W8A8 quantization; see references/compatibility_patterns.md, 'LayerNorm after a Linear at W8A8'."
     },
     "LeakyRelu": {
       "onnx-opset-version": "16",
