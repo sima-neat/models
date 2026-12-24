@@ -103,8 +103,8 @@ Use `save_report` only when it does more than forward one call.
   `text_inputs`, so the benchmark and `infer()` run the same tensor.
 - Reuse `model_report.performance` (`parse_performance_args`, `parse_multi_performance_args`,
   `parse_mpk`, `parse_mpks`) and `model_inputs.frame.load_frame` for generic CLI, `--mpk`, and 720p
-  frame loading. Pack only remaining model- or pipeline-specific mechanics (such as custom runtime
-  staging or overlapped runner/thread handling for dependent components) into optional
+  frame loading. Move the remaining model- or pipeline-specific mechanics (such as custom runtime
+  staging or overlapped runner/thread handling for dependent components) to
   [`utils/performance_helpers.py`](performance-helpers.md) so `performance.py` stays short and
   shows only the precheck, `BenchmarkOptions` and `model.benchmark()` (or the timed clock with
   `TelemetryMonitor`), sample counts, warmup and exclusions.

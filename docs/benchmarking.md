@@ -275,7 +275,7 @@ prepares and submits the frame as follows.
 
 1. The script picks one image from the dataset's validation split with
    `random.Random(0)`, so every run measures the same image. Pose models pick
-   among the images with labelled people, which pose accuracy scores.
+   among the images with labelled people.
 2. It reads the image as RGB with `read_rgb` and letterboxes it into a
    1280x720 frame with `letterbox_to_720p`: scaled to fit, centered, and padded
    with grey (114). Both come from `model_inputs.frame`, a shared module of

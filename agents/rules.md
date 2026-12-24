@@ -56,7 +56,7 @@ depends on.
 - Each file under `models/<id>/scripts/` is an input of the stages that run it, as
   [model scripts](references/architecture.md#model-scripts) lists: `surgery.py`,
   `calibration.py`, `quantize.py`, `compile.py` and compile helpers are compile inputs, and a
-  helper under `scripts/utils/` is an input of its own stage only. The optional
+  helper under `scripts/utils/` is an input of its own stage only.
   `utils/surgery_helpers.py` reruns the same stages as `surgery.py`. Editing a comment in a
   compile input recompiles and then remeasures the model. Before moving code between files,
   list every stage that imports it, because `calibration.py` can feed a conversion check,
@@ -175,15 +175,18 @@ later or never. Apply them while you write.
   fewer, because each sample adds compile time to every build. Check the quantization
   configuration to decide which components need a count. Validation checks only that a
   declared ONNX count is a positive integer.
-- **A stage script shows the SiMa workflow, and shared or optional local helpers hold the rest.**
+- **A stage script shows the SiMa workflow, and shared or local helpers hold the rest.**
   Keep SiMa API calls, named graph rewrites, quantization and precision choices, `Model.benchmark()`,
   clocks and `TelemetryMonitor`, and `subset.sample` visible in each stage script. Reuse generic
-  utilities in `tools/model_utils/` first, and add an optional `scripts/utils/<stage>_helpers.py`
-  only for remaining model-specific support mechanics, never as a trivial forwarding wrapper
+  utilities in `tools/model_utils/` first, and move the model-specific support mechanics that
+  remain to `scripts/utils/<stage>_helpers.py`, never as a trivial forwarding wrapper
   ([shared and local helpers](references/architecture.md#shared-and-local-helpers),
   [helpers.md](skills/models-write-scripts/references/helpers.md)). Delete `scripts/utils/__init__.py`
   when no stage helper remains. Shared helpers under `tools/` hold zero per-model switches or flags,
   because editing a shared file recompiles or remeasures every model that hashes it.
+- **`scripts/` holds only the documented files.** [Create the directory](../docs/adding-a-model.md#2-create-the-directory)
+  lists them. Never add another script or module beside them, whatever it holds
+  ([allowed files](skills/models-write-scripts/references/helpers.md#allowed-files)).
 - **Each size of a family is independent.** A size imports nothing from another size's folder.
   Its scripts and local helpers repeat a sibling's code where the steps agree, so a change to one
   size reruns that size alone. When a sibling needs the same fix, make it there too and count
@@ -246,7 +249,7 @@ later or never. Apply them while you write.
   benchmark's own helper under `scripts/utils/`.** Reuse `tools/model_report/accuracy.py`,
   `tools/model_report/performance.py`, and
   `frame.load_frame` for generic CLI, `--mpk`, 720p frame loading, queue, prefetch, progress, and
-  report plumbing, and pack remaining task- or pipeline-specific mechanics into optional
+  report plumbing, and move the remaining task- or pipeline-specific mechanics to
   `scripts/utils/accuracy_helpers.py` or `scripts/utils/performance_helpers.py` so the stage script
   keeps `subset.sample`, the evaluation protocol, `Model.benchmark()`, clocks, and
   `TelemetryMonitor` crisp and visible. Board-only code in a compile-stage module

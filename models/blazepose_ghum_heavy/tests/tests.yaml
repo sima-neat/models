@@ -1,0 +1,24 @@
+conversion:
+  run_tests: true
+compile:
+  run_tests: true
+accuracy:
+  run_tests: true
+  expected:
+    w16a16:
+      coco-2017-val:
+        coco_keypoint_map: 0.3493
+        coco_keypoint_ap50: 0.6204
+        coco_keypoint_ap75: 0.3644
+        coco_keypoint_ap_medium: 0.3764
+        coco_keypoint_ap_large: 0.3438
+        coco_keypoint_ar: 0.4609
+        coco_keypoint_ar50: 0.7047
+        coco_keypoint_ar75: 0.5060
+        coco_keypoint_ar_medium: 0.4653
+        coco_keypoint_ar_large: 0.4596
+performance:
+  run_tests: true
+  expected:
+    w16a16:
+      throughput_fps: 372.6

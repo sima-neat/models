@@ -1,0 +1,208 @@
+"""Measure BlazePose GHUM Heavy 3D's COCO keypoint AP and AR with its MPK on a Modalix board.
+
+See docs/getting-started.md for DevKit setup and commands.
+
+- Population: the 921 val2017 images that annotate exactly one person, with labelled keypoints. BlazePose returns one
+  pose, and its model card puts several people in an image out of scope. --limit draws images.
+- Transform: on the CPU, each person is cropped from its ground-truth box as a square 1.65 times the box's longer
+  side, edge pixels repeated, and resized bilinearly to 256x256 RGB (calibration.crop_square, crop_pixels). Neat
+  scales the crop's pixels to [0, 1]. The score leaves out person detection and the crop's rotation.
+- Decoding: inference.py's, with MediaPipe's heatmap refinement of the landmarks.
+- Metrics: COCOeval_faster keypoint AP and AR, with yolo26n_pose's settings, of the 17 COCO keypoints. They are the
+  BlazePose landmarks in COCO_LANDMARKS (PoseLandmark in mediapipe/python/solutions/pose.py), mapped from the crop
+  back to the image, each with its visibility probability, which COCO's keypoint similarity does not score. Each
+  person is scored by its pose probability, without filtering crops.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import time
+from collections.abc import Sequence
+from contextlib import closing
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from calibration import INPUT_SIZE, crop_pixels, crop_square, decode_image
+from faster_coco_eval import COCO, COCOeval_faster
+from inference import BlazeposeGhumHeavy, Pose
+from model_inputs import subset
+from model_inputs.package import model_package
+from model_report import log
+from model_report.accuracy import (
+    RunnerQueue,
+    log_progress,
+    parse_accuracy_args,
+    parse_mpk,
+    prefetched,
+    save_accuracy_report,
+)
+from utils.accuracy_helpers import coco_row, coco_stats, person_category
+
+# Host scoring can load without the DevKit runtime.
+try:
+    import pyneat
+except ModuleNotFoundError as error:
+    if error.name != "pyneat" or __name__ == "__main__":
+        raise
+
+ANNOTATIONS = "annotations/person_keypoints_val2017.json"
+IMAGES = "val2017"
+# The val2017 images that annotate exactly one person, with labelled keypoints.
+SCORED_IMAGES = 921
+# BlazePose's nose, left and right eye, ear, shoulder, elbow, wrist, hip, knee and ankle, in COCO's keypoint order.
+COCO_LANDMARKS = [0, 2, 5, 7, 8, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28]
+# Metric name in model.yaml -> COCOeval_faster stats_as_dict label. Keypoint scoring keeps the 20 highest-scoring
+# people per image and has no small-object range.
+METRICS = {
+    "coco_keypoint_map": "AP_all",
+    "coco_keypoint_ap50": "AP_50",
+    "coco_keypoint_ap75": "AP_75",
+    "coco_keypoint_ap_medium": "AP_medium",
+    "coco_keypoint_ap_large": "AP_large",
+    "coco_keypoint_ar": "AR_all",
+    "coco_keypoint_ar50": "AR_50",
+    "coco_keypoint_ar75": "AR_75",
+    "coco_keypoint_ar_medium": "AR_medium",
+    "coco_keypoint_ar_large": "AR_large",
+}
+MAX_DETECTIONS = [20]
+# Crops on the board at once. At the bound, the oldest result is pulled before the next push.
+QUEUE_DEPTH = 4
+
+Crop = tuple[float, float, float, np.ndarray]
+
+
+def load_dataset(dataset: Path, limit: int | None) -> tuple[COCO, list[int], int]:
+    """The ground truth, the seeded sample of scored images, and how many images the protocol scores."""
+    with contextlib.redirect_stdout(io.StringIO()):
+        ground_truth = COCO(str(dataset / ANNOTATIONS))
+    available = scored_image_ids(ground_truth)
+    return ground_truth, subset.sample(available, limit), len(available)
+
+
+def scored_image_ids(ground_truth: COCO) -> list[int]:
+    """Return the images that annotate exactly one person, with labelled keypoints."""
+    image_ids = sorted(single_people(ground_truth.dataset["annotations"]))
+    if len(image_ids) != SCORED_IMAGES:
+        raise SystemExit(f"expected {SCORED_IMAGES} images of one labelled person, found {len(image_ids)}")
+    return image_ids
+
+
+def single_people(annotations: list[dict]) -> dict[int, dict]:
+    """The one person of each image that annotates exactly one, with labelled keypoints, by image ID.
+
+    BlazePose returns one pose, and its model card puts several people in an image out of scope.
+    """
+    by_image: dict[int, list[dict]] = {}
+    for annotation in annotations:
+        by_image.setdefault(annotation["image_id"], []).append(annotation)
+    return {
+        image_id: persons[0]
+        for image_id, persons in by_image.items()
+        if len(persons) == 1 and persons[0]["num_keypoints"] and not persons[0]["iscrowd"]
+    }
+
+
+def read_crop(path: Path, person: dict) -> Crop:
+    """The person's square and its 256x256 uint8 crop, from an image read as RGB without EXIF rotation, as COCO is."""
+    square = crop_square(person["bbox"])
+    return *square, crop_pixels(decode_image(path.read_bytes()), *square)
+
+
+def image_keypoints(pose: Pose, left: float, top: float, side: float) -> np.ndarray:
+    """The 17 COCO keypoints as x, y and visibility rows, mapped from the crop to the image."""
+    points = np.array([left, top]) + pose.landmarks[COCO_LANDMARKS, :2] * (side / INPUT_SIZE)
+    return np.column_stack([points, pose.visibility[COCO_LANDMARKS]])
+
+
+def predict(
+    model: BlazeposeGhumHeavy, dataset: Path, ground_truth: COCO, image_ids: Sequence[int]
+) -> tuple[list[dict[str, Any]], float]:
+    """Each image's COCO result, in image order, and the seconds the predictions took."""
+    coco = ground_truth.dataset
+    persons = single_people(coco["annotations"])
+    files = {record["id"]: record["file_name"] for record in coco["images"]}
+    category_id = person_category(coco["categories"])
+
+    def load_input(image_id: int) -> tuple[tuple[int, float, float, float], pyneat.Tensor]:
+        left, top, side, pixels = read_crop(dataset / IMAGES / files[image_id], persons[image_id])
+        return (image_id, left, top, side), model.image_tensor(pixels)
+
+    def collect() -> None:
+        (image_id, left, top, side), sample = queue.pull()
+        outputs = [output.to_numpy(copy=True) for output in sample.tensors]
+        pose = model.pose(outputs, INPUT_SIZE, INPUT_SIZE)
+        detections.append(coco_row(image_id, category_id, image_keypoints(pose, left, top, side), pose.score))
+        log_progress(len(detections), len(image_ids), started)
+
+    detections: list[dict[str, Any]] = []
+    options = pyneat.RunOptions()
+    options.queue_depth = QUEUE_DEPTH
+
+    started = time.monotonic()
+    with RunnerQueue(model.model, options, timeout_ms=model.INFERENCE_TIMEOUT_MS) as queue:
+        with closing(prefetched(load_input, list(image_ids))) as inputs:
+            for item, tensor in inputs:
+                if queue.full:
+                    collect()
+                queue.push(tensor, item)
+
+        queue.close_input()
+        while queue.in_flight:
+            collect()
+
+    if len(detections) != len(image_ids):
+        raise RuntimeError(f"scored {len(detections)} of {len(image_ids)} images")
+
+    return detections, time.monotonic() - started
+
+
+def evaluate(ground_truth: COCO, detections: list[dict], image_ids: list[int]) -> dict[str, float]:
+    """Score the sampled images' keypoints and return the declared metrics."""
+    with contextlib.redirect_stdout(io.StringIO()):
+        results = ground_truth.loadRes(detections)
+    scorer = COCOeval_faster(ground_truth, results, "keypoints", print_function=log)
+    scorer.params.imgIds = image_ids
+    scorer.evaluate()
+    scorer.accumulate()
+    scorer.summarize()
+    return coco_stats(scorer, METRICS, MAX_DETECTIONS)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_accuracy_args(__doc__, argv)
+    mpk = parse_mpk(args.mpk)
+
+    ground_truth, image_ids, available = load_dataset(args.dataset_dir, args.limit)
+
+    with (
+        model_package("blazepose_ghum_heavy", {"model": mpk}) as model_package_dir,
+        # Each crop is 256x256.
+        BlazeposeGhumHeavy(model_package_dir, max_image_width=INPUT_SIZE, max_image_height=INPUT_SIZE) as model,
+    ):
+        detections, inference_seconds = predict(model, args.dataset_dir, ground_truth, image_ids)
+
+    metrics = evaluate(ground_truth, detections, image_ids)
+    scores = [person["score"] for person in detections]
+    save_accuracy_report(
+        args.output,
+        args.dataset_id,
+        metrics,
+        split=IMAGES,
+        evaluated_samples=len(image_ids),
+        available_samples=available,
+        details={
+            "inference_seconds": round(inference_seconds, 1),
+            "distinct_pose_scores": len(set(scores)),
+            "pose_scores_at_one": scores.count(1.0),
+        },
+    )
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

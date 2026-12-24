@@ -48,7 +48,8 @@ models/<model-id>/
   README.md
   hero.png      1200x480 catalog card image
   scripts/      convert.py, compile.py (or compile.sh for LLiMa), inference.py, performance.py,
-                accuracy.py, baseline_accuracy.py, and helpers, as the model needs them
+                accuracy.py, baseline_accuracy.py, and the other files that
+                "Create the directory" in adding-a-model.md lists, as the model needs them
   tests/        tests.yaml and the model's stage tests
 ```
 
@@ -518,8 +519,8 @@ profile's MPKs. CI publishes it with the package.
 | --- | --- |
 | `status` | `diagnostic`, `provisional`, or `ready`. |
 | `dataset` | The Dataset Registry pin it compares on. |
-| `selection` | `method: seeded_random_without_replacement`, with `seed`, `offset`, and `samples`. The recipe sorts the split's image names, shuffles them with `random.Random(seed)`, and takes `samples` names from `offset`. `samples` is 1 to 5, because the compile runs the source and the quantized graph, in the Model Compiler, on each one. Validation rejects more. |
-| `outputs` | Output names of the model to compare. |
+| `selection` | `method: seeded_random_without_replacement`, with `seed`, `offset`, and `samples`. The recipe sorts the split's image names, shuffles them with `random.Random(seed)`, and takes `samples` names from `offset`. A recipe whose sample is one labelled object, such as a person crop, instead lists the split's labelled objects in annotation order, shuffles them with `random.Random(seed)`, and takes `samples` objects from `offset`. `samples` is 1 to 5, because the compile runs the source and the quantized graph, in the Model Compiler, on each one. Validation rejects more. |
+| `outputs` | Output names of the model to compare. A recipe may also compare a named part of an output, such as `Identity.visibility`, whose error the whole output's cosine hides. |
 
 The report follows
 [`numerical-fidelity.schema.json`](https://github.com/sima-neat/models/blob/develop/schemas/numerical-fidelity.schema.json).

@@ -175,8 +175,8 @@ YOLO-World S does for the detector. When several can, pass the component ID as a
 as [RF-DETR Seg](../../../../models/rf_detr_seg_nano/scripts/quantize.py) does. Each call still
 takes and returns one graph.
 
-Reuse `GraphIndex` and `index_graph` from `model_utils.onnx_graph` directly. Put only
-model-specific layout-op traversal and precision-hint insertion mechanics into optional
+Reuse `GraphIndex` and `index_graph` from `model_utils.onnx_graph` directly. Put
+model-specific layout-op traversal and precision-hint insertion mechanics into
 [`utils/compile_helpers.py`](compile-helpers.md), or reuse
 [`utils/surgery_helpers.py`](surgery-helpers.md) for lookups shared with `surgery.py`. Keep
 `quantization_config`, `apply_mixed_precision`, `require_mixed_precision`, `quantize_cpu_graph`,

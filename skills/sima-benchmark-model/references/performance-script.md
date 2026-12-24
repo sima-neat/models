@@ -139,7 +139,7 @@ The settings follow the published scripts:
   `--mpk` parsing and `model_inputs.frame.load_frame` for standard 720p frame
   loading. Put only remaining model- or pipeline-specific mechanics (such as
   custom package staging or overlapped runner and thread plumbing for dependent
-  components) into optional `scripts/utils/performance_helpers.py`, skipping
+  components) into `scripts/utils/performance_helpers.py`, skipping
   one-line forwarding wrappers. Editing that file reruns only the performance
   stage. Editing `inference.py` reruns every benchmark that imports it.
 
