@@ -23,6 +23,8 @@ jobs:
   build:
     name: Build developer documentation
     env:
+      # The build writes this path into every guide, and the smoke test loads the guides from it.
+      DOCS_BASE_URL: /models/
       MODEL_BROWSER_ENVIRONMENT: ${{ inputs.environment || 'staging' }}
       MODEL_BROWSER_UI_MODE: ${{ inputs.ui_mode }}
       # A staging customer view previews the deployed branch's catalog; production reads only main's.
@@ -61,7 +63,6 @@ jobs:
         working-directory: website
         env:
           DOCS_SITE_URL: ${{ inputs.environment == 'production' && 'https://developer.sima.ai' || 'https://developer-stg.sima.ai' }}
-          DOCS_BASE_URL: /models/
         run: npm run build:portal
 
       - name: Test browser modules

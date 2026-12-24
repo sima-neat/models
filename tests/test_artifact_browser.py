@@ -988,8 +988,9 @@ def test_developer_docs_workflow_only_validates_the_combined_portal() -> None:
     assert portal_build["env"] == {
         "DOCS_SITE_URL": "${{ inputs.environment == 'production' && 'https://developer.sima.ai'"
         " || 'https://developer-stg.sima.ai' }}",
-        "DOCS_BASE_URL": "/models/",
     }
+    # The smoke test needs the path the build used, so both steps take it from the job.
+    assert build["env"]["DOCS_BASE_URL"] == "/models/"
     assert not any("pages" in step.get("uses", "") for step in build["steps"])
 
 
