@@ -20,6 +20,7 @@ license:
 upstream:
   repository: https://huggingface.co/simaai/Qwen3-VL-4B-Instruct-Autoround-Safetensors
   revision: 425ca1da58ea8894eb5939a187d4061bf991d712
+  paper_url: https://arxiv.org/abs/2511.21631
   derived_from: https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct
 
 compilation:

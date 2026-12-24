@@ -45,8 +45,10 @@ Read the [acceptance bar](../../references/verification.md#the-acceptance-bar) a
    and the [`model.yaml` reference](../../../docs/metadata-schema.md) describe, including the
    license resource, the `NOTICE` and `CREDITS.md` files of a [model SiMa.ai
    fine-tuned](../../../docs/metadata-schema.md#models-simaai-fine-tuned), and any
-   published scores in `reference_metrics` as diagnostics. The step is
-   done when `model-registry validate models/<model_id>` passes.
+   published scores in `reference_metrics` as diagnostics. Find and open the paper or
+   technical report as [paper links](../../../docs/metadata-schema.md#paper-links) says. The
+   step is done when `model-registry validate models/<model_id>` passes and `upstream.paper_url`
+   names the document, or the description will say where you looked.
 3. When upstream publishes a checkpoint, or an ONNX graph the compiler needs rewritten, write
    `convert.py` and its requirements. Add `surgery.py` only for structural changes, and put every
    rewrite there ([`rules.md` "Conversion"](../../rules.md#conversion)). Follow the

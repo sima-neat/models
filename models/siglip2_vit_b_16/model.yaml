@@ -17,6 +17,7 @@ license:
 upstream:
   repository: https://huggingface.co/google/siglip2-base-patch16-224
   revision: 75de2d55ec2d0b4efc50b3e9ad70dba96a7b2fa2
+  paper_url: https://arxiv.org/abs/2502.14786
 
 conversion:
   # The encoder graphs surgery.py exports, then upstream's tokenizer and token embedding table, which the package

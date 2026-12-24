@@ -21,6 +21,7 @@ license:
 upstream:
   repository: https://huggingface.co/simaai/Gemma-4-E2B-it-TextOnly-GPTQ-Safetensors
   revision: db99280a9577eb98fa639bfa362ef28750c1eb64
+  paper_url: https://arxiv.org/abs/2607.02770
   derived_from: https://huggingface.co/google/gemma-4-E2B-it
 
 compilation:

@@ -17,6 +17,7 @@ license:
 upstream:
   repository: https://huggingface.co/timm/vgg11_bn.tv_in1k
   revision: d1b4a6d788dbf60b7dd034952e34dfda1d52404d
+  paper_url: https://arxiv.org/abs/1409.1556
   derived_from: https://github.com/pytorch/vision/blob/134f6382956071833f05f072763c03f9858453f2/torchvision/models/vgg.py
 
 resources:

@@ -146,19 +146,19 @@ def test_compile_rejects_another_input_shape_before_compiling(
 
 
 @pytest.mark.parametrize("profile_id", ["w16a16", "w8a8_mixed", "w8a16"])
-def test_only_int8_activations_need_calibration(load_script, monkeypatch, profile_id):
+def test_only_int8_activations_calibrate_and_keep_their_whole_range(load_script, monkeypatch, profile_id):
     quantize = load_script("quantize")
     defines = sys.modules["afe.apis.defines"]
     monkeypatch.setattr(defines, "QuantizationParams", SimpleNamespace)
     monkeypatch.setattr(defines, "bfloat16_scheme", lambda: "bf16")
     monkeypatch.setattr(defines, "quantization_scheme", lambda **kwargs: kwargs)
     monkeypatch.setattr(defines, "SkipCalibration", lambda: "skip")
-    monkeypatch.setattr(defines, "CalibrationMethod", SimpleNamespace(from_str=lambda name: name))
+    monkeypatch.setattr(defines, "MinMaxMethod", lambda: "minmax")
     parameters = quantize.component_parameters(quantize.MODEL_DIR, profile_id, quantize.COMPONENT_ID)
 
     config = quantize.quantization_config(parameters)
 
-    assert config.calibration_method == ("mse" if profile_id == "w8a8_mixed" else "skip")
+    assert config.calibration_method == ("minmax" if profile_id == "w8a8_mixed" else "skip")
     assert ("calibration_samples" in parameters) == (profile_id == "w8a8_mixed")
     assert config.per_token_quant == (profile_id == "w8a16")
     assert config.activation_quantization_scheme == (

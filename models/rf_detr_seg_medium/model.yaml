@@ -18,6 +18,7 @@ license:
 upstream:
   repository: https://huggingface.co/Roboflow/rf-detr-seg-medium
   revision: f9bac6edd3c55fb39f765c3425464dccfde0d503
+  paper_url: https://arxiv.org/abs/2511.09554
 
 resources:
   license:
