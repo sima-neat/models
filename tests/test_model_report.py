@@ -745,7 +745,7 @@ def test_failed_prediction_stops_the_benchmark_before_timing(script, benchmark):
 
     assert benchmark.events[0] == "infer" and set(benchmark.events[1:]) == {"close"}
     assert not benchmark.requests and not (benchmark.output / "model-report.json").exists()
-    if "components" in manifest(script)["compilation"]:
+    if "components" in manifest(script)["compilation"] and first_accuracy_dataset(script):
         assert_letterboxed_frame(*benchmark.images[0])
 
 
@@ -799,6 +799,29 @@ def test_every_multi_component_script_measures_each_component_alone(script, monk
     assert "backbone" in document["workload"] and "synthetic" in document["workload"].lower()
     assert document["components"]["backbone"]["mla_layer_stats"] == CORE_REPORT["mla_layer_stats"]
     assert document["components"]["backbone"]["mla_stage_stats"] == CORE_REPORT["mla_stage_stats"]
+
+
+@pytest.mark.parametrize(
+    "script",
+    [path for path in performance_scripts(components=True) if takes_images(path) and not first_accuracy_dataset(path)],
+    ids=lambda path: path.parents[1].name,
+)
+def test_every_multi_component_script_without_a_dataset_checks_a_fixed_frame(
+    script, tmp_path, monkeypatch, isolated_script_dir
+):
+    frames = []
+    for name in ("first", "second"):
+        (tmp_path / name).mkdir()
+        benchmark = Benchmark(script, tmp_path / name, monkeypatch, isolated_script_dir)
+        benchmark.failure = RuntimeError("prediction failed")
+        with pytest.raises(RuntimeError, match="prediction failed"):
+            benchmark.run()
+        frames += benchmark.images[0]
+
+    # Every run checks and measures the same realistic 720p frame, not a blank one.
+    first, second = frames
+    assert first.shape == (720, 1280, 3) and first.std() > 10
+    np.testing.assert_array_equal(first, second)
 
 
 def test_model_code_uses_cores_mla_stats_names():

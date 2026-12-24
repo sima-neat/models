@@ -460,6 +460,11 @@ is one example.
   normalization as an INT8 lookup table even when activations are BF16.
   In YOLO26n, `w8a8` calibrates on 20 images from a folder named `cal2017`,
   and `w16a16` and `w8a16` take no calibration dataset.
+- A BF16-activation build still calibrates when its graph holds an operator
+  that `data/supported_operators.json` marks `"bfloat16": "N"`, such as Sin and
+  Cos, which run as INT8 lookup tables with BF16 activations. Their INT8 ranges
+  come from calibration, so name the operators beside the calibration in
+  `quantize.py`, as EdgeTAM and EfficientSAM ViT-T do.
 - Each sample adds compile time. The Models repository keeps a component's
   `calibration_samples` at 20 or fewer, and its `model-registry validate`
   checks that any declared `calibration_samples` is a positive integer. It also rejects a

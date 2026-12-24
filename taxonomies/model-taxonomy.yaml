@@ -110,6 +110,11 @@ architectures:
     description: Segments an object through a video from a click or a box on one frame, with a memory of earlier frames.
     paradigm: transformer
     allowed_model_types: [vision]
+  efficientsam:
+    display_name: EfficientSAM
+    description: Segments the object that a box or clicked points mark in an image, with a lightweight Segment Anything model.
+    paradigm: transformer
+    allowed_model_types: [vision]
   fluid_speech_pro:
     display_name: Fluid Speech Pro
     description: Transcribes multilingual speech verbatim or removes fillers and repeated words for a cleaner transcript.
@@ -396,6 +401,9 @@ tasks:
     allowed_model_types: [vision]
   pose_estimation:
     display_name: Pose Estimation
+    allowed_model_types: [vision]
+  promptable_segmentation:
+    display_name: Promptable Segmentation
     allowed_model_types: [vision]
   re_identification:
     display_name: Re-Identification
