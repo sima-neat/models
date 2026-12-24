@@ -70,12 +70,12 @@ of `throughput_fps` and `energy_per_inference_joules`:
 
 A step is what the model runs on one piece of audio that is ready, such as one
 window or one chunk of a streaming model. `latency_avg_ms` and its percentiles
-are the time of one step, and the three stage latencies add up to it. A
-recording's first step also sets the model up, so it counts toward `rtfx` and
-not toward the latencies. A model that cannot time its stages apart, such as
-one behind a server that takes a whole recording per request, reports no
-stage latencies. When its first step sets nothing up, its script says so, and
-that step counts toward the latencies too.
+measure one step. Every step counts toward `rtfx`. Exclude the first step
+from latency only when it sets up the model. Cohere Transcribe 2.0 Nano
+times one clip per step and includes every step in the latency.
+The three stage latencies add up to the mean step latency. A script that
+cannot time stages separately, such as a client of a transcription server,
+reports only the whole step's latency and `rtfx`.
 
 An `rtfx` above 1 is faster than real time. `rtfx` is the number to compare
 between speech models. The latency is not, because a step of one model holds a
@@ -89,6 +89,8 @@ transcribes one fixed window per request, such as Whisper's 30 s window, pads
 shorter audio with silence. Its encoder then costs the same for a 10 s and a
 30 s request, and only its decoder grows with the text. Whisper's `rtfx` on a
 DevKit rose 1.3 to 1.7 times between requests of about 10 s and of about 25 s.
+Cohere Transcribe 2.0 Nano's, whose decoder dominates, rose from 9.3 to 11.4
+between requests of about 10 s and requests that fill its 35 s clip.
 Measure such a model on requests that fill its window, and give that length
 with the result.
 
@@ -117,7 +119,7 @@ a value outside its bounds.
 | `delta1` | depth estimation on NYU Depth V2 | ratio | higher |
 | `abs_rel` | depth estimation on NYU Depth V2 | ratio, no upper bound | lower |
 | `epe`, `d1_all` | stereo depth on Scene Flow | px, % | lower |
-| `wer`, `wer_as_written`, `cer` | automatic speech recognition on FLEURS English and LibriSpeech | ratio, no upper bound | lower |
+| `wer`, `wer_as_written`, `cer` | automatic speech recognition on FLEURS English and LibriSpeech test-other | ratio, no upper bound | lower |
 | `cer` | automatic speech recognition on FLEURS Japanese (written without spaces, scored by CER alone) | ratio, no upper bound | lower |
 | `gsm8k_exact_match` | text generation on GSM8K, by a language model | ratio | higher |
 | `realworldqa_accuracy` | visual question answering on RealWorldQA, by a vision-language model | ratio | higher |
