@@ -1,11 +1,10 @@
-"""scripts/verify.py: which pages a change reaches, what each page must show, and what a review must hold."""
+"""scripts/verify.py: which pages a change reaches, and what each page must show."""
 
 from __future__ import annotations
 
 import importlib.util
 import json
 import re
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -207,74 +206,6 @@ def test_removing_a_measured_baseline_is_noticed_but_renaming_its_origin_is_not(
     assert verify.baseline_scores(old) - verify.baseline_scores({}) == {("fleurs", "cer")}
 
 
-def evidence(**fields) -> dict:
-    return {"base": "abc", "complete": True, "results": [], "removals": [], **fields}
-
-
-def accepted_review() -> dict:
-    criteria = {name: {"result": "pass", "observation": f"what {name} showed"} for name in verify.CRITERIA}
-    return {"criteria": criteria, "removals": {}}
-
-
-def test_a_review_with_an_observation_for_every_criterion_is_accepted() -> None:
-    assert verify.review_problems(evidence(), accepted_review()) == []
-
-
-@pytest.mark.parametrize(
-    ("change", "problem"),
-    [
-        ({"result": "fail"}, "names: fail"),
-        ({"result": "mostly pass"}, "names: mostly pass"),
-        ({"result": "not verified"}, "names: not verified"),
-        ({"observation": " "}, "names: pass without what you saw"),
-        ({"result": "not applicable", "observation": ""}, "names: not applicable without what you saw"),
-        ({"observation": "what values showed"}, "values: repeats the observation of names"),
-    ],
-)
-def test_nothing_short_of_the_bar_is_accepted(change: dict, problem: str) -> None:
-    review = accepted_review()
-    review["criteria"]["names"].update(change)
-
-    assert verify.review_problems(evidence(), review) == [problem]
-
-
-OVERFLOW = {"audience": "customer", "url": "/", "problems": ["the page is 87px wider than the screen"]}
-OVERFLOW_CHECK = "customer /: the page is 87px wider than the screen"
-
-
-def test_a_blank_review_an_unfinished_run_and_an_unexplained_removal_are_rejected() -> None:
-    with_removal = evidence(removals=["models/whisper/model.yaml: baseline cer on fleurs"])
-
-    blank = verify.review_problems(with_removal, verify.blank_review(with_removal))
-    assert len(blank) == len(verify.CRITERIA) + 1
-    assert verify.review_problems(evidence(complete=False), accepted_review()) == [
-        "the automated checks did not finish"
-    ]
-
-
-def test_a_fault_is_accepted_only_with_what_the_target_branch_showed() -> None:
-    failed = evidence(results=[OVERFLOW])
-    review = {**verify.blank_review(failed), "criteria": accepted_review()["criteria"]}
-    review["criteria"]["names"]["result"] = "fail"
-    assert verify.review_problems(failed, review) == [OVERFLOW_CHECK, "names: fail"]
-
-    review["criteria"]["names"]["on_target"] = "the same raw ID"
-    review["failed_checks_on_target"][OVERFLOW_CHECK] = "the same overflow"
-    assert verify.review_problems(failed, review) == []
-    assert verify.faults_on_target(review) == [
-        "names: what names showed Seen on the target: the same raw ID",
-        f"{OVERFLOW_CHECK}. Seen on the target: the same overflow",
-    ]
-
-
-def test_a_review_cannot_skip_the_change_or_a_criterion_every_page_has() -> None:
-    review = accepted_review()
-    review["criteria"]["layout"]["result"] = "not applicable"
-
-    problems = verify.review_problems(evidence(base=None), review)
-    assert ["--model" in problems[0], problems[1:]] == [True, ["layout: applies to every page"]]
-
-
 def test_evidence_cannot_be_kept_inside_the_repository(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(verify, "ROOT", tmp_path)
 
@@ -283,30 +214,20 @@ def test_evidence_cannot_be_kept_inside_the_repository(tmp_path: Path, monkeypat
     assert not (tmp_path / "evidence").exists()
 
 
-def test_a_page_edited_after_the_captures_makes_the_review_stale(tmp_path: Path, monkeypatch, capsys) -> None:
-    repository, output = tmp_path / "repository", tmp_path / "evidence"
-    (repository / "datasets").mkdir(parents=True)
-    output.mkdir()
-    dataset, note = repository / "datasets" / "fleurs.yaml", repository / "AGENTS.md"
-    dataset.write_text("name: FLEURS\n")
-    identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com"]
-    subprocess.run(["git", "init", "-q"], cwd=repository, check=True)
-    subprocess.run(["git", *identity, "commit", "-q", "--allow-empty", "-m", "base"], cwd=repository, check=True)
-    monkeypatch.setattr(verify, "ROOT", repository)
-    captured = evidence(pages=[], tree=verify.working_tree())
-    review = {**verify.blank_review(captured), **accepted_review()}
-    (output / "evidence.json").write_text(json.dumps(captured))
-    (output / "review.json").write_text(json.dumps(review))
-
-    note.write_text("no page reads this\n")
-    assert verify.check_review(output) == 0
-    dataset.write_text("name: FLEURS English\n")
-    assert verify.check_review(output) == 1
-    assert "datasets/fleurs.yaml; run the browser command again" in capsys.readouterr().out
+def checked_page(**fields) -> dict:
+    return {"audience": "customer", "url": "/", "problems": [], "notes": [], "captures": ["1440-light.png"], **fields}
 
 
-def test_the_review_uses_the_criteria_the_guide_defines() -> None:
-    guide = (ROOT / "agents/references/verification.md").read_text(encoding="utf-8")
-    section = guide.partition("\n## 4. ")[2].partition("\n## 5. ")[0]
-
-    assert tuple(re.findall(r"^\| `(\w+)` \|", section, re.MULTILINE)) == verify.CRITERIA
+@pytest.mark.parametrize(
+    ("page", "complete", "status"),
+    [
+        (checked_page(), True, 0),
+        (checked_page(problems=["the page is 87px wider than the screen"]), True, 1),
+        (checked_page(), False, 1),
+    ],
+)
+def test_the_command_fails_on_a_failed_check_or_an_unfinished_run(
+    tmp_path: Path, capsys, page: dict, complete: bool, status: int
+) -> None:
+    assert verify.report([page], [], complete, tmp_path) == status
+    assert all(problem in capsys.readouterr().out for problem in page["problems"])

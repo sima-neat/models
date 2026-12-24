@@ -106,8 +106,7 @@ reads most of these, so a change that reruns nothing can still break a page.
    and for both audiences.
 2. Look at every capture and judge each criterion below, as
    [`models-verify`](../skills/models-verify/SKILL.md) describes.
-3. Fix each fail, capture the pages again, and repeat until
-   `python scripts/verify.py review <evidence directory>` accepts the review.
+3. Fix each fail, capture the pages again, and repeat until every criterion passes.
 
 | Criterion | Passes only when | Fails, for example |
 |---|---|---|

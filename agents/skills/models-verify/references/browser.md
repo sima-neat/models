@@ -33,7 +33,7 @@ It builds the portal for each audience and serves it with `preview.py`. It reads
 |---|---|
 | `FAIL` | Fix the cause, or show that [the target branch has it too](#a-fault-the-target-branch-has-too). When the check itself is wrong, correct it with a test that shows why. |
 | `NOTE` | Report what it names under `Not verified`. |
-| `REMOVED` | A measured baseline is gone. Give the reason under `removals` in `review.json`, or restore it. |
+| `REMOVED` | A measured baseline is gone. Give the reason under `Risk` in the description, or restore it. |
 
 ## What to look at
 
@@ -51,29 +51,20 @@ its unchanged siblings. A tall capture shrinks when you open it, so crop it unti
 its smallest text. When a capture raises a question, open the page in
 [the preview](../../../../artifact-browser/README.md#run-the-browser-locally) and try it.
 
-## Record the review
+## Say what you saw
 
-Fill in `review.json`. `result` is `pass`, `fail`, `not verified`, or `not applicable`. Each
-needs its own observation. The review command accepts a pass, a criterion that does not apply,
-and a fail the target branch has too. `names`, `layout`, and `design` apply to every page:
+For each criterion, name the page and what is on it, so someone who opens the same capture can
+agree or disagree. "Looks good" gives them nothing to check. For `names`, for example:
 
-```json
-"names": {
-  "result": "pass",
-  "observation": "Nemotron 320 ms lists FLEURS English, LibriSpeech, and FLEURS Japanese. The two FLEURS rows follow one pattern."
-}
-```
+> Nemotron 320 ms lists FLEURS English, LibriSpeech, and FLEURS Japanese. The two FLEURS rows
+> follow one pattern.
 
-An observation names the page and what is on it. Someone who opens the same capture can then
-agree or disagree. "Looks good" gives them nothing to check.
+`names`, `layout`, and `design` apply to every page. When you edit a file a page reads after
+the captures, take them again.
 
 ### A fault the target branch has too
 
 Check out the target branch in a separate worktree, open the same page in
 [its preview](../../../../artifact-browser/README.md#run-the-browser-locally) at the same width
-and theme, and look for the same fault. When it is there, keep the `fail` and write what you saw
-there in `on_target`, or beside the check under `failed_checks_on_target`. When it is not, the
-change caused it, so fix it.
-
-A capture goes stale when a file its pages read changes. Commit freely, because committing the
-same content keeps the review valid.
+and theme, and look for the same fault. When it is there, report it under `Risk` with what you
+saw there. When it is not, the change caused it, so fix it.

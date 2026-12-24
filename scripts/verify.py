@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check and capture the Model Browser pages a change affects, then hold their review to the acceptance bar.
+"""Check and capture the Model Browser pages a change affects, for a person or an agent to look at.
 
 agents/skills/models-verify/SKILL.md gives the steps. Nothing here compiles, benchmarks, or writes to a registry.
 """
@@ -28,10 +28,6 @@ from model_registry.model import load_models  # noqa: E402
 from model_report import METRICS  # noqa: E402
 
 AUDIENCES = ("customer", "developer")
-# The criteria of agents/references/verification.md step 4, which defines each one.
-CRITERIA = ("names", "values", "meaning", "layout", "design", "audience")
-# Every page has names, a layout, and a design, so these three always apply.
-ALWAYS_APPLY = ("names", "layout", "design")
 # One model for each kind of model page, captured when a change can reach every page.
 REPRESENTATIVE_MODELS = (
     "resnet_50",  # one component, one dataset
@@ -72,12 +68,7 @@ def main() -> int:
     selection.add_argument("--model", action="append", help="check this model's pages instead; repeat for more")
     browser.add_argument("--plan", action="store_true", help="print the affected pages as JSON and stop")
     browser.add_argument("--output", type=Path, help="new directory outside the repository (default: a temporary one)")
-    review = commands.add_parser("review", help="fail unless the recorded review meets every criterion")
-    review.add_argument("evidence", type=Path, help="the directory the browser command printed")
     args = parser.parse_args()
-
-    if args.command == "review":
-        return check_review(args.evidence)
 
     plan = plan_models(args.model) if args.model else plan_change(args.base)
     if args.plan:
@@ -349,7 +340,7 @@ def capture(plan: dict[str, Any], output: Path | None) -> int:
     if output is None:
         output = Path(tempfile.mkdtemp(prefix="models-verify-"))
     elif output.resolve().is_relative_to(ROOT):
-        # The review compares the checkout with the captured one, so evidence kept inside would count as a change.
+        # A later run would count evidence kept inside the repository as a change.
         raise SystemExit(f"{output} is inside the repository; name a directory outside it")
     elif output.exists() and any(output.iterdir()):
         raise SystemExit(f"{output} already holds files; name a new directory so runs stay separate")
@@ -358,7 +349,7 @@ def capture(plan: dict[str, Any], output: Path | None) -> int:
     for entry in plan["pages"]:
         print(f"{'check  ' if entry['same_as'] else 'capture'} {entry['url']}  ({', '.join(entry['reasons'])})")
 
-    evidence = {**plan, "revision": git("rev-parse", "HEAD").strip(), "tree": working_tree(), "results": []}
+    checked: list[dict[str, Any]] = []
     completed = True
     # The developer build runs last, so website/portal-build ends as the default audience.
     for audience in AUDIENCES:
@@ -379,119 +370,33 @@ def capture(plan: dict[str, Any], output: Path | None) -> int:
                     print(f"FAIL {audience}: {' '.join(command[:3])} stopped; read {log.name}")
                     break
         if results.is_file():
-            evidence["results"] += json.loads(results.read_text(encoding="utf-8"))
+            checked += json.loads(results.read_text(encoding="utf-8"))
 
     expected = sum(len(entry.get("audiences", AUDIENCES)) for entry in plan["pages"])
-    evidence["complete"] = completed and len(evidence["results"]) == expected
-    (output / "evidence.json").write_text(json.dumps(evidence, indent=2), encoding="utf-8")
-    (output / "review.json").write_text(json.dumps(blank_review(evidence), indent=2), encoding="utf-8")
-    return report(evidence, output)
+    return report(checked, plan["removals"], completed and len(checked) == expected, output)
 
 
-def report(evidence: dict[str, Any], output: Path) -> int:
-    failed = [result for result in evidence["results"] if result["problems"]]
+def report(checked: list[dict[str, Any]], removals: list[str], complete: bool, output: Path) -> int:
+    failed = [result for result in checked if result["problems"]]
     for result in failed:
         print(f"FAIL {result['audience']} {result['url']}")
         for problem in result["problems"]:
             print(f"     {problem}")
-    for note in sorted({f"{r['url']}: {note}" for r in evidence["results"] for note in r["notes"]}):
+    for note in sorted({f"{r['url']}: {note}" for r in checked for note in r["notes"]}):
         print(f"NOTE {note}")
-    for removal in evidence["removals"]:
+    for removal in removals:
         print(f"REMOVED {removal}")
-    images = sum(len(result["captures"]) for result in evidence["results"])
-    print(f"{len(evidence['results'])} page checks, {len(failed)} failed, {images} captures in {output}")
-    if failed or not evidence["complete"]:
+    images = sum(len(result["captures"]) for result in checked)
+    print(f"{len(checked)} page checks, {len(failed)} failed, {images} captures in {output}")
+    if failed or not complete:
         return 1
-    print(f"Automated checks passed. The visual review is pending: fill in {output / 'review.json'}")
+    print("Automated checks passed. Now look at every capture and judge the criteria of")
+    print("agents/references/verification.md step 4.")
     return 0
 
 
-def blank_review(evidence: dict[str, Any]) -> dict[str, Any]:
-    """on_target stays empty unless the same fault was seen on the unchanged target branch."""
-    return {
-        "criteria": {name: {"result": "not verified", "observation": "", "on_target": ""} for name in CRITERIA},
-        "failed_checks_on_target": {failure: "" for failure in failed_checks(evidence)},
-        "removals": {removal: "" for removal in evidence["removals"]},
-    }
-
-
-def failed_checks(evidence: dict[str, Any]) -> list[str]:
-    return [f"{r['audience']} {r['url']}: {problem}" for r in evidence["results"] for problem in r["problems"]]
-
-
-def check_review(evidence_dir: Path) -> int:
-    evidence = json.loads((evidence_dir / "evidence.json").read_text(encoding="utf-8"))
-    review = json.loads((evidence_dir / "review.json").read_text(encoding="utf-8"))
-    problems = review_problems(evidence, review)
-    if stale := stale_paths(evidence["tree"]):
-        problems.append(f"the captures predate a change to {', '.join(stale)}; run the browser command again")
-    for problem in problems:
-        print(f"FAIL {problem}")
-    if not problems:
-        for fault in faults_on_target(review):
-            print(f"ON TARGET {fault}")
-        print(f"The review meets the bar for {len(evidence['pages'])} pages compared with {evidence['base'][:12]}.")
-    return 1 if problems else 0
-
-
-def review_problems(evidence: dict[str, Any], review: dict[str, Any]) -> list[str]:
-    """Why the review does not meet the bar. A fail passes only when the unchanged target branch shows it too."""
-    problems = []
-    if evidence["base"] is None:
-        problems.append("the pages were named with --model; run the browser command with --base to cover the change")
-    if not evidence["complete"]:
-        problems.append("the automated checks did not finish")
-    for failure in failed_checks(evidence):
-        if not str(review.get("failed_checks_on_target", {}).get(failure, "")).strip():
-            problems.append(failure)
-    seen: dict[str, str] = {}
-    for name in CRITERIA:
-        entry = review.get("criteria", {}).get(name, {})
-        result, observation = entry.get("result", "not verified"), str(entry.get("observation", "")).strip()
-        on_target = result == "fail" and str(entry.get("on_target", "")).strip()
-        if result not in ("pass", "not applicable") and not on_target:
-            problems.append(f"{name}: {result}")
-        elif not observation:
-            problems.append(f"{name}: {result} without what you saw")
-        elif result == "not applicable" and name in ALWAYS_APPLY:
-            problems.append(f"{name}: applies to every page")
-        elif observation in seen:
-            problems.append(f"{name}: repeats the observation of {seen[observation]}")
-        seen.setdefault(observation, name)
-    for removal in evidence["removals"]:
-        if not str(review.get("removals", {}).get(removal, "")).strip():
-            problems.append(f"no reason for removing {removal}")
-    return problems
-
-
-def faults_on_target(review: dict[str, Any]) -> list[str]:
-    """The accepted faults the target branch already has, for the description's Risk section."""
-    criteria = [
-        f"{name}: {entry['observation']} Seen on the target: {entry['on_target']}"
-        for name, entry in review["criteria"].items()
-        if entry["result"] == "fail"
-    ]
-    checks = [f"{failure}. Seen on the target: {seen}" for failure, seen in review["failed_checks_on_target"].items()]
-    return criteria + checks
-
-
-def stale_paths(tree: str) -> list[str]:
-    """Paths a page reads that differ from the captured tree."""
-    changed = git("diff", "--name-only", "--no-renames", "-z", tree, working_tree()).split("\0")
-    return [path for path in changed if path and not NOT_SHOWN.match(path)]
-
-
-def working_tree() -> str:
-    """The Git tree of the files as they are now, so committing them unchanged keeps the evidence valid."""
-    with tempfile.TemporaryDirectory() as directory:
-        environment = {**os.environ, "GIT_INDEX_FILE": str(Path(directory) / "index")}
-        git("read-tree", "HEAD", env=environment)
-        git("add", "--all", env=environment)
-        return git("write-tree", env=environment).strip()
-
-
-def git(*args: str, env: dict[str, str] | None = None) -> str:
-    result = subprocess.run(["git", *args], cwd=ROOT, env=env, capture_output=True, text=True)
+def git(*args: str) -> str:
+    result = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
     if result.returncode:
         raise SystemExit(f"git {args[0]} failed: {result.stderr.strip()}")
     return result.stdout

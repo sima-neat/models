@@ -19,22 +19,15 @@ pass for both, and you cannot lower it.
    ```
 
    Replace `origin/develop` when the pull request targets another branch. If the command
-   prints that no page changes, record that as the reason and go to step 5. If it exits 1, fix
+   prints that no page changes, record that as the reason and go to step 4. If it exits 1, fix
    the cause of each `FAIL` line and run it again. The step is done when it prints that the
    automated checks passed, or each remaining `FAIL` is
    [on the target branch too](references/browser.md#a-fault-the-target-branch-has-too).
 3. Look at every capture and judge the six criteria as [Browser review](references/browser.md)
-   describes. The step is done when `review.json` holds a result and what you saw for each.
-4. Fix each failed criterion, then repeat steps 2 and 3. Then run:
-
-   ```bash
-   python scripts/verify.py review <evidence directory>
-   ```
-
-   The step is done when it prints that the review meets the bar. Copy each `ON TARGET` line it
-   prints into the description's `Risk` section. A criterion you could not judge is not a pass.
-   Say what blocks it and ask the user.
-5. Write the result into the description as
+   describes. Fix each failed criterion, then capture the pages again. The step is done when
+   every criterion passes on the final captures and you can name what each one showed. A
+   criterion you could not judge is not a pass. Say what blocks it and ask the user.
+4. Write what you saw into the description as
    [`verification.md` step 5](../../references/verification.md#5-report-the-result) says. When
    you caught a defect a script could have caught, add that check to
    `website/scripts/portal-checks.mjs` with a test, so nobody has to see it again.
