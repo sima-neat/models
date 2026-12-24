@@ -139,7 +139,10 @@ def inference(load_script: Callable[[str], ModuleType], pyneat: MagicMock, packa
 
 def _detector_class(inference: ModuleType, model_dir: Path) -> type:
     """The model class, named after the model folder, as tests/test_inference_scripts.py requires."""
-    return getattr(inference, model_dir.name.replace("_", "").capitalize())
+    # Imported here: the DevKit collects this module with only the stage tests selected.
+    from tests.test_inference_scripts import class_name_for
+
+    return getattr(inference, class_name_for(model_dir.name))
 
 
 def _frame(value: int, height: int = 480, width: int = 640) -> np.ndarray:
