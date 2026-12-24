@@ -19,7 +19,8 @@ The public pages hold the full rules:
 Contents: [the path](#the-path-every-model-takes), [the folder](#the-folder),
 [`model.yaml`](#modelyaml), [`convert.py`](#convertpy), [`surgery.py`](#surgerypy),
 [`calibration.py`](#calibrationpy), [`compile.py`](#compilepy),
-[`quantize.py`](#quantizepy), [reproduce a published model](#reproduce-a-published-model).
+[`quantize.py`](#quantizepy), [CPU decoder weights](#cpu-decoder-weights),
+[reproduce a published model](#reproduce-a-published-model).
 
 ## The path every model takes
 
@@ -409,20 +410,32 @@ with the official model.
   WER on all 647 FLEURS en-US test recordings was 0.0826 at both 320 and 560 ms,
   so the FP32 model alone does not show what a chunk costs: measure the compiled
   build on a DevKit at each chunk you consider.
+- When an encoder projects flattened features per frame, check whether
+  [one convolution](optimization_patterns.md#flattened-feature-projection)
+  can replace the flatten and linear layer.
+- When every token uses the same audio keys and values, consider
+  [computing them once in the encoder](optimization_patterns.md#cross-attention-kv-hoisting).
+  Keep the decoder's growing self-attention cache separate.
 - When a decoder runs one token at a time on the CPU, profile its attention
   products on the DevKit. For Cohere Transcribe 2.0 Nano, the ONNX Runtime
   step uses plain `MatMul` with keys shaped `(layer, head, head size, slot)`
   and values shaped `(layer, head, slot, head size)`. Each layer indexes its
   slice of the stacked tensors. Score the current token separately with
   `Mul` and `ReduceSum` so the step need not concatenate the entire cache.
-  Folding the attention scale into the query norm's weight avoids a slower
-  fused kernel. On a Modalix DevKit with ONNX Runtime 1.32, a
+  If a constant scale multiplies the query-key product, try folding it
+  into the query norm's weight before the product. Apply the scale once
+  and leave any additive mask unchanged. Compare logits and time both
+  forms on the target. On a Modalix DevKit with ONNX Runtime 1.32, a
   `(8, 1, 128) × (8, 128, 438)` product took 0.47 ms alone and 1.81 ms with
   the scaling fused into it.
 - When rebuilding an encoder and decoder in PyTorch, check both graphs against
   the official model during conversion. Compare the encoder's keys and values
   on full and padded inputs, then feed them to the decoder and compare logits
-  token by token. This exercises the cache after the first token fills it.
+  token by token. Run the official model on a fixed sequence. Replay those
+  same tokens through the exported step, updating the cache with its own
+  outputs. A first-token check alone misses cache errors. Cohere Transcribe
+  2.0 Nano's conversion measured a maximum absolute logit difference of
+  0.0000334 across the checked steps.
 
 This skill's repair and optimization steps decide which rewrites `surgery.py`
 makes.
@@ -664,6 +677,23 @@ def require_mixed_precision(quantized, ...) -> None:
   SegFormer B0's `w8a8_mixed` profile keeps attention, normalization and GELU
   in BF16 this way, while its `w8a8` profile, with the same precision
   parameter, has no marks.
+
+### CPU decoder weights
+
+When a CPU decoder uses ONNX Runtime dynamic quantization, inspect the
+inputs to each weight projection. A constant behind a `Transpose` or
+`Reshape` can escape quantization. In `quantize_cpu_graph`, save a temporary
+copy with ONNX Runtime's basic optimizations (`ORT_ENABLE_BASIC`). Check
+that the constant transforms folded into initializers before passing that
+copy to `quantize_dynamic`. Keep the original FP32 graph for the baseline.
+
+If the same table supplies the token embedding and the output projection
+and both should use 8-bit weights, quantize both `Gather` and `MatMul`.
+Inspect both uses in the saved graph. Cohere Transcribe 2.0 Nano's decoder used a UINT8 lookup
+table and an INT8 projection. All 37 constant-weight matrix products became
+`MatMulInteger`. The 16 attention products reading runtime keys and values
+remained floating-point `MatMul` operations. Trace the operands to distinguish
+these cases. The counts depend on the graph.
 
 ### One configuration per precision
 

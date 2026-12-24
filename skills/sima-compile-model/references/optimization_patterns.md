@@ -1,5 +1,18 @@
 # MLA Optimization Patterns
 
+Choose a rewrite by the computation it preserves.
+
+- **Attention** · [attention layout](#llima-nchw-attention), [head packing](#attention-head-pack-merge),
+  [RMSNorm](#rmsnorm-fusion-preservation), [cross-attention keys and values](#cross-attention-kv-hoisting).
+- **Projections** · [parallel branches](#parallel-projection-fusion), [flattened features](#flattened-feature-projection),
+  [constant affine layers](#constant-affine-fold).
+- **Layout** · [4D tensors](#rank4-nchw-canonicalization), [redundant transforms](#layout-noop-elimination),
+  [singleton reductions](#singleton-reduction-specialization), [DepthToSpace](#reshape-shuffle-to-depthtospace),
+  [shift stacks](#sequential-shift-stack).
+- **Other patterns** · [static controls](#static-control-fold-and-prune), [binary masks](#binary-mask-simplification),
+  [softmax readout](#centred-softmax-readout), [finite domains](#finite-domain-subgraph-externalization),
+  [static lookups](#large-static-lookup-offload).
+
 ## `llima-nchw-attention`
 
 - **Match:** Attention with Q `[B,D,H,Q]`, K/V `[B,D,H,L]`, scores
@@ -56,6 +69,23 @@
 - **Guards:** Apply before quantization unless QDQ contracts are compatible. Do
   not fuse different groups, strides, pads, dilations, precision requirements,
   or branch-specific activations.
+
+## `flattened-feature-projection`
+
+- **Match:** A speech encoder flattens the channels and frequency bins of each
+  frame and applies the same linear projection to every frame.
+- **Rewrite:** For input `[batch, C, time, F]` and flattened index `c * F + f`,
+  reshape the linear weights from `[out, C * F]` to `[out, C, 1, F]`. Apply a
+  convolution with the original bias, unit stride and no padding. Its kernel
+  spans the frequency axis. Remove the singleton frequency axis and transpose
+  the result to `[batch, time, out]`.
+- **Guards:** Check the flatten order with distinct values in each channel and
+  bin. If the index is `f * C + c`, reshape the weights to `[out, F, C]` and
+  transpose the last two axes before adding the singleton axis. Keep the
+  original operation if it mixes time steps. Compare the valid rows of
+  full and padded clips with the original model. Across all rewrites,
+  Cohere Transcribe 2.0 Nano's conversion measured a maximum absolute
+  difference of 0.00262 in the encoder's output keys and values.
 
 ## `constant-affine-fold`
 
@@ -255,4 +285,8 @@
 - **Guards:** The decoder must read the keys and values unchanged for every token of the
   clip. Sum the key and value projection widths across all layers to get the output
   width. Check the transfer size per clip and mask padded encoder rows in the
-  decoder's cross-attention bias.
+  decoder's cross-attention bias. Preserve the order when unpacking the
+  result. Cohere Transcribe 2.0 Nano returns `[1, 438, 8192]` with each
+  layer's keys followed by its values (4 layers × 2 projections × 1024).
+  Only the audio projections are shared across tokens. The query still
+  depends on the token being decoded.

@@ -30,7 +30,11 @@ Layouts measured with Model Compiler 3.0.1.0 and `SkipCalibration` on one model:
 | 4D `[1, rows, heads, head size]` per-head norm | last | `Cannot assign node mean_<n>`: off the MLA |
 | 3D `[1, rows × heads, head size]` reshape of the same keys | last | on the MLA, but quantization stops at its `Sqrt` with `Cannot quantize due to missing calibration information` |
 
-Normalize per head in the 4D channel-first form on axis 1.
+For per-head normalization, move the head size to axis 1. For example,
+transpose `[1, rows, heads, head size]` to `[1, head size, heads, rows]`
+with permutation `[0, 3, 2, 1]`. Reshape the shared scale to
+`[1, head size, 1, 1]`. Compare each head with the original after restoring
+the output order. A reshape alone can mix values from different heads.
 
 Verify that AFE produces `RMSNormOp`, assigns it to MLA without fallback, and
 matches source-model outputs on representative inputs.
