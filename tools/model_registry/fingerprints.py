@@ -94,7 +94,8 @@ LLIMA_ACCURACY_TOOLING = (
     "tools/model_report/genai_accuracy.py",
     "scripts/install_mole_benchmark_runtime.sh",
 )
-# The 720p benchmark frame, which the performance.py of a model that PyNeat measures builds.
+# The RGB reader and the 720p benchmark frame, which the performance.py of a model that PyNeat measures builds. Hashed
+# for accuracy only when accuracy.py imports it, as one that reads its images with read_rgb does.
 FRAME_TOOLING = "tools/model_inputs/frame.py"
 ACCURACY_TOOLING = (
     *BOARD_STAGE_TOOLING,
@@ -363,6 +364,8 @@ def benchmark_fingerprint(
         required.append(PACKAGE_INPUT_TOOLING)
     if stage == "accuracy" and "model_report.accuracy" in imports:
         required.append(ACCURACY_HELPER_TOOLING)
+    if stage == "accuracy" and "model_inputs.frame" in imports:
+        required.append(FRAME_TOOLING)
     if stage == "performance" and "model_report.performance" in imports:
         required.append(PERFORMANCE_HELPER_TOOLING)
     if "model_report.speech_timing" in imports:

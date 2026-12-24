@@ -591,7 +591,17 @@ derives the invocation from `--build-profile`. The recipe does this:
   in `tools/model_utils/` ([the folder](#the-folder)) directly without copying
   or wrapping them. Give `compare_with_onnx` float32 samples, channels last and
   without the batch axis, for a model with one input, and give
-  `write_fidelity_report` an output directory that exists. The recipe itself
+  `write_fidelity_report` an output directory that exists. Compare the
+  axis order of each quantized output with the ONNX's. `compare_with_onnx` pairs
+  an output whose shape differs by its size alone, with a reshape. That is right
+  while the values keep their order, as from 1×C×1×1 to 1×1×1×C, and scrambles
+  them when more than one channel moves across a grid larger than 1×1: a BF16
+  build that returned 1×28×28×1536 for an ONNX output of 1×1536×28×28 measured
+  cosine 0.314 that way and 0.99992 with the output transposed to channels first.
+  When the order of the values changes, the recipe pairs its outputs itself:
+  it transposes the layout it verified, stops on any other shape, copies the
+  result, because the compiler may reuse an output's storage on the next execute,
+  and writes the pairs with `write_fidelity_report`. The recipe itself
   stays in the model's scripts: `quantize.py` holds quantization settings,
   named BF16 regions, `require_mixed_precision`, and `quantize_cpu_graph`,
   `calibration.py` holds preprocessing and sample selection, and `compile.py`

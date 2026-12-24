@@ -577,7 +577,7 @@ them for the models it builds, and for every other model when CI next builds it.
 | `scripts/unpack_benchmark_datasets.sh`, `schemas/model-report.schema.json`, `tools/model_report/__init__.py`, `tools/model_registry/report_publication.py`, or `BENCHMARK_FINGERPRINT_VERSION` in `tools/model_registry/fingerprints.py` | every benchmark |
 | `scripts/run_model_performance.sh` | every performance stage |
 | `scripts/run_model_accuracy.sh`, `scripts/cache_accuracy_dataset.sh`, `scripts/install_dataset_registry.sh`, `tools/model_registry/runtime_files.py`, or `tools/model_inputs/subset.py` | every accuracy stage |
-| `tools/model_inputs/frame.py` | performance of every model that PyNeat measures, Whisper included |
+| `tools/model_inputs/frame.py` | performance of every model that PyNeat measures, Whisper included, and accuracy stages whose scripts import it |
 | `tools/model_inputs/package.py` or `tools/model_report/speech_timing.py` | the benchmark stages whose scripts import it |
 | `tools/model_report/accuracy.py` | accuracy stages whose scripts import it |
 | `tools/model_report/performance.py` | performance stages whose scripts import it |
