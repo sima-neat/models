@@ -15,7 +15,12 @@ license:
   spdx: AGPL-3.0-only
   redistribution: restricted
   attribution: YOLOE-26 is developed by Ultralytics and distributed under AGPL-3.0. Its text encoder is Apple's
-    MobileCLIP2-B, distributed under the Apple Machine Learning Research Model License.
+    MobileCLIP2-B, distributed under the Apple Machine Learning Research Model License. The compiled text encoder and
+    its token embedding table are Model Derivatives of MobileCLIP2-B. The table holds MobileCLIP2-B's token
+    embeddings, unchanged and moved out of the graph to the host. The text encoder adds YOLOE's text projection
+    (reprta) and its L2 normalization, is rebuilt in 4-D with the attention scale folded into the query projection,
+    runs in BF16, and is compiled for Modalix. Apple Machine Learning Research Model is licensed under the Apple
+    Machine Learning Research Model License Agreement.
 
 upstream:
   repository: https://github.com/ultralytics/assets

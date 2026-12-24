@@ -32,7 +32,7 @@ Image preprocessing:
 
 ## Between the components
 
-1. Cache each name's `class_embedding`, 512 values.
+1. Encode each name and cache its `class_embedding`, 512 values.
 2. Fill `text_embeddings`, 1×80×512, with up to 80 distinct names' vectors, one per prompt slot, else zeros.
 3. Set `prompt_mask`, 1×80, to one for used slots, else zero.
 
@@ -40,7 +40,7 @@ Image preprocessing:
 
 | Output | Grid | Per cell |
 |---|---|---|
-| `bbox_0` to `bbox_2` | 80×80, 40×40, 20×20 (stride 8, 16, 32) | distances to the left, top, right, and bottom edges, in cells |
+| `bbox_0` to `bbox_2` | 80×80, 40×40, 20×20 (stride 8, 16, 32) | distances from the cell center to the left, top, right, and bottom box edges, in cells |
 | `class_logit_0` to `class_logit_2` | same | one logit per slot |
 
 Postprocessing:
@@ -54,11 +54,6 @@ Postprocessing:
 
 The original model's predictions keep scores above 0.25 and suppress
 overlaps across classes at IoU 0.5. Class index i is slot i.
-
-The text encoder and `token_embedding_table.npy` are Model Derivatives of
-Apple's MobileCLIP2-B, rebuilt, extended by YOLOE's text projection, and
-compiled in BF16.
-Apple Machine Learning Research Model is licensed under the Apple Machine Learning Research Model License Agreement.
 
 ## Building applications
 
