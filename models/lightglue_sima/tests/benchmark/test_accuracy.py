@@ -10,6 +10,7 @@ from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
+import yaml
 from model_registry.model_tests import measured_shortfalls
 
 # Ground truth for a pairs line: two identity intrinsics and a pose that moves one unit along x.
@@ -203,6 +204,44 @@ def test_main_scores_a_seeded_sample_of_the_usable_pairs(
     assert result["details"]["mean_matches"] == 512
 
 
+def test_main_scores_each_dataset_into_one_report(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    pyneat_runners: Callable,
+    load_script: Callable[[str], ModuleType],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setitem(sys.modules, "models.superpoint_open.scripts.inference", None)
+    runners = _pyneat(pyneat_runners, lambda *inputs: [_diagonal()])
+    script = load_script("accuracy")
+    # Three usable pairs in the first dataset and two in the second, so that reading one directory twice fails.
+    _write_val(tmp_path / "first" / "yfcc100m-superpoint-open-val", 4)
+    _write_val_with_two_usable_pairs(tmp_path / "second" / "drone-airfield-renders-superpoint-open-magicleapdemo-val")
+    mpk = tmp_path / "m.tar.gz"
+    mpk.touch()
+    output = tmp_path / "out"
+    datasets = [
+        f"yfcc100m-superpoint-open-val={tmp_path / 'first'}",
+        f"drone-airfield-renders-superpoint-open-magicleapdemo-val={tmp_path / 'second'}",
+    ]
+    arguments = ["--mpk", f"model={mpk}", "--output", str(output)]
+
+    assert script.main([*arguments, "--dataset", datasets[0], "--dataset", datasets[1]]) == 0
+
+    assert sum(len(runner.inputs) for runner in runners) == 5
+    report = json.loads((output / "model-report.json").read_text(encoding="utf-8"))
+    assert list(report["datasets"]) == [
+        "yfcc100m-superpoint-open-val",
+        "drone-airfield-renders-superpoint-open-magicleapdemo-val",
+    ]
+    samples = [(result["evaluated_samples"], result["available_samples"]) for result in report["datasets"].values()]
+    assert samples == [(3, 3), (2, 2)]
+    with pytest.raises(SystemExit) as stopped:
+        script.main([*arguments, "--dataset", datasets[0], "--dataset", datasets[0]])
+    assert stopped.value.code == 2
+    assert "names a dataset twice" in capsys.readouterr().err
+
+
 def test_score_fails_when_fewer_pairs_were_matched_than_sampled(
     tmp_path: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
@@ -258,7 +297,8 @@ def test_the_baseline_scores_the_onnx_with_the_accuracy_scripts_evaluation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
 ) -> None:
     baseline = load_script("baseline_accuracy")
-    _write_val(tmp_path / "yfcc100m-superpoint-open-val", 3)
+    _write_val(tmp_path / "first" / "yfcc100m-superpoint-open-val", 4)
+    _write_val_with_two_usable_pairs(tmp_path / "second" / "drone-airfield-renders-superpoint-open-magicleapdemo-val")
     feeds: list[dict[str, np.ndarray]] = []
     names = ["encoding0", "descriptors0", "encoding1", "descriptors1"]
 
@@ -272,16 +312,41 @@ def test_the_baseline_scores_the_onnx_with_the_accuracy_scripts_evaluation(
 
     converted = _converted(tmp_path, monkeypatch, baseline, Session())
     output = tmp_path / "results"
-    dataset = f"yfcc100m-superpoint-open-val={tmp_path}"
-    arguments = ["--model-dir", str(converted), "--dataset", dataset, "--output", str(output)]
+    datasets = [
+        f"yfcc100m-superpoint-open-val={tmp_path / 'first'}",
+        f"drone-airfield-renders-superpoint-open-magicleapdemo-val={tmp_path / 'second'}",
+    ]
+    arguments = [
+        "--model-dir",
+        str(converted),
+        "--dataset",
+        datasets[0],
+        "--dataset",
+        datasets[1],
+        "--output",
+        str(output),
+    ]
 
     assert baseline.main(arguments) == 0
 
     result = json.loads((output / "reference.json").read_text(encoding="utf-8"))
-    assert (result["evaluated_samples"], result["available_samples"]) == (2, 2)
-    (reference,) = result["reference_metrics"]
-    assert set(reference["metrics"]) == {"pose_auc_5", "pose_auc_10", "pose_auc_20"}
-    assert "512.0 per pair" in reference["conditions"]
+    assert list(result["datasets"]) == [
+        "yfcc100m-superpoint-open-val",
+        "drone-airfield-renders-superpoint-open-magicleapdemo-val",
+    ]
+    assert [(entry["evaluated_samples"], entry["available_samples"]) for entry in result["datasets"].values()] == [
+        (3, 3),
+        (2, 2),
+    ]
+    assert len(result["reference_metrics"]) == 2
+    for reference, dataset_id in zip(
+        result["reference_metrics"],
+        ("yfcc100m-superpoint-open", "drone-airfield-renders-superpoint-open-magicleapdemo"),
+        strict=True,
+    ):
+        assert reference["dataset"] == {"id": dataset_id, "split": "val"}
+        assert set(reference["metrics"]) == {"pose_auc_5", "pose_auc_10", "pose_auc_20"}
+        assert "512.0 per pair" in reference["conditions"]
     # The ONNX gets the matcher's inputs channels-first, not channels-last as the MPK does.
     assert [{name: value.shape for name, value in inputs.items()} for inputs in feeds] == [
         {
@@ -290,7 +355,7 @@ def test_the_baseline_scores_the_onnx_with_the_accuracy_scripts_evaluation(
             "encoding1": (1, 128, 1, 512),
             "descriptors1": (1, 256, 1, 512),
         }
-    ] * 2
+    ] * 5
 
 
 def test_the_baseline_reads_the_onnxs_assignment_with_image_0_keypoints_as_rows(
@@ -328,9 +393,104 @@ def test_the_baseline_reads_the_onnxs_assignment_with_image_0_keypoints_as_rows(
     np.testing.assert_array_equal(returned, [[[2, 15]]])
 
 
+def _baseline_arguments(tmp_path: Path, *datasets: str) -> list[str]:
+    """Command-line arguments of a baseline run on a converted directory and two one-pair datasets."""
+    (tmp_path / "converted").mkdir(exist_ok=True)
+    for name in ("yfcc", "airfield"):
+        if not (tmp_path / name).exists():
+            _write_val(tmp_path / name / f"{name}-val", 2)
+    entries = {
+        "yfcc": f"yfcc100m-superpoint-open-val={tmp_path / 'yfcc'}",
+        "airfield": f"drone-airfield-renders-superpoint-open-magicleapdemo-val={tmp_path / 'airfield'}",
+    }
+    flags = [flag for dataset in datasets for flag in ("--dataset", entries.get(dataset, dataset))]
+    return ["--model-dir", str(tmp_path / "converted"), *flags, "--output", str(tmp_path / "results")]
+
+
+@pytest.mark.parametrize(
+    ("datasets", "message"),
+    [
+        (["yfcc100m-superpoint-open-val"], "--dataset must be NAME=DIRECTORY"),
+        (["=directory"], "--dataset must be NAME=DIRECTORY"),
+        (["yfcc", "yfcc100m-keypoints-val=directory"], "unknown dataset 'yfcc100m-keypoints-val'"),
+        (["yfcc", "airfield", "yfcc"], "--dataset names 'yfcc100m-superpoint-open-val' twice"),
+        (["yfcc100m-superpoint-open-val=no-such-directory"], "missing dataset directory: no-such-directory"),
+    ],
+)
+def test_the_baseline_rejects_datasets_it_cannot_score(
+    tmp_path: Path,
+    load_script: Callable[[str], ModuleType],
+    capsys: pytest.CaptureFixture[str],
+    datasets: list[str],
+    message: str,
+) -> None:
+    baseline = load_script("baseline_accuracy")
+
+    with pytest.raises(SystemExit) as stopped:
+        baseline.main(_baseline_arguments(tmp_path, *datasets))
+
+    assert stopped.value.code == 2
+    assert message in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("existing", ["reference.json", "reference-metrics.yaml"])
+def test_the_baseline_never_overwrites_earlier_results(
+    tmp_path: Path, load_script: Callable[[str], ModuleType], capsys: pytest.CaptureFixture[str], existing: str
+) -> None:
+    baseline = load_script("baseline_accuracy")
+    arguments = _baseline_arguments(tmp_path, "yfcc")
+    (tmp_path / "results").mkdir()
+    (tmp_path / "results" / existing).write_text("earlier", encoding="utf-8")
+
+    with pytest.raises(SystemExit) as stopped:
+        baseline.main(arguments)
+
+    assert stopped.value.code == 2
+    assert f"output directory already has {existing}" in capsys.readouterr().err
+    assert (tmp_path / "results" / existing).read_text(encoding="utf-8") == "earlier"
+
+
+def test_the_baselines_validate_only_runs_one_pair_per_dataset_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    baseline = load_script("baseline_accuracy")
+    _write_val(tmp_path / "yfcc" / "yfcc-val", 4)
+    arguments = _baseline_arguments(tmp_path, "yfcc", "airfield")
+    runs = []
+
+    class Session:
+        def get_inputs(self) -> list[SimpleNamespace]:
+            return [SimpleNamespace(name=name) for name in baseline.calibration.INPUT_SHAPES]
+
+        def run(self, outputs: None, inputs: dict[str, np.ndarray]) -> list[np.ndarray]:
+            runs.append(inputs)
+            return [_diagonal().reshape(1, 512, 1, 512)]
+
+    monkeypatch.setattr(baseline.onnx_baseline, "open_session", lambda graph: Session())
+
+    assert baseline.main([*arguments, "--validate-only"]) == 0
+
+    assert len(runs) == 2
+    assert not (tmp_path / "results").exists()
+
+
+def test_the_baselines_conditions_name_the_decode_of_every_declared_dataset(
+    load_script: Callable[[str], ModuleType], model_dir: Path
+) -> None:
+    declared = yaml.safe_load((model_dir / "model.yaml").read_text(encoding="utf-8"))
+
+    decodes = load_script("baseline_accuracy").DECODES
+
+    assert set(decodes) == {dataset["id"] for dataset in declared["accuracy"]["datasets"]}
+    for reference in declared["reference_metrics"]:
+        conditions = " ".join(reference["conditions"].split())
+        assert decodes[reference["dataset"]["id"]] in conditions
+
+
 def test_accuracy_meets_its_expected_values(accuracy: dict[str, Any], model_dir: Path, build_profile: str) -> None:
     assert measured_shortfalls(model_dir, "accuracy", build_profile, accuracy) == []
     assert accuracy["datasets"]["yfcc100m-superpoint-open-val"]["evaluated_samples"] == 4000
+    assert accuracy["datasets"]["drone-airfield-renders-superpoint-open-magicleapdemo-val"]["evaluated_samples"] == 3545
 
 
 @pytest.fixture
@@ -387,7 +547,9 @@ def test_cli_prints_the_mutual_matches_of_the_paired_extractors_keypoints(
     # Two mutual matches above the threshold: (2, 511) and (511, 12).
     assert capsys.readouterr().out == "matches=2\n"
     options = pyneat.Model.call_args_list[0].args[1]
-    assert (options.top_k, options.superpoint.profile) == (512, pyneat.SuperPointProfile.LightGlueV1)
+    # The decode the weights were tuned for, at a threshold that leaves 512 keypoints.
+    assert (options.top_k, options.superpoint.profile) == (512, pyneat.SuperPointProfile.MagicLeapDemoV1)
+    assert options.score_threshold == 0.0005
     assert (options.preprocess.input_max_width, options.preprocess.input_max_height) == (1600, 1500)
     first, second = extractor.build.return_value.run.call_args_list
     assert first.args[0][0].mean() < second.args[0][0].mean()
