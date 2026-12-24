@@ -126,6 +126,15 @@ the introduction says, and check the change against every requirement they state
 - **Scope.** The change does what its issue and description claim and adds only stated scope.
   A new model has one owner, an unambiguous source, and a license
   ([step 1](../../../docs/adding-a-model.md#1-decide-what-the-product-contains)).
+- **Name.** For a new model or a changed `display_name`, list the names in its family with
+  `grep -l '^architecture: <id>$' models/*/model.yaml | xargs grep '^display_name:'`. Each name
+  is distinct, follows the family's pattern, and
+  [carries the size](../../../docs/model-taxonomy.md). When models differ in one property, such
+  as the input size, every name states it in the same form and place: `Depth Anything 3 Small
+  504×280` beside `Depth Anything 3 Small 504×378`. A new model can make an existing name
+  ambiguous. The same change then updates that model's `display_name`, README title, and hero
+  alt text, and keeps its model ID so links and downloads still work. An add-on that only one
+  model has, such as `DFlash`, needs no counterpart in the base model's name.
 - **Provenance.** Every source, resource, and dataset is pinned as `rules.md` and
   [pin every input](../../../docs/adding-a-model.md#3-pin-every-input) say. `license.spdx` is
   listed in `artifact-browser/licenses.json`, and a downloadable ONNX model carries its
