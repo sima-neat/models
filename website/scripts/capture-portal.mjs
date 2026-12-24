@@ -22,6 +22,16 @@ async function settle(page) {
   await page.evaluate(() => document.fonts.ready);
 }
 
+// Switch as a reader's choice does. The `data-theme` attribute alone leaves a guide's code blocks and the theme button behind.
+async function switchTheme(page, theme) {
+  await page.emulateMedia({colorScheme: theme});
+  await page.evaluate((value) => {
+    // A guide follows the system setting, and a model page follows its button.
+    if (document.documentElement.dataset.theme !== value) document.querySelector('#theme-toggle')?.click();
+  }, theme);
+  await page.waitForFunction((value) => document.documentElement.dataset.theme === value, theme);
+}
+
 async function checkPage(browser, base, entry) {
   const page = await browser.newPage({viewport: {width: WIDTHS.at(-1), height: 1000}, reducedMotion: 'reduce'});
   const problems = watchPage(page);
@@ -63,7 +73,7 @@ async function checkPage(browser, base, entry) {
     for (const width of WIDTHS) {
       await page.setViewportSize({width, height: 1000});
       for (const theme of THEMES) {
-        await page.evaluate((value) => { document.documentElement.dataset.theme = value; }, theme);
+        await switchTheme(page, theme);
         await checkLayout(`${width}px ${theme}`);
         if (entry.same_as) continue;
         await shoot(`${width}-${theme}`);
@@ -75,7 +85,7 @@ async function checkPage(browser, base, entry) {
       await page.evaluate(() => document.querySelectorAll('details').forEach((details) => { details.open = true; }));
       for (const [width, theme] of [[390, 'dark'], [1440, 'light']]) {
         await page.setViewportSize({width, height: 1000});
-        await page.evaluate((value) => { document.documentElement.dataset.theme = value; }, theme);
+        await switchTheme(page, theme);
         await checkLayout(`${width}px ${theme} with details open`);
         await shoot(`${width}-${theme}-open`);
       }
