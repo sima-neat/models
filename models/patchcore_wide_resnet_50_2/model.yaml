@@ -21,6 +21,7 @@ license:
 upstream:
   repository: https://huggingface.co/timm/wide_resnet50_2.tv_in1k
   revision: 343c5fa59ca8a131e0cdf42144a641b36a0387c2
+  paper_url: https://arxiv.org/abs/2106.08265
   derived_from: https://github.com/open-edge-platform/anomalib/blob/0cc8e6331a2a667fdb286b981d335393dc846383/src/anomalib/models/image/patchcore/torch_model.py
 
 resources:
