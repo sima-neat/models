@@ -110,6 +110,11 @@ architectures:
     description: Segments an object through a video from a click or a box on one frame, with a memory of earlier frames.
     paradigm: transformer
     allowed_model_types: [vision]
+  efficientnet_lite:
+    display_name: EfficientNet-Lite
+    description: Classifies images with compound-scaled convolutional networks built for edge accelerators.
+    paradigm: cnn
+    allowed_model_types: [vision]
   fluid_speech_pro:
     display_name: Fluid Speech Pro
     description: Transcribes multilingual speech verbatim or removes fillers and repeated words for a cleaner transcript.
