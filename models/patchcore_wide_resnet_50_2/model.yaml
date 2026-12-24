@@ -86,7 +86,7 @@ reference_metrics:
   script: scripts/baseline_accuracy.py
   dataset: {id: mvtec-ad, split: test}
   conditions: FP32 ONNX Runtime, 5 samples, 224x224 OpenCV bilinear stretch; PatchCore with a 1% coreset and Eq. 7 over 9 neighbours; mean image AUROC of 5 whole categories drawn with the shared seed
-  metrics: {image_auroc: 0.9942}
+  metrics: {image_auroc: 0.994657415597818}
 - source: https://arxiv.org/abs/2106.08265v2
   dataset: {id: mvtec-ad, split: test}
   conditions: Wide ResNet-50-2 layer2 and layer3, 3x3 patch neighbourhood, 1% greedy coreset, Eq. 7 image score; 256x256 resize, 224x224 center crop; mean over all 15 categories

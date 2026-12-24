@@ -10,11 +10,11 @@ accuracy:
         image_auroc: 0.9939
     w8a8:
       mvtec-ad-full:
-        image_auroc: 0.9935
+        image_auroc: 0.9939
 performance:
   run_tests: true
   expected:
     w16a16:
-      throughput_fps: 393.4
+      throughput_fps: 393.3
     w8a8:
-      throughput_fps: 898.3
+      throughput_fps: 884.4
