@@ -475,8 +475,10 @@ the runtime.
   `branch_deployments` as Vulcan returns them. Never write or infer one.
 - **Check `sima-cli` before you change what it reads.** `sima-cli models` reads each branch's
   catalog, reads the registry runs and their reports, and downloads the package as a ZIP, an
-  MPK, or an LLiMa folder through its manifest. No test here runs it. Before you add, rename,
-  remove, or reinterpret a field or file in one of these, read the code that uses it in
+  MPK, or an LLiMa folder through its manifest. `tests/test_sima_cli.py` runs its list, model
+  card, and download commands against the preview, with the latest release in CI. It covers
+  neither the `develop` version nor an older catalog. Before you add,
+  rename, remove, or reinterpret a field or file in one of these, read the code that uses it in
   `sima_cli/models/` of [`sima-neat/sima-cli`](https://github.com/sima-neat/sima-cli), on
   `develop` and in the latest release. The change must work with the installed release, which
   customers update on their own schedule. The new `sima-cli` must work with older catalogs
