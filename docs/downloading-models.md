@@ -96,6 +96,10 @@ sima-cli models branches
 
 ## Next
 
+An LLM, VLM, or speech model runs from its downloaded folder. Copy the folder to the
+DevKit's NVMe drive, for example under `/media/nvme/llima/models/`, and load it with the
+[GenAI Model API](https://developer.sima.ai/software/develop-apps/development-workflow/genai-model).
+
 To try RF-DETR Nano on a DevKit, collect what the script needs in one folder
 outside the repository:
 

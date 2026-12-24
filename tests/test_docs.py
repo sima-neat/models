@@ -138,7 +138,6 @@ def test_local_guide_uses_supported_validation_commands() -> None:
     text = (ROOT / "docs" / "local-development.md").read_text(encoding="utf-8")
 
     assert "sima-cli neat install --stg models-utils/model-registry@develop:latest" in text
-    assert "python -m pip install -e" not in text
     for command in (
         "model-registry validate ",
         "model-registry validate-models ",

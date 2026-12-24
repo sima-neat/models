@@ -115,7 +115,7 @@ later for Pillow 13 and includes pytest and OpenCV.
 
 ```bash
 python3.12 -m venv .venv
-.venv/bin/python -m pip install '.[dev]'
+.venv/bin/python -m pip install -e '.[dev]'
 .venv/bin/python -m pytest models/<model-id>/tests
 ```
 
