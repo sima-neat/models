@@ -18,9 +18,9 @@ Four float tensors: a position encoding and the descriptors of 512 SuperPoint Op
 Preprocessing:
 
 1. Resize each image to 640×480 without keeping the aspect ratio, and run SuperPoint Open on it.
-2. Use the `LightGlueV1` profile with `top_k=512`. It suppresses nearby points within 4 pixels, keeps scores above 0.0005 and excludes the outer 4 pixels. The weights were tuned with suppression within 2 pixels and no threshold.
+2. Use the `MagicLeapDemoV1` profile with `top_k=512` and `score_threshold=0.0005`. It suppresses nearby points within 4 pixels and excludes the outer 4 pixels.
 3. Keep the points in descending score order. Skip the pair if either image yields fewer than 512 points.
-4. Use the unit-length descriptors from the decoder in the same order as the keypoints.
+4. Use the unit-length descriptors from the decoder in the same order as the keypoints. The profile interpolates them at (x/640×79, y/480×59), the coordinates the weights were tuned for.
 5. Normalize each position as ((x − 320) / 320, (y − 240) / 320).
 6. Multiply it by LightGlue's 32×2 keypoint projection, the checkpoint's `positional_encoder.projector.weight`, to get 32 phases.
 7. Build the 128-value encoding from the 32 cosines followed by the 32 sines, each value repeated in place: cos 1, cos 1, cos 2, cos 2, and so on.

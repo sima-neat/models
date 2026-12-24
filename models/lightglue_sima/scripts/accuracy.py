@@ -1,29 +1,27 @@
-"""Score LightGlue SiMa's relative pose AUC on yfcc100m-superpoint-open val on a DevKit.
+"""Score LightGlue SiMa's relative pose AUC on each accuracy dataset on a DevKit.
 
 See docs/getting-started.md for DevKit setup. Estimates relative pose from matched SuperPoint Open keypoints (512 per
-image) with essential-matrix RANSAC (1 px threshold) and reports pose_auc_5, pose_auc_10, and pose_auc_20 over all
-4,000 usable val pairs (SuperGlue match_pairs.py protocol).
+image) with essential-matrix RANSAC (1 px threshold) and reports pose_auc_5, pose_auc_10, and pose_auc_20 over usable
+pairs (4,000 in yfcc100m-superpoint-open val; 3,545 of 5,095 in drone-airfield-renders-superpoint-open-magicleapdemo
+val, following SuperGlue's match_pairs.py protocol).
 """
 
 from __future__ import annotations
 
+import argparse
+import json
 import os
 import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
 
 import cv2
+import model_report
 import numpy as np
 from calibration import IMAGE_HEIGHT, IMAGE_WIDTH, Pair, dataset_root, features, split_of, usable_pairs
 from model_inputs import subset
 from model_inputs.package import model_package
-from model_report.accuracy import (
-    RunnerQueue,
-    log_progress,
-    parse_accuracy_args,
-    parse_mpk,
-    save_accuracy_report,
-)
+from model_report.accuracy import RunnerQueue, log_progress, parse_mpk
 from utils.accuracy_helpers import (
     GroundTruth,
     Image,
@@ -210,32 +208,68 @@ def load_dataset(directory: Path, limit: int | None) -> tuple[Path, list[Pair], 
     return root, pairs, len(usable)
 
 
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--mpk", action="append", required=True, help="model=<compiled archive>")
+    parser.add_argument(
+        "--dataset",
+        action="append",
+        required=True,
+        help="<dataset-id>=<extracted directory>, once per accuracy dataset",
+    )
+    parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
+    parser.add_argument("--limit", type=int, help="score a seeded sample of this many usable pairs per dataset")
+    parser.add_argument("--resources", type=Path, help="directory holding package runtime files or licenses")
+    args = parser.parse_args(argv)
+    datasets: dict[str, Path] = {}
+    for entry in args.dataset:
+        if "=" not in entry:
+            parser.error("--dataset must be <id>=<extracted directory>")
+        dataset_id, dataset_dir = entry.split("=", 1)
+        if not dataset_id or not dataset_dir:
+            parser.error("--dataset must be <id>=<extracted directory>")
+        if dataset_id in datasets:
+            parser.error("--dataset names a dataset twice")
+        datasets[dataset_id] = Path(dataset_dir)
+    args.datasets = datasets
+
+    return args
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = parse_accuracy_args(__doc__, argv)
+    args = parse_args(argv)
     mpk = parse_mpk(args.mpk)
-    root, pairs, available = load_dataset(args.dataset_dir, args.limit)
+    loaded = {dataset_id: load_dataset(dataset_dir, args.limit) for dataset_id, dataset_dir in args.datasets.items()}
 
     options = pyneat.RunOptions()
     options.queue_depth = QUEUE_DEPTH
 
+    results: dict[str, dict] = {}
     with (
         model_package("lightglue_sima", {"model": mpk}) as model_package_dir,
         LightglueSima(model_package_dir) as matcher,
-        RunnerQueue(matcher.model, options) as queue,
     ):
-        started = time.monotonic()
-        metrics, mean_matches = score(root, pairs, predict(matcher, root, pairs, queue))
-        elapsed = time.monotonic() - started
+        for dataset_id, (root, pairs, available) in loaded.items():
+            model_report.log(f"{dataset_id}: {len(pairs)} of {available} usable pairs")
+            with RunnerQueue(matcher.model, options) as queue:
+                started = time.monotonic()
+                metrics, mean_matches = score(root, pairs, predict(matcher, root, pairs, queue))
+                elapsed = time.monotonic() - started
+            results[dataset_id] = {
+                "metrics": metrics,
+                "split": split_of(root),
+                "evaluated_samples": len(pairs),
+                "available_samples": available,
+                "details": {"inference_seconds": round(elapsed, 1), "mean_matches": round(mean_matches, 1)},
+            }
 
-    save_accuracy_report(
-        args.output,
-        args.dataset_id,
-        metrics,
-        split=split_of(root),
-        evaluated_samples=len(pairs),
-        available_samples=available,
-        details={"inference_seconds": round(elapsed, 1), "mean_matches": round(mean_matches, 1)},
-    )
+    report = model_report.from_accuracy(results)
+    report.save(args.output)
+    measured = {
+        dataset_id: {name: round(value, 4) for name, value in result["metrics"].items()}
+        for dataset_id, result in report.document["datasets"].items()
+    }
+    print(json.dumps(measured))
 
     return 0
 

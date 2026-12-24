@@ -1,6 +1,6 @@
-# Depth Anything V2 Small
+# Depth Anything V2 Small 686×518
 
-![Depth Anything V2 Small model hero](hero.png)
+![Depth Anything V2 Small 686×518 model hero](hero.png)
 
 ## Overview
 
