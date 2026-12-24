@@ -160,7 +160,8 @@ visitor can see.
   numbers together, and never mark one component best against a different component.
 - Render the current model report version, version 1. A metric with no tile or card
   goes under Other measurements, so every reported metric stays visible in the
-  developer view. `CUSTOMER_HIDDEN_METRICS` lists the metrics the customer view leaves out.
+  developer view. The customer view leaves out the metrics
+  `metrics.json` marks `internal`, which `CUSTOMER_HIDDEN_METRICS` lists.
 - Add a new metric to `tools/model_report/metrics.json` and to `metrics.js` or
   `accuracy-metrics.js`. Tests keep their labels, units, and directions in step.
 - Name each pipeline and speech reading in the catalog table with its label in
