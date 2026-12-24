@@ -2,13 +2,25 @@
 
 from __future__ import annotations
 
+import argparse
 import ast
+import importlib.abc
+import importlib.machinery
+import re
+import runpy
+import sys
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
+import tomllib
+from model_registry.benchmark_declarations import benchmark_runner
 from model_registry.model import load_model
 
-MODELS = Path(__file__).resolve().parents[1] / "models"
+ROOT = Path(__file__).resolve().parents[1]
+MODELS = ROOT / "models"
+BENCHMARK_SCRIPTS = sorted(MODELS.glob("*/scripts/performance.py")) + sorted(MODELS.glob("*/scripts/accuracy.py"))
 REQUIRED = {
     "convert.py": {"validate_source", "convert", "main"},
     "surgery.py": {"prepare_model"},
@@ -294,3 +306,140 @@ def test_interface_checks_allow_regex_compile_and_deferred_quantize_imports(tmp_
         path.write_text(text, encoding="utf-8")
 
     assert interface_violations(scripts) == []
+
+
+# Packages a script imports under another name. Add one when a script declares it.
+IMPORT_NAMES = {"scikit-image": "skimage", "scikit-learn": "sklearn"}
+
+
+class ArgumentsAccepted(Exception):
+    """A script parsed its command line, so the rest of it does not run."""
+
+
+class StandInPackages(importlib.abc.MetaPathFinder, importlib.abc.Loader):
+    """Imports a named package as a mock, unless the host has the real one. Its submodules are then real too."""
+
+    def __init__(self, packages: set[str]) -> None:
+        self.packages = packages
+
+    def find_spec(self, name, path=None, target=None):
+        parent, _, child = name.rpartition(".")
+        if name in self.packages or child and isinstance(sys.modules.get(parent), MagicMock):
+            return importlib.machinery.ModuleSpec(name, self, is_package=True)
+
+    def create_module(self, spec):
+        return MagicMock()
+
+    def exec_module(self, module):
+        pass
+
+
+@pytest.fixture
+def stand_in_packages(monkeypatch) -> Iterator[Callable[[set[str]], None]]:
+    def install(packages: set[str]) -> None:
+        monkeypatch.setattr(sys, "meta_path", [*sys.meta_path, StandInPackages(packages)])
+
+    loaded = set(sys.modules)
+    yield install
+    for name in set(sys.modules) - loaded:
+        # A module that imported a mock must not reach the next test either.
+        if any(isinstance(value, MagicMock) for value in (sys.modules[name], *vars(sys.modules[name]).values())):
+            del sys.modules[name]
+
+
+def board_packages(stage: str, scripts: Path) -> set[str]:
+    """What a script may import on the DevKit besides the repository's tools: PyNeat and its declared wheels."""
+    requirements = scripts / f"requirements-{stage}.txt"
+    lines = requirements.read_text(encoding="utf-8").splitlines() if requirements.is_file() else []
+    declared = {re.match(r"[\w-]+", line)[0] for line in lines if line and line[0] != "#"}
+    return {"pyneat"} | {IMPORT_NAMES.get(package, package.replace("-", "_")) for package in declared}
+
+
+def runner_arguments(stage: str, model: dict, scripts: Path) -> list[str]:
+    """Every option scripts/run_model_<stage>.sh can pass this model's script."""
+    datasets = model.get("accuracy", {}).get("datasets", {})
+    components = [component["id"] for component in model["components"]]
+    runner = benchmark_runner(model)
+    deployment = model["components"][0]["interface"]["format"] == "huggingface"
+
+    arguments = ["--output", "output"]
+    if deployment:
+        arguments += ["--deployment", "deployment"]
+    elif stage == "performance" and len(components) == 1:
+        arguments += ["--mpk", "model.tar.gz"]
+    else:
+        arguments += [item for component in components for item in ("--mpk", f"{component}={component}.tar.gz")]
+
+    if stage == "performance":
+        if runner == "mole":
+            has_baseline = any("benchmark_baseline" in profile for profile in model["build_profiles"])
+            return arguments + (["--baseline", "benchmark-baseline.json"] if has_baseline else [])
+        # The script picks its input from the first dataset.
+        datasets = dict(list(datasets.items())[:1])
+        has_resources = bool(model.get("resources")) and not deployment
+    else:
+        # A PyNeat script takes one cap for all its datasets, and a text generation script one per dataset.
+        caps = {name: dataset["samples"] for name, dataset in datasets.items() if "samples" in dataset}
+        limits = [f"{name}={cap}" for name, cap in caps.items()] if runner == "mole" else sorted(set(caps.values()))
+        arguments += [item for limit in limits for item in ("--limit", str(limit))]
+        compile_script = scripts / "compile.py"
+        has_resources = compile_script.is_file() and "runtime_files=" in compile_script.read_text(encoding="utf-8")
+
+    arguments += [item for name in datasets for item in ("--dataset", f"{name}={name}")]
+    return arguments + (["--resources", "resources"] if has_resources else [])
+
+
+def test_the_argument_check_passes_every_option_of_the_runners() -> None:
+    # A new runner option must reach `runner_arguments`, or the check below misses the scripts that refuse it.
+    for stage in ("performance", "accuracy"):
+        runner = (ROOT / "scripts" / f"run_model_{stage}.sh").read_text(encoding="utf-8")
+        measurement = runner[runner.index("mpks=()") if stage == "performance" else runner.index("build=()") :]
+        options = set(re.findall(r"=\((--[a-z-]+) ", measurement)) | {"--output"}
+        if '--deployment "$deployment"' in measurement:
+            options.add("--deployment")
+
+        passed = {
+            argument
+            for script in BENCHMARK_SCRIPTS
+            if script.stem == stage
+            for argument in runner_arguments(stage, load_model(script.parents[1]), script.parent)
+            if argument.startswith("--")
+        }
+
+        assert passed == options, stage
+
+
+@pytest.mark.parametrize("script", BENCHMARK_SCRIPTS, ids=lambda path: f"{path.parents[1].name}-{path.stem}")
+def test_benchmark_scripts_accept_what_their_runner_passes(
+    script: Path, monkeypatch, isolated_script_dir, stand_in_packages
+) -> None:
+    # Without this check, a refused argument shows only on the DevKit, after the model compiled.
+    arguments = runner_arguments(script.stem, load_model(script.parents[1]), script.parent)
+    parse_args = argparse.ArgumentParser.parse_args
+
+    def parse_and_stop(parser: argparse.ArgumentParser, *args, **options):
+        parse_args(parser, *args, **options)
+        raise ArgumentsAccepted
+
+    monkeypatch.setattr(argparse.ArgumentParser, "parse_args", parse_and_stop)
+    monkeypatch.setattr(sys, "argv", [str(script), *arguments])
+    stand_in_packages(board_packages(script.stem, script.parent))
+
+    with isolated_script_dir(script.parent), pytest.raises(ArgumentsAccepted):
+        runpy.run_path(str(script), run_name="__main__")
+
+
+def test_benchmark_tests_import_only_what_the_devkit_job_installs() -> None:
+    # The job that runs them installs this repository with its `tests` extra. The host suite has every package.
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    installed = {re.match(r"[\w-]+", requirement)[0] for requirement in project["optional-dependencies"]["tests"]}
+    tools = {path.name for path in (ROOT / "tools").iterdir() if (path / "__init__.py").is_file()}
+    available = sys.stdlib_module_names | installed | tools
+
+    violations = [
+        f"{path.relative_to(ROOT)}: {package}"
+        for path in sorted(MODELS.glob("*/tests/benchmark/**/*.py"))
+        for package in sorted(_imported_roots(ast.parse(path.read_bytes()).body) - available)
+    ]
+
+    assert not violations, "Import these inside the test that needs them:\n" + "\n".join(violations)
