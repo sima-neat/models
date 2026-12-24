@@ -40,15 +40,23 @@ scripts hold no such mechanics.
 | a baseline's sample selection, prediction steps, scoring call and model settings | the model's `baseline_accuracy.py` ([sharing host code](baseline-accuracy.md#sharing-host-code)) |
 | one model's architecture-, framework-, task-, or pipeline-specific support mechanics for one stage beyond `tools/model_utils/`, `model_report.{accuracy,performance}`, and `frame.load_frame` (such as custom ONNX matchers, COCO row/stat builders, DOTA tiling, or dependent runner threads) | `models/<id>/scripts/utils/<stage>_helpers.py` |
 | one model's architecture-specific ONNX graph matching, extraction, splicing and custom validation behind `surgery.py` | `models/<id>/scripts/utils/surgery_helpers.py` |
-| one model's own algorithm, network part or dataset format | a named module beside the scripts, such as LightStereo's `scene_flow.py` |
+| one model's own algorithm, network part or dataset format | the documented script that owns the step, or its stage helper. Never a new file ([allowed files](#allowed-files)) |
 | a trivial forwarding wrapper around `tools/model_utils/`, `tools/model_inputs/`, or a single 1-line call | inline in the stage script (never add a forwarding wrapper) |
 
 `utils/` holds only `__init__.py` (docstring only) and whichever of the five stage helpers the
 model needs. Delete `scripts/utils/__init__.py` (and `scripts/utils/`) when no stage helper remains.
-A domain module such as [`scene_flow.py`](../../../../models/lightstereo_s/scripts/scene_flow.py)
-or [`keypoints.py`](../../../../models/superpoint_open/scripts/keypoints.py) stays outside `utils/`
-because its name says what it computes and it is not tied to one stage. It is a compile input, and
-an input of each other stage that imports it.
+
+### Allowed files
+
+`scripts/` holds only the files that
+[create the directory](../../../../docs/adding-a-model.md#2-create-the-directory) lists. Never add
+another one, whatever its name or purpose. When code seems to fit none of them, simplify it with
+`tools/model_inputs/` or `tools/model_utils/`, or put it in the script that owns the decision.
+A new kind of file needs the owner's approval and a change to that list first.
+
+[A test](../../../../tests/test_script_helpers.py) fails on any other file. It names the older models
+that still hold one, such as LightStereo's `scene_flow.py`. They are no example to follow, and that
+list only shrinks.
 
 Follow [`coding-style.md`](../../../coding-style.md#every-script) in helper files too: a 1-line
 module docstring naming the caller, no Google `Args:`/`Returns:` blocks, `#` comments only for
@@ -71,8 +79,8 @@ The table shows direct effects. A new compile run also changes the identity of i
 | none | `inference.py` ([inference.md](inference.md)) | | |
 
 A benchmark that imports `calibration.py` therefore keeps `utils/compile_helpers.py` out of that
-import chain. Support code behind such a `calibration.py`, such as an annotation reader, goes in a
-named module beside the scripts. Follow [host imports](workflow.md#host-imports-stay-compiler-free)
+import chain. Support code behind such a `calibration.py`, such as an annotation reader, stays in
+`calibration.py` and reads through `model_inputs.images`. Follow [host imports](workflow.md#host-imports-stay-compiler-free)
 for compiler-free and lean-venv boundaries across `tools/model_utils/onnx_graph.py`, `quantize.py`,
 and `scripts/utils/`. `inference.py` imports no `model_utils`, `model_registry` or ordinary sibling.
 Follow nested imports too: a compile helper that imports `inference.py` would depend on code the
@@ -173,8 +181,9 @@ only the changed lines, so support code that was already inline goes unnoticed.
 1. Open the script without its helpers and list its functions, classes and constants.
 2. Write beside each one the SiMa step or model decision it shows a customer. Move each one that
    shows neither, such as numerical comparison loops, file or annotation parsing, row building,
-   metric extraction, output pairing and frame loading. Move it to the stage's helper, or to a
-   named module for code behind a `calibration.py` that a benchmark imports.
+   metric extraction, output pairing and frame loading. Move it to the stage's helper. Code
+   behind a `calibration.py` that a benchmark imports stays there, as short as
+   `model_inputs.images` makes it. Never add a file ([allowed files](#allowed-files)).
 3. Split a function that mixes both. The step or decision stays, and the helper takes the script's
    decisions, such as seeds, tolerances and the split, as arguments.
 4. Compare the list with the same script of a sibling model or one with the same task. For each

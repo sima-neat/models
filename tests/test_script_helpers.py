@@ -1,4 +1,5 @@
-"""Local script helpers stay with their stage (agents/skills/models-write-scripts/references/helpers.md).
+"""scripts/ holds only documented files, and local script helpers stay with their stage
+(agents/skills/models-write-scripts/references/helpers.md).
 
 An ONNX model's scripts/utils/ holds an inert __init__.py and the stage helpers. A stage script may reach,
 directly or through the siblings and helpers it imports, only its own stage's helper, so a helper edit reruns
@@ -11,6 +12,7 @@ from __future__ import annotations
 
 import ast
 import importlib
+import re
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -34,6 +36,68 @@ ALLOWED_HELPERS = {
     "performance.py": {"utils/performance_helpers.py"},
     "inference.py": set(),
 }
+
+
+# Older models that hold a file docs/adding-a-model.md does not list. Never add an entry: move the code instead.
+UNDOCUMENTED_SCRIPTS = {
+    "clip_vit_b_16": {"text_probe.npz"},
+    "depth_anything_3_small_1view_280x504": {"preprocess.py"},
+    "depth_anything_3_small_1view_378x504": {"preprocess.py"},
+    "lightstereo_l": {"scene_flow.py"},
+    "lightstereo_m": {"scene_flow.py"},
+    "lightstereo_s": {"scene_flow.py"},
+    "raft_stereo_realtime": {"scene_flow.py"},
+    "siglip2_vit_b_16": {"text_encoder_check.npz"},
+    "superpoint": {"keypoints.py"},
+    "superpoint_open": {"keypoints.py"},
+    "supertonic_3": {
+        "graph_tools.py",
+        "runtime_inputs.py",
+        "vector_contract.py",
+        "vector_transforms.py",
+        "vocoder_surgery.py",
+    },
+    "yolo_world_l": {"clip.py", "detector.py"},
+    "yolo_world_m": {"clip.py", "detector.py"},
+    "yolo_world_s": {"clip.py", "detector.py"},
+}
+
+
+def documented_scripts() -> set[str]:
+    """The files the model folder listing in docs/adding-a-model.md allows under scripts/, relative to it."""
+    guide = (ROOT / "docs/adding-a-model.md").read_text(encoding="utf-8")
+    listing = guide.split("\n  scripts/\n", 1)[1].split("\n  tests/", 1)[0]
+    scripts, helpers = listing.split("\n    utils/", 1)
+    names = set(re.findall(r"^ {4}([\w-]+\.\w+)", scripts, re.MULTILINE))
+    return names | {f"utils/{name}" for name in re.findall(r"^ {6}(\w+\.py)", helpers, re.MULTILINE)}
+
+
+def undocumented_scripts(models: Path) -> dict[str, set[str]]:
+    """Each model's files under scripts/ that the documentation does not list."""
+    allowed = documented_scripts() | {"utils/__init__.py"}
+    found = {}
+    for scripts in sorted(models.glob("*/scripts")):
+        files = {
+            path.relative_to(scripts).as_posix()
+            for path in scripts.rglob("*")
+            if path.is_file() and "__pycache__" not in path.parts and path.name != ".DS_Store"
+        }
+        # The listing allows config.py for a LLiMa model, which compiles with compile.sh.
+        extra = files - (allowed if "compile.sh" in files else allowed - {"config.py"})
+        if extra:
+            found[scripts.parent.name] = extra
+    return found
+
+
+def test_scripts_hold_only_documented_files() -> None:
+    assert undocumented_scripts(ROOT / "models") == UNDOCUMENTED_SCRIPTS
+
+
+@pytest.mark.parametrize("name", ["people.py", "config.py", "utils/shared_helpers.py", "data/names.json"])
+def test_an_undocumented_script_is_reported(tmp_path: Path, name: str) -> None:
+    write_scripts(tmp_path / "detector", {**HELPER_FILES, "compile.py": "", "requirements-convert.txt": "", name: ""})
+
+    assert undocumented_scripts(tmp_path) == {"detector": {name}}
 
 
 def holds_only_a_docstring(path: Path) -> bool:

@@ -56,6 +56,7 @@ models/<model-id>/
   scripts/
     compile.py                    # compile stage of an ONNX model: writes one MPK per component
     compile.sh                    # compile stage of a LLiMa model, in place of compile.py
+    config.py                     # optional settings that a LLiMa model's compile.sh passes
     inference.py                  # standalone PyNeat example, when provided
     performance.py                # performance stage, when model.yaml declares performance
     requirements-performance.txt  # optional wheels for performance.py
@@ -86,8 +87,10 @@ models/<model-id>/
 Declare the sources, build profiles, datasets and benchmark stages in
 `model.yaml`. [Step 11](#11-write-the-readme) describes the README.
 
-Use only the files the model needs. Keep each script's module docstring to 1–3
-lines pointing to [Getting started](getting-started.md) (keeping `surgery.py`'s
+Use only the files the model needs, and add no other file under `scripts/`. A
+test rejects any file the list does not name.
+
+Keep each script's module docstring to 1–3 lines pointing to [Getting started](getting-started.md) (keeping `surgery.py`'s
 1-line summary, `quantize.py`'s 1-line summary, `accuracy.py`'s protocol
 summary, and `baseline_accuracy.py`'s shared-vs-replaced note), with no
 copyable CLI/setup blocks, no Google `Args:`/`Returns:` blocks, `#` comments

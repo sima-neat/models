@@ -184,6 +184,9 @@ later or never. Apply them while you write.
   [helpers.md](skills/models-write-scripts/references/helpers.md)). Delete `scripts/utils/__init__.py`
   when no stage helper remains. Shared helpers under `tools/` hold zero per-model switches or flags,
   because editing a shared file recompiles or remeasures every model that hashes it.
+- **`scripts/` holds only the documented files.** [Create the directory](../docs/adding-a-model.md#2-create-the-directory)
+  lists them. Never add another script or module beside them, whatever it holds
+  ([allowed files](skills/models-write-scripts/references/helpers.md#allowed-files)).
 - **Each size of a family is independent.** A size imports nothing from another size's folder.
   Its scripts and local helpers repeat a sibling's code where the steps agree, so a change to one
   size reruns that size alone. When a sibling needs the same fix, make it there too and count
