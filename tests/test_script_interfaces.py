@@ -10,6 +10,7 @@ import re
 import runpy
 import sys
 from collections.abc import Callable, Iterator
+from importlib.metadata import packages_distributions
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -432,7 +433,10 @@ def test_benchmark_scripts_accept_what_their_runner_passes(
 def test_benchmark_tests_import_only_what_the_devkit_job_installs() -> None:
     # The job that runs them installs this repository with its `tests` extra. The host suite has every package.
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
-    installed = {re.match(r"[\w-]+", requirement)[0] for requirement in project["optional-dependencies"]["tests"]}
+    requirements = project["dependencies"] + project["optional-dependencies"]["tests"]
+    declared = {re.match(r"[\w-]+", requirement)[0].lower() for requirement in requirements}
+    # A package can import under another name, such as PyYAML's `yaml`.
+    installed = {name for name, owners in packages_distributions().items() if declared & {o.lower() for o in owners}}
     tools = {path.name for path in (ROOT / "tools").iterdir() if (path / "__init__.py").is_file()}
     available = sys.stdlib_module_names | installed | tools
 
