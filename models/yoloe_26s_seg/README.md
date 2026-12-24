@@ -19,7 +19,7 @@ one: prompted with "goat" and "dog", goats can come back as dogs.
 
 Text preprocessing, per name, with the `prompt_assets` files:
 
-1. Tokenize with `tokenizer.json` to at most 77 tokens, start and end-of-text included, right-padded with ID 0.
+1. Tokenize with `tokenizer.json`: at most 77 tokens, start and end-of-text included, right-padded with ID 0 to 77 tokens.
 2. Look each token up in `token_embedding_table.npy` to fill `token_embeddings`.
 3. Set `eos_selector` to one at the end-of-text token, ID 49407.
 

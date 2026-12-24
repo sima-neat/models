@@ -134,7 +134,7 @@ reference_metrics:
   conditions: FP32 ONNX Runtime, 5000 samples, FP32 MobileCLIP2-B text encoder, all
     80 COCO prompts, 640x640 letterbox (rect=False), single label per cell unlike
     Ultralytics val's multi_label, score at least 0.001, class-wise NMS IoU 0.7, top
-    300, masks decoded at 160x160
+    300, masks cropped at 160x160, then resized bilinearly to source pixels
   metrics:
     coco_mask_map: 0.302547536840965
     coco_mask_ap50: 0.4952916482967159

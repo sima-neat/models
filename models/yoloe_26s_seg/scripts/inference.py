@@ -243,7 +243,8 @@ class Yoloe26sSeg:
         """
         gain, left, top, width, height = geometry
         corners = (boxes[:, :4].astype(np.float64) - [left, top] * 2) / gain
-        # Halves away from zero, as BoxDecode rounds.
+        # Halves round up. On the corners the clip keeps, zero or more, that equals BoxDecode's std::lround, which
+        # rounds halves away from zero.
         corners = np.floor(corners + 0.5)
         corners[:, 0::2] = corners[:, 0::2].clip(0, width)
         corners[:, 1::2] = corners[:, 1::2].clip(0, height)

@@ -25,8 +25,9 @@ TEXT_COMPONENT_ID = "text_encoder"
 # The detector's BF16 regions, per level: the last box convolution, the class embedding branch's last convolution,
 # everything from that embedding to the class logits (the contrast with the normalized text embeddings, the level's
 # scale and bias, and the prompt mask), and the mask coefficient branch's last convolution; and once, the prototypes'
-# last convolution with its SiLU. Each mask is a sigmoid of 32 coefficient-prototype products, which adds up the
-# rounding of both.
+# last convolution with its SiLU. BoxDecode refuses carriers of mixed source dtypes ("boxdecode selected carrier
+# lineages mix incompatible source dtypes", measured on the DevKit with INT8 prototypes beside the BF16 heads), so the
+# mask coefficients and prototypes stay BF16 like the box and class carriers.
 BF16_ROLES = ("box_conv", "class_conv", "class_logits", "mask_conv", "proto_conv")
 # The prototypes' last convolution and its SiLU, a Sigmoid and the Mul by it.
 PROTO_OPERATIONS = ("Conv", "Sigmoid", "Mul")

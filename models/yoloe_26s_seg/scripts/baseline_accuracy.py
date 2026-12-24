@@ -37,8 +37,8 @@ SELECTION = boxdecode.Selection(
 )
 CONDITIONS = (
     f"FP32 MobileCLIP2-B text encoder, all {accuracy.COCO_CLASS_COUNT} COCO prompts, {IMAGE_SIZE}x{IMAGE_SIZE} "
-    f"letterbox (rect=False), single label per cell unlike Ultralytics val's multi_label, {SELECTION}, masks decoded "
-    f"at {Yoloe26sSeg.MASK_SIZE}x{Yoloe26sSeg.MASK_SIZE}"
+    f"letterbox (rect=False), single label per cell unlike Ultralytics val's multi_label, {SELECTION}, masks cropped "
+    f"at {Yoloe26sSeg.MASK_SIZE}x{Yoloe26sSeg.MASK_SIZE}, then resized bilinearly to source pixels"
 )
 
 
