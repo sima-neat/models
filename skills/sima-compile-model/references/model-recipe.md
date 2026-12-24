@@ -349,8 +349,16 @@ with the official model.
   exports the graphs. Either way `convert.py` hands over the file it already has
   and writes no intermediate file only for `surgery.py` to read back.
 - A value that fixes the exported graph's shapes, such as a streaming chunk
-  size, is a constant in `surgery.py`, not a build parameter, because the
-  published graph cannot depend on a build profile.
+  size or a folded input size, is a constant in `surgery.py`, not a build
+  parameter, because the published graph cannot depend on a build profile.
+  Another input size is therefore another model. In a vision transformer the
+  input size sets the token count, and MLA time can fall faster than the square
+  of the token count: Depth Anything V2 Small's `w8a16` build takes 19.0 ms on
+  the MLA at 392×518 (1037 tokens) against 72.4 ms at 518×686 (1814 tokens),
+  3.8 times less for 1.75 times fewer tokens, and runs at 52.6 against 13.8 fps
+  on a DevKit, while NYU Depth V2 abs_rel moves from 0.051 to 0.056.
+  When an application shares the MLA with other models, a smaller size published
+  as its own model can fit where the published size does not.
 - Precision marks that depend on the build profile, such as the operations a
   mixed profile runs in BF16, are a compile step, not surgery. They belong in
   `quantize.py`'s [`apply_mixed_precision`](#quantizepy), which `compile.py`

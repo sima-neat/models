@@ -30,6 +30,7 @@ class SuperpointOpen:
         *,
         top_k: int = 1_000,
         profile: pyneat.SuperPointProfile = pyneat.SuperPointProfile.MagicLeapDemoV1,
+        score_threshold: float | None = None,
         max_frame_width: int = 1280,
         max_frame_height: int = 720,
     ) -> None:
@@ -38,6 +39,9 @@ class SuperpointOpen:
 
         if profile not in (pyneat.SuperPointProfile.MagicLeapDemoV1, pyneat.SuperPointProfile.LightGlueV1):
             raise ValueError(f"expected MagicLeapDemoV1 or LightGlueV1, got {profile!r}")
+
+        if score_threshold is not None and not 0 <= score_threshold <= 1:
+            raise ValueError(f"score_threshold must be between 0 and 1, got {score_threshold!r}")
 
         for name, value in (("max_frame_width", max_frame_width), ("max_frame_height", max_frame_height)):
             if not 1 <= value <= self.MAX_SOURCE_SIDE:
@@ -65,6 +69,9 @@ class SuperpointOpen:
         options.decode_type = pyneat.BoxDecodeType.SuperPoint
         options.superpoint.profile = profile
         options.top_k = top_k
+        # Unset, the profile's own threshold applies: 0.015 for MagicLeapDemoV1 and 0.0005 for LightGlueV1.
+        if score_threshold is not None:
+            options.score_threshold = score_threshold
 
         self.model = pyneat.Model(str(mpk), options)
         self._runner: Any | None = None
