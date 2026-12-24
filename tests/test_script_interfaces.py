@@ -343,8 +343,11 @@ def stand_in_packages(monkeypatch) -> Iterator[Callable[[set[str]], None]]:
     loaded = set(sys.modules)
     yield install
     for name in set(sys.modules) - loaded:
-        # A module that imported a mock must not reach the next test either.
-        if any(isinstance(value, MagicMock) for value in (sys.modules[name], *vars(sys.modules[name]).values())):
+        # A module that imported a mock must not reach the next test either, nor a package that holds such a module.
+        holds_mock = any(
+            isinstance(value, MagicMock) for value in (sys.modules[name], *vars(sys.modules[name]).values())
+        )
+        if holds_mock or name.partition(".")[0] == "models":
             del sys.modules[name]
 
 
