@@ -328,6 +328,7 @@ tasks, and may hold other known accuracy metrics. The files list these today:
 | ADE20K | semantic segmentation | `miou` |
 | DAVIS 2017 | video object segmentation | `jf_mean`, `j_mean`, `f_mean` |
 | DOTA v1.0 | oriented object detection | `dota_obb_map50` |
+| Drone airfield renders (SuperPoint Open MagicLeapDemoV1 keypoints) | feature matching | `pose_auc_5`, `pose_auc_10`, `pose_auc_20` |
 | FLEURS English | automatic speech recognition | `wer` |
 | FLEURS Japanese | automatic speech recognition | `cer` |
 | GSM8K | text generation | `gsm8k_exact_match` |
@@ -450,6 +451,11 @@ the baseline of
 [DINO ResNet-50](https://github.com/sima-neat/models/tree/develop/models/dino_resnet_50)
 on 5,000 ImageNet validation images moved from 0.8002 to 0.8000, because one
 image's k-NN result changed.
+ONNX Runtime and NumPy count too. On the same ONNX, pairs and script, the FP32
+pose AUC of
+[LightGlue (SiMa)](https://github.com/sima-neat/models/tree/develop/models/lightglue_sima)
+on `yfcc100m-superpoint-open` val is 0.1471 / 0.2791 / 0.4304 with ONNX Runtime
+1.32.0 and NumPy 2.5.5, and 0.1470 / 0.2789 / 0.4302 with 1.21.1 and 1.26.4.
 
 When OpenCV estimates camera pose from matched points, compare the pose
 metrics after an upgrade even if the matches agree. On 3,978 image pairs,
