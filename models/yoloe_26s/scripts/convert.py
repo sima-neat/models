@@ -63,6 +63,8 @@ DETECTOR = (
 # How far the prepared graphs in ONNX Runtime may be from PyTorch: on the class embeddings, and on the detector's boxes
 # (pixels) and class scores for the bus image with the 80 COCO names.
 EMBEDDING_ATOL, BOX_ATOL, SCORE_ATOL = 1e-5, 1e-2, 1e-3
+# Boxes also get a relative part, because float32 export rounding grows with the box value.
+BOX_RTOL = 1e-4
 
 
 def convert(source, output_dir):
@@ -266,13 +268,13 @@ def compare_outputs(text_encoder, detector, text_graph, detector_graph, token_ta
     inputs = {"images": images, "text_embeddings": expected[None], "prompt_mask": np.ones((1, len(names)), np.float32)}
     actual = decode_heads(open_session(detector_graph).run(list(DETECTOR_OUTPUTS), inputs))
 
-    for name, value, wanted, atol in (
-        ("boxes", actual[:, :4], reference[:, :4], BOX_ATOL),
-        ("class scores", actual[:, 4:], reference[:, 4 : 4 + len(names)], SCORE_ATOL),
+    for name, value, wanted, rtol, atol in (
+        ("boxes", actual[:, :4], reference[:, :4], BOX_RTOL, BOX_ATOL),
+        ("class scores", actual[:, 4:], reference[:, 4 : 4 + len(names)], 0, SCORE_ATOL),
     ):
         if value.shape != wanted.shape or not np.isfinite(value).all():
             raise ValueError(f"Unexpected or non-finite {name}: {value.shape} vs {wanted.shape}")
-        np.testing.assert_allclose(value, wanted, rtol=0, atol=atol, err_msg=name)
+        np.testing.assert_allclose(value, wanted, rtol=rtol, atol=atol, err_msg=name)
 
 
 def decode_heads(heads):
