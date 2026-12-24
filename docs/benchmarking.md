@@ -338,15 +338,16 @@ A speech recognition model, Whisper included, measures recordings of the first d
 `model.yaml` lists under `accuracy`. Its accuracy stage scores that dataset too, and any
 others listed. MoLE measures neither. Every speech model times its recordings with the
 same shared code. Parakeet TDT 0.6B v3, Nemotron 3.5 ASR Streaming 0.6B 320 ms,
-Fluid Speech Pro, and Whisper Large v3 Turbo read FLEURS en-US test here, while
+Fluid Speech Pro, Cohere Transcribe 2.0 Nano and Whisper Large v3 Turbo read
+FLEURS en-US test here, while
 Whisper Small and Whisper Medium read FLEURS Japanese test. Nemotron 80 ms scores
 FLEURS alone. Nemotron 320 ms, Whisper Small, and Whisper Medium also score FLEURS
 Japanese test, by character error rate alone.
 For Parakeet, Nemotron and Fluid Speech Pro, `performance_recordings` in
 [`tools/model_inputs/fleurs.py`](../tools/model_inputs/fleurs.py) selects the
 first recordings in filename order that together hold at least 30 s of audio,
-and each recording stays whole. The Whisper models measure window clips, which
-the end of this section describes.
+and each recording stays whole. Cohere and Whisper measure clips made from
+whole recordings, as described below.
 [`tools/model_report/speech_performance.py`](../tools/model_report/speech_performance.py)
 then times them. One pass transcribes each recording once, one after another,
 each from fresh model state, as fast as the model allows. Two warm-up passes run
@@ -356,20 +357,24 @@ above 1 is faster than real time. `latency_avg_ms` and its percentiles are the
 time for one step whose audio is ready, such as one Parakeet window or one
 Nemotron chunk. `feature_latency_ms`, `encoder_latency_ms`, and
 `decoder_latency_ms` are the mean time of that step's log-mel features, its
-encoder call with its tensors, and its token decoding. A recording's first step
-also sets the model up, so it counts toward `rtfx` and not toward the latencies.
+encoder call with its tensors, and its token decoding. When a recording's first
+step sets up the model, as for Parakeet and Nemotron, only `rtfx` includes it.
+
+For Cohere and Whisper, `window_clips` in `fleurs.py` joins consecutive recordings
+in filename order while they fit in one window. The script times the first 10
+clips. A FLEURS recording lasts about 10 s, so timing one recording per request
+would mostly measure padding. Each clip takes one step, which counts toward both
+`rtfx` and latency. Cohere uses a 35 s window and times the frontend, encoder and
+decoder separately.
+
 A Whisper model runs behind Neat's GenAI server, which takes one whole recording
 per request and transcribes it in one 30 s window. Shorter audio is padded with
 silence, and audio past 30 s is dropped. Both Whisper scripts read the window
 from `n_samples` and `sampling_rate` in the deployment's
 `devkit/preprocessor_config.json`, and send each request through
 [`tools/model_inputs/genai_transcription.py`](../tools/model_inputs/genai_transcription.py).
-Its performance measures clips: `window_clips` in `fleurs.py` joins consecutive
-recordings in filename order as far as whole recordings fit in the window, and
-the script measures the first 10 clips. A FLEURS recording holds about 10 s, so one recording per request would
-time mostly the padding. Its step is one clip, its first step counts toward the
-latencies, and its report holds no stage latencies, because the script cannot
-time the stages apart from outside the server. Both Whisper scripts stop with an
+Whisper reports no stage latencies because the script cannot time the stages
+separately from outside the server. Both Whisper scripts stop with an
 error for a recording longer than the window, whose transcript would miss the rest.
 The report holds no `throughput_fps` and no `energy_per_inference_joules`,
 because a step of one model holds a different amount of audio from a step of

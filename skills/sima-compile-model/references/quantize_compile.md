@@ -49,7 +49,7 @@ skill's folder when you run the command from there.
 | `--dataset_images` | `./calib_images` | Folder of `.jpg`, `.jpeg`, `.png`, and `.bmp` calibration images. Every input receives the same images, resized to its own shape as `--resize` sets, with bilinear resampling. |
 | `--resize` | `stretch` | How a calibration image reaches the input shape. `stretch` resizes it to the shape and ignores the aspect ratio. `letterbox` scales it to fit, centers it, and pads the rest with 114, Neat's default letterbox fill. Use the mode the deployed model's preprocessing uses: a YOLO detector letterboxes. |
 | `--num_calib_samples` | `50` | The most images calibration reads, taken in sorted file-name order. |
-| `--calib_method` | `mse` | Calibration method, such as `mse` or `entropy`. |
+| `--calib_method` | `mse` | Calibration method: `mse`, `min_max`, `entropy`, or `percentile`. |
 | `--mean`, `--std` | `0 0 0`, `1 1 1` | RGB normalization applied after pixels are scaled to [0, 1]. |
 | `--requant_mode` | `sima` | INT8 requantization mode, `sima` or `tflite`. |
 | `--bf16-weights` | off | BF16 weights. BF16 weights also select BF16 activations. |
@@ -101,6 +101,14 @@ the pose needs, took 5.2 ms instead of 6.9 ms. The three-output package took
 So keep the original model's outputs, and drop one only when no consumer needs
 it and the remaining cost matters. State that such a package differs from the
 original model.
+
+Retry with `--calib_method min_max` too. `mse` may clip rare large activations,
+and `min_max` keeps the whole range. With the same 10 calibration images, the
+`w8a8_mixed` build of
+[Depth Anything V2 Small 518×392](https://github.com/sima-neat/models/tree/develop/models/depth_anything_v2_small_392x518)
+scored AbsRel 0.0596 on NYU Depth V2 with `mse` and 0.0576 with `min_max`,
+against 0.0552 in FP32. A single outlier widens `min_max`'s range, so another
+model can lose accuracy with it: measure both.
 
 ## Outputs
 
