@@ -11,8 +11,8 @@ independently trained weights. Match the descriptors of two images, such as
 consecutive drone frames, to link the same scene points for visual odometry,
 mapping, and image alignment. Compare the descriptors in your application, or
 use LightGlue (SiMa), a matcher trained on SuperPoint Open's descriptors. It
-needs 512 keypoints per image. Use the `LightGlueV1` profile with
-`top_k=512` for that pairing.
+needs 512 keypoints per image. Use the `MagicLeapDemoV1` profile with
+`top_k=512` and `score_threshold=0.0005` for that pairing.
 
 ## Inputs
 
