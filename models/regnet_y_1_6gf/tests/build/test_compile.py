@@ -230,6 +230,32 @@ def test_a_failed_audit_publishes_no_mpk(
     assert not Path(compile.call_args.kwargs["output_path"]).exists()
 
 
+def test_only_the_audited_mpk_reaches_the_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    recipe = load_script("compile")
+    monkeypatch.setattr(recipe, "audit_float32_single_mla_mpk", MagicMock())
+    quantized = recipe.load_model.return_value.quantize.return_value
+
+    def save(model_name: str, output_directory: str) -> None:
+        for suffix in (".sima", ".sima.json", ".fp32.sima", ".fp32.sima.json"):
+            (Path(output_directory) / f"{model_name}{suffix}").touch()
+
+    quantized.save.side_effect = save
+    recipe.AfeModel.load.return_value.compile.side_effect = lambda output_path, log_level: (
+        Path(output_path) / "regnet_y_1_6gf_w16a16_mpk.tar.gz"
+    ).touch()
+
+    archive, _ = recipe.compile_model(tmp_path / "model.onnx", tmp_path / "model", "w16a16", None)
+
+    assert [path.name for path in (tmp_path / "model").iterdir()] == ["regnet_y_1_6gf_w16a16_mpk.tar.gz"]
+    assert archive == tmp_path / "model" / "regnet_y_1_6gf_w16a16_mpk.tar.gz"
+    # The compiled model is the one saved in, and reloaded from, the removed build directory.
+    directory = quantized.save.call_args.kwargs["output_directory"]
+    assert recipe.AfeModel.load.call_args.kwargs["network_directory"] == directory
+    assert not Path(directory).exists()
+
+
 def test_compiled_mpk_has_the_declared_interface_and_fidelity(
     compiled: Path, build_profile: str, load_script: Callable[[str], ModuleType]
 ) -> None:

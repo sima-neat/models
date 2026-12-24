@@ -59,8 +59,8 @@ def compile_model(source: Path, component_dir: Path, profile_id: str, dataset: P
         calibration_data = convert_data_generator_to_iterable(DataGenerator({InputName(input_name): images}))
 
     component_dir.mkdir(parents=True, exist_ok=False)
-    # The compiler writes its MPK into build_dir, which is removed on any exit, so only an audited MPK reaches
-    # component_dir. The saved .sima stays there beside it.
+    # Every intermediate file, the saved .sima included, stays in build_dir, which is removed on any exit, so only
+    # an audited MPK reaches component_dir.
     with temporary_build_dir() as build_dir:
         importer = onnx_source(str(source), {input_name: input_shape}, {input_name: ScalarType.float32})
         loaded = load_model(importer, target=gen2_target)
@@ -74,9 +74,10 @@ def compile_model(source: Path, component_dir: Path, profile_id: str, dataset: P
         )
 
         # Compilation and fidelity use the saved and reloaded model. The cycle stays until a compile shows it changes
-        # neither the MPK nor the fidelity.
-        quantized.save(model_name=model_name, output_directory=str(component_dir))
-        saved = AfeModel.load(model_name=f"{model_name}.sima", network_directory=str(component_dir))
+        # neither the MPK nor the fidelity. The reloaded model runs from memory, so main measures fidelity after
+        # build_dir is removed.
+        quantized.save(model_name=model_name, output_directory=str(build_dir))
+        saved = AfeModel.load(model_name=f"{model_name}.sima", network_directory=str(build_dir))
         saved.compile(output_path=str(build_dir), log_level=compiler_log_level())
 
         compiled = find_one_mpk(build_dir)
