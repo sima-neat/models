@@ -574,7 +574,7 @@ them for the models it builds, and for every other model when CI next builds it.
 | `tools/model_utils/fidelity.py` | the ONNX builds of models that declare `numerical_fidelity`, then their benchmarks |
 | `tools/model_utils/onnx_graph.py` | the conversions and ONNX builds (then their benchmarks) whose scripts import it, never LLiMa or Whisper |
 | `tools/model_utils/convert.py` | the conversions of models whose `convert.py` imports it |
-| the benchmarking workflow, `scripts/unpack_benchmark_datasets.sh`, `schemas/model-report.schema.json`, `tools/model_report/__init__.py`, or `neat_core.py` or `report_publication.py` under `tools/model_registry/` | every benchmark |
+| `scripts/unpack_benchmark_datasets.sh`, `schemas/model-report.schema.json`, `tools/model_report/__init__.py`, `tools/model_registry/report_publication.py`, or `BENCHMARK_FINGERPRINT_VERSION` in `tools/model_registry/fingerprints.py` | every benchmark |
 | `scripts/run_model_performance.sh` | every performance stage |
 | `scripts/run_model_accuracy.sh`, `scripts/cache_accuracy_dataset.sh`, `scripts/install_dataset_registry.sh`, `tools/model_registry/runtime_files.py`, or `tools/model_inputs/subset.py` | every accuracy stage |
 | `tools/model_inputs/frame.py` | performance of every model that PyNeat measures, Whisper included |
@@ -595,7 +595,11 @@ them for the models it builds, and for every other model when CI next builds it.
 The shared conversion tooling, such as `scripts/run_model_conversion.sh`, is no
 fingerprint input either. When a change to it alters converted output, raise
 `FINGERPRINT_VERSION` in `tools/model_registry/conversion.py`, so that every
-conversion-backed model needs Convert again.
+conversion-backed model needs Convert again. Likewise, the benchmarking workflow and
+`tools/model_registry/neat_core.py` are not fingerprint inputs because the pinned Core is
+already hashed under `runtime`. When a change to either could alter measured results, raise
+`BENCHMARK_FINGERPRINT_VERSION` in `tools/model_registry/fingerprints.py` in the same
+change.
 
 [`tools/model_registry/fingerprints.py`](../tools/model_registry/fingerprints.py) and
 [`tools/model_registry/conversion.py`](../tools/model_registry/conversion.py) compute the
@@ -820,8 +824,9 @@ different checks:
   releasing.
 
 For example, Depth Anything V2 Small `w8a8_mixed` scored 0.055556 AbsRel on
-NYU Depth V2. That is close to its previous DevKit expectation of 0.0559 but
-8.37% above the FP32 baseline of 0.051266. The reference check fails.
+NYU Depth V2 while it calibrated with histogram MSE. That was close to its
+DevKit expectation of 0.0559 but 8.37% above the FP32 baseline of 0.051266, so
+the reference check failed. The profile was disabled until its recipe changed.
 
 If a profile fails this check, fix it or comment it out in `model.yaml` so CI
 skips its compilation and benchmarks. If it is the only profile, fix the
@@ -831,11 +836,12 @@ promotion stands. Ask a maintainer to withdraw it on both `develop` and `main`
 ([withdraw a promoted build](model-promotion.md#withdraw-a-promoted-build)).
 
 Record the metric, both scores and the gap above the disabled profile. Include
-settings that affected the measurement, such as the number of calibration samples.
+settings that affected the measurement, such as the calibration method and the
+number of samples.
 
 ```yaml
 build_profiles:
-  # With 10 calibration samples, w8a8_mixed scored 0.055556 AbsRel on NYU Depth V2.
+  # With histogram MSE on 10 calibration samples, w8a8_mixed scored 0.055556 AbsRel on NYU Depth V2.
   # That is 8.37% above the FP32 baseline of 0.051266, beyond the 8% limit.
   # w8a8_mixed:
   #   calibration_dataset: nyu-depth-v2-cal

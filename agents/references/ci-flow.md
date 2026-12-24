@@ -13,8 +13,10 @@ is in [branch catalogs](branch-catalogs.md).
 | Target Branch Checks | `target-branch-checks.yml` | pull request | Lints, checks Python formatting, tests, builds the author package, and checks the model browser. |
 | PR Sanitization | `pr-sanitization.yml` | pull request opened, edited, reopened, or updated | Calls the `pr-sanitization.yml` workflow of `sima-neat/.github`. What it checks is defined there. |
 | Vulcan Model Orchestrator | `vulcan-model-orchestrator.yml` | every push, manual dispatch | Plans, compiles, benchmarks, and publishes the branch catalog. On `main` it also publishes the selection. Only the first attempt of a production push to `main` deploys the customer browser. |
-| Vulcan Model Compile | `vulcan-model-compile.yml` | called by the orchestrator | Compiles, tests, publishes, and benchmarks one build. |
-| Vulcan Model Benchmarking | `vulcan-model-benchmarking.yml` | called by the compile workflow and the orchestrator, manual dispatch | Runs the requested stages of one build on a DevKit and publishes each report. |
+| Vulcan Model Compile Batch | `vulcan-model-compile-batch.yml` | called by the orchestrator | Calls the compile workflow once per build of one batch ([matrix batches](#matrix-batches)). |
+| Vulcan Model Compile | `vulcan-model-compile.yml` | called by the compile batch | Compiles, tests, publishes, and benchmarks one build. |
+| Vulcan Model Benchmark Batch | `vulcan-model-benchmark-batch.yml` | called by the orchestrator | Calls the benchmark workflow once per reused build of one batch ([matrix batches](#matrix-batches)). |
+| Vulcan Model Benchmarking | `vulcan-model-benchmarking.yml` | called by the compile workflow and the benchmark batch, manual dispatch | Runs the requested stages of one build on a DevKit and publishes each report. |
 | Vulcan Model Reference Accuracy | `vulcan-model-reference-accuracy.yml` | manual dispatch | Checks the datasets, validates the inputs, or scores one source model on a GPU. |
 | Vulcan Model Convert | `vulcan-model-convert.yml` | manual dispatch | Converts one model and publishes the bundle. |
 | Build and Publish Model Registry | `vulcan-model-registry.yml` | push that changes tooling, models, schemas, tests, or workflows, manual dispatch | Builds and publishes the author package. |
@@ -141,19 +143,19 @@ publishes the catalog.
 | `resolve-benchmark-runner` | always | Resolves the DevKit runner once. Every benchmark of the run receives it. |
 | `resolve-staging-browser-config` | `main` and `develop` | Resolves the staging site settings. |
 | `publish-model-browser` | `main` and `develop`, after `portal` and `resolve-staging-browser-config` | Publishes the checked site to staging. |
-| `plan` | after `select` and `resolve-vulcan-config` | Checks out the full history (`fetch-depth: 0`), because the plan compares the commit with its base branch or with the revision of its previous catalog. Assumes the publisher role and runs `plan-stages`. Outputs the name `compile-matrix-<attempt>` and, when the plan compiles something, uploads the compile matrix as that artifact. Outputs the benchmark matrix of reused builds, the candidate matrix, and the conversion selections. It also writes: `plan_conversions` creates and finalizes one `model_compile_plan` run per conversion-backed model, through `--api-url`, which defaults to `VULCAN_ARTIFACT_REGISTRY_API_URL`. |
-| `authorize-runner-classes` | the plan compiles something | Downloads the compile matrix and reads the environment specification with the config reader role. Runs `authorize-runner-matrix --matrix` on the file, which rejects a runner class or market the model has no approval for. Outputs the authorized matrix, which `compile` expands. |
+| `plan` | after `select` and `resolve-vulcan-config` | Checks out the full history (`fetch-depth: 0`) to compare against base branches or the previous catalog, then runs `scripts/plan_stages.sh` (`model-registry plan-stages`). Uploads the compile matrix as `compile-matrix-<attempt>` when any build compiles, outputs batched reused-build benchmarks (`benchmark_batches`), `candidate_matrix`, `regression_profiles`, and `conversion_sources`, and fails if `conversion_sources` exceeds one environment variable. Also creates and finalizes one `model_compile_plan` run per conversion-backed model through `--api-url`. |
+| `authorize-runner-classes` | the plan compiles something | Downloads the compile matrix and runs `scripts/authorize_compile_runners.sh` (`model-registry authorize-runner-matrix`), rejecting unapproved runner classes or markets and outputting `compile_batches` ([matrix batches](#matrix-batches)) and `has_on_demand`. |
 | `initialize-catalog` | after authorization, when `publishable`, or on any branch except `develop`, `main`, and `master` whose run builds an on-demand model | Downloads the compile matrix and runs `publish-catalog --selected-matrix` on the file. The catalog reads only the model, profile, and invocation IDs, and authorization changes none of them. The catalog moves to this revision and lists each build whose fingerprint changed as pending, whether or not the run plans its model. |
-| `compile` | one matrix entry per selected build, `fail-fast: false` | Calls `vulcan-model-compile.yml`. |
+| `compile` | one matrix entry per batch of selected builds, `fail-fast: false` | Calls `vulcan-model-compile-batch.yml`, which calls `vulcan-model-compile.yml` once per build. |
 | `publish-candidates` | the plan holds on-demand builds that are not LLiMa, after `compile` succeeds or fails | [On-demand builds](on-demand-builds.md) |
 | `publish-catalog` | `publishable`, after every `compile` call ends | Publishes the final snapshot for the revision. |
-| `benchmark` | `publishable`, after `initialize-catalog`, for each reused build that lacks a benchmark | Calls `vulcan-model-benchmarking.yml`. Runs while the changed builds compile. |
+| `benchmark` | `publishable`, after `initialize-catalog`, for each batch of reused builds that lack a benchmark | Calls `vulcan-model-benchmark-batch.yml`, which calls `vulcan-model-benchmarking.yml` once per build. Runs while the changed builds compile. |
 | `benchmark-without-compiles` | nothing compiles, after `publish-catalog` | The same call, for a run with no pending catalog. |
 | `check-regressions` | after catalog publication and both benchmark paths finish or skip | Checks every planned automatic Modalix ONNX profile, including reused builds. Flags disabled tests, missing expectations, pending packages and missing reports. Replays numerical checks against the current expectations, enforces each primary accuracy metric's 8% baseline floor and 2% exceedance cap even when tests were disabled, and notes smaller gains above the baseline in the job summary. Replays the current model tests on every eligible saved report, even when its recorded verdict was `passed`, while preserving the original verdict in the log. |
 | `publish-selection` | on `main`, after `check-regressions` passes | Publishes the catalog as the selection for its platform and Core release and makes it the platform's default. It fails when the catalog has pending builds or the registry finds a benchmark without a completed run. |
 | `production-portal` | a push to `main`, when `VULCAN_ENV` is `production`, after `select` | Calls `developer-docs.yml` with the production configuration and the customer view, and uploads the checked site. |
 | `publish-production-model-browser` | on the first attempt, after `production-portal` and `publish-selection` both succeed | Publishes the checked site to production with the production settings `resolve-vulcan-config` resolved, so customers get the browser of the release whose selection they now read. |
-| `report-partial-publication` | the plan compiles something | Lists each `Compile` or `Publish` job that did not succeed and fails the run. |
+| `report-partial-publication` | the plan compiles something | Runs `scripts/report_unpublished_builds.sh`, which lists each `Compile` or `Publish` job that did not succeed, and counts the selected builds that never started, because a compile batch that fails before its builds start lists no job. Then it fails the run. It reads the jobs of the run's latest attempt, into which **Re-run failed jobs** copies every job it does not rerun, so a build that failed and then published on a rerun passes. |
 
 Three orderings matter:
 
@@ -167,10 +169,9 @@ Three orderings matter:
 The compile matrix reaches `authorize-runner-classes` and `initialize-catalog` as a file,
 because Linux refuses to start a step when one environment variable holds more than 128 KiB.
 `tests/test_compile_workflow.py` checks that no `env` or `with` value reads a job output whose
-name ends in `matrix`. A job output carries the authorized matrix to the `compile` strategy,
-because a strategy cannot read a file. GitHub allows one job 1 MB of outputs. A matrix holds
-at most 256 jobs ([Limits](../rules.md#limits)), and the authorized matrix of 256 jobs is
-about 145 KB. The artifact name carries the attempt of `plan`. A rerun of failed jobs keeps
+name ends in `matrix` or `batches`, or a batch wrapper's `builds` input. A job output carries the
+authorized matrix to the `compile` strategy, in batches, because a strategy cannot read a file.
+The artifact name carries the attempt of `plan`. A rerun of failed jobs keeps
 the outputs of a `plan` that succeeded and so downloads the matrix of the same attempt. The
 repository keeps artifacts about 3 days, whatever `retention-days` asks. After that, a rerun
 of a failed `authorize-runner-classes` or `initialize-catalog` fails at the download, so use
@@ -178,8 +179,43 @@ of a failed `authorize-runner-classes` or `initialize-catalog` fails at the down
 output and downloads nothing.
 
 The benchmark matrix keeps only `modalix` targets. Each build's jobs are grouped under the
-name `<model>/<compile invocation> (<build profile>)`. A build's Compile and Publish jobs
+name `<model>/<compile invocation> (<build profile>)`, after the name of its batch:
+`Compile 1/2 (<first model> … <last model>) / <model>/<compile invocation> (<build profile>) / Compile`.
+The run graph shows each outer job as one box. Find a build by its batch's model range, or
+through the links of `report-partial-publication`. A build's Compile and Publish jobs
 can succeed while its benchmark jobs fail, so read each build's benchmark jobs too.
+
+### Matrix batches
+
+GitHub expands one strategy into at most 256 jobs ([Limits](../rules.md#limits)), so every
+matrix that a run decides and that can pass that size expands batches:
+
+1. The `model-registry` command that writes the job's outputs splits the entries with
+   `split_matrix` in `orchestrator_outputs.py` and outputs the batches as `<name>_batches`:
+   `plan-stages` for `plan` and `authorize-runner-matrix` for `authorize-runner-classes`.
+   Each batch holds `batch`, `of`, the `first` and `last` model ID, and its entries as `builds`.
+2. The outer job keeps its ID, so every `needs`, `if`, and result downstream is unchanged. It
+   expands the batches and calls a wrapper workflow with `builds: ${{ toJSON(matrix.builds) }}`.
+   Guard it on the entry count, because a strategy that expands an empty matrix fails the run.
+   Each target has its own wrapper, because `uses:` takes no expression: `compile` calls
+   `vulcan-model-compile-batch.yml`, and both benchmark jobs call `vulcan-model-benchmark-batch.yml`.
+3. The wrapper's one job expands `fromJSON(inputs.builds)` with `fail-fast: false` and calls the
+   target once per entry. It declares every input of the target and passes it through, grants
+   the permissions the target's jobs request, and passes `secrets: inherit` when the target uses
+   it. It declares no concurrency group, which would cancel waiting batches, and no outputs,
+   because each build publishes on its own.
+
+`tests/test_compile_workflow.py` enforces this. `test_every_matrix_a_run_decides_expands_batches`
+fails on any other `fromJSON` matrix that `BOUNDED_MATRICES` does not list with its reason, and
+on a batched job or wrapper missing from `BATCH_WRAPPERS`, whose contract test then checks it. A
+new matrix job that calls a workflow gets a wrapper and an entry in `BATCH_WRAPPERS`. A job that
+runs steps first moves them into a workflow it calls, because only a call can be fanned out a
+second time.
+
+**Re-run failed jobs** reruns only the failed builds, in their batches, because the batches
+come from a job output the rerun keeps. A cancel made while the matrices are still expanding
+may start more build jobs. Check that no build starts after a large run is cancelled, and
+force-cancel the run if one does.
 
 ### Dispatch inputs
 

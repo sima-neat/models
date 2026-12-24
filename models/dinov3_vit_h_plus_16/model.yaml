@@ -78,9 +78,27 @@ numerical_fidelity:
   selection: {method: seeded_random_without_replacement, seed: 42, offset: 50, samples: 5}
   outputs: [class_embedding, patch_embeddings]
 
+accuracy:
+  datasets:
+  # The leave-one-out k-NN scores whole classes: a seeded 5,000 images are all 50 val images of 100 classes, which
+  # keeps a DevKit run short.
+  - {id: imagenet-2012, variant: val, sha256: 018bf95eb75b8b7f1d7766303cdecf3c45ecb02ccf4cf161122ae885c4d7a36f, size_bytes: 6666407650, samples: 5000}
+
 performance: {}
 
+# The published scores below come from a linear classifier that is not part of these weights, on larger inputs.
+# The FP32 baseline runs the converted graph with the same k-NN evaluation as the DevKit.
 reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: imagenet-2012
+    split: val
+  conditions: FP32 ONNX Runtime, 5000 samples, 224x224 antialiased bilinear stretch;
+    leave-one-out k-NN on the class embedding with cosine similarity, 20 neighbours
+    and temperature 0.07; 100 whole classes drawn with the shared seed
+  metrics:
+    knn_top1_accuracy: 0.947
 - source: https://huggingface.co/timm/vit_huge_plus_patch16_dinov3.lvd1689m/blob/dd0addc09788111fa893d24799a44744ba022eee/README.md
   dataset: {id: imagenet-real, split: val}
   conditions: 512x512 center crop, linear classifier on the frozen CLS token, trained on ImageNet-1k train
