@@ -56,8 +56,9 @@ build_profiles:
         parameters: {precision: w16a16}
 
   # No w8a8: its DevKit COCO val2017 keypoint mAP is 0.000 against 0.2037 for the FP32 baseline, 100% below it and past
-  # the 8% limit. Both scored all 6,352 labelled people with crop 1.25 and three of the outputs.
-  # Requantization mode tflite does not lift its landmark cosine to the 0.97 floor. quantize.py keeps its w8a8 branch.
+  # the 8% limit. Both scored all 6,352 labelled people with crop 1.25 and three of the outputs (not re-measured on the
+  # final five-output 1.65-crop graph). Requantization mode tflite does not lift its landmark cosine to the 0.97 floor.
+  # quantize.py keeps its w8a8 branch.
   # w8a8:
   #   calibration_dataset: coco-2017-cal
   #   components:
@@ -85,6 +86,21 @@ performance: {}
 reference_metrics:
 - origin: baseline
   script: scripts/baseline_accuracy.py
-  dataset: {id: coco-2017, split: val}
-  conditions: FP32 ONNX Runtime CPU, 921 samples, images that annotate exactly one person, cropped from its ground-truth box as a square 1.65 times its longer side, edge pixels repeated, resized to 256x256 in [0, 1]; landmarks refined with the heatmap; scored by pose presence
-  metrics: {coco_keypoint_map: 0.3601, coco_keypoint_ap50: 0.6416, coco_keypoint_ap75: 0.3568, coco_keypoint_ap_medium: 0.3855, coco_keypoint_ap_large: 0.3543, coco_keypoint_ar: 0.4659}
+  dataset:
+    id: coco-2017
+    split: val
+  conditions: FP32 ONNX Runtime, 921 samples, images that annotate exactly one person,
+    cropped from its ground-truth box as a square 1.65 times its longer side, edge
+    pixels repeated, resized to 256x256 in [0, 1]; landmarks refined with the heatmap;
+    scored by pose presence
+  metrics:
+    coco_keypoint_map: 0.36005420805428273
+    coco_keypoint_ap50: 0.6415898617248458
+    coco_keypoint_ap75: 0.356769802948509
+    coco_keypoint_ap_medium: 0.3854994346865975
+    coco_keypoint_ap_large: 0.3542882895895817
+    coco_keypoint_ar: 0.46590662323561344
+    coco_keypoint_ar50: 0.7079261672095548
+    coco_keypoint_ar75: 0.507057546145494
+    coco_keypoint_ar_medium: 0.46851851851851845
+    coco_keypoint_ar_large: 0.4651063829787234

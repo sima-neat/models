@@ -438,6 +438,42 @@ def test_infer_rejects_an_image_neat_cannot_take(
         model.infer(np.zeros((201, 100, 3), np.uint8))
 
 
+def test_infer_closes_the_runner_on_error_and_rebuilds_for_the_next_call(
+    monkeypatch: pytest.MonkeyPatch,
+    load_script: Callable[[str], ModuleType],
+    pyneat_runners: Callable,
+    build_mpk: Path,
+) -> None:
+    closed: list[object] = []
+    calls = 0
+
+    def flaky(pixels: np.ndarray) -> list[np.ndarray]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("timed out")
+        return _landmarks(pixels)
+
+    runners = pyneat_runners(flaky)
+    original_build = sys.modules["pyneat"].Model.return_value.build
+
+    def build(*args: Any, **kwargs: Any) -> Any:
+        runner = original_build(*args, **kwargs)
+        monkeypatch.setattr(runner, "close", lambda runner=runner: closed.append(runner))
+        return runner
+
+    sys.modules["pyneat"].Model.return_value.build = build
+    image = np.zeros((256, 256, 3), np.uint8)
+    with load_script("inference").BlazeposeGhumHeavy(build_mpk.parent) as model:
+        with pytest.raises(RuntimeError, match="timed out"):
+            model.infer(image)
+        assert closed == [runners[0]]
+        pose = model.infer(image)
+
+    assert closed == runners and len(runners) == 2
+    assert pose.landmarks.shape == (33, 3)
+
+
 def test_an_image_limit_beyond_neats_source_size_is_rejected(
     load_script: Callable[[str], ModuleType], build_mpk: Path
 ) -> None:

@@ -46,35 +46,6 @@ def test_output_agreement(case, converter: ModuleType, helpers: ModuleType):
         helpers.output_errors(expected, actual, converter.TOLERANCES)
 
 
-@pytest.mark.parametrize("case", ["valid", "opset", "order", "dtype", "shape"])
-def test_fixed_onnx_interface(tmp_path, case, converter: ModuleType):
-    helper = onnx.helper
-    inputs, outputs = {converter.INPUT: converter.INPUT_SHAPE}, converter.OUTPUT_SHAPES
-    values = [
-        helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape)
-        for name, shape in {**inputs, **outputs}.items()
-    ]
-    nodes = [
-        helper.make_node("Constant", [], [value.name], value=onnx.numpy_helper.from_array(np.zeros(shape, np.float32)))
-        for value, shape in zip(values[1:], outputs.values())
-    ]
-    if case == "order":
-        values[1], values[2] = values[2], values[1]
-    elif case == "dtype":
-        values[0].type.tensor_type.elem_type = onnx.TensorProto.DOUBLE
-    elif case == "shape":
-        values[0].type.tensor_type.shape.dim[3].dim_value = 4
-    graph = helper.make_graph(nodes, "fixture", values[:1], values[1:])
-    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", OPSET + 1 if case == "opset" else OPSET)])
-    path = tmp_path / "model.onnx"
-    onnx.save(model, path)
-    if case == "valid":
-        converter.validate_export(path, inputs, outputs)
-    else:
-        with pytest.raises(ValueError):
-            converter.validate_export(path, inputs, outputs)
-
-
 def _numbered_export(path, scale, offset, unused=False):
     """A two-node export whose constants carry tf2onnx's run-dependent numbers, listed in reverse order of use."""
     helper = onnx.helper

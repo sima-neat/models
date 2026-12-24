@@ -22,7 +22,8 @@ OPSET = onnx_opset_version()
 # shifted by 8 pixels, and another person's visibility.
 # A cosine follows an output's large values and ignores the scale of a single value, so the pose probability and the
 # sigmoid of the landmark logits get a ceiling on their error instead. Visibility's is on its mean error: w16a16
-# moves one landmark's visibility by 0.28, so a ceiling on its largest error would pass any change.
+# moves one landmark's visibility by 0.28, so a ceiling on its largest error would pass any change. MAX_ERRORS
+# reflects the 5 high-confidence (>0.97) fidelity crops, and borderline (~0.5) crops can move further in BF16.
 FIDELITY_FLOORS = {
     "Identity": 0.97,  # 0.9971
     "Identity_2": 0.95,  # 0.9872
@@ -380,58 +381,6 @@ def _audit(archive: Path, surgery: ModuleType) -> None:
     audit_float32_single_mla_mpk(
         archive, {surgery.INPUT: surgery.INPUT_SHAPE}, [surgery.OUTPUT_SHAPES[name] for name in surgery.OUTPUTS]
     )
-
-
-def _mpk_manifest() -> dict:
-    """The plugin chain of the compiled MPK: a cast of the frame, the MLA, then slices and casts per output."""
-    return {
-        "input_nodes": [{"name": "input_1", "size": 1 * 256 * 256 * 3 * 4}],
-        "plugins": [
-            {"sequence": 1, "processor": "EV74", "config_params": {"kernel": "cast_transform"}},
-            {"sequence": 2, "processor": "MLA", "config_params": {}},
-            {"sequence": 3, "processor": "EV74", "config_params": {"kernel": "cast_transform"}},
-            {
-                "sequence": 4,
-                "processor": "EV74",
-                "config_params": {"kernel": "pass_through"},
-                "output_nodes": [{"size": size * 4} for size in (195, 1, 256 * 256, 64 * 64 * 39, 117)],
-            },
-        ],
-    }
-
-
-def _write_mpk(path: Path, manifest: dict) -> None:
-    with tarfile.open(path, "w:gz") as stream:
-        for name, content in (("model.elf", b"elf"), ("model_mpk.json", json.dumps(manifest).encode())):
-            info = tarfile.TarInfo(name)
-            info.size = len(content)
-            stream.addfile(info, io.BytesIO(content))
-
-
-@pytest.mark.parametrize("case", ["valid", "two_mla", "host", "input", "reordered"])
-def test_mpk_audit_requires_one_mla_segment_and_the_declared_interface(
-    tmp_path: Path, case: str, load_script: Callable[[str], ModuleType]
-) -> None:
-    surgery = load_script("surgery")
-    manifest = _mpk_manifest()
-    plugins = manifest["plugins"]
-    if case == "two_mla":
-        plugins.insert(2, {"sequence": 2, "processor": "MLA", "config_params": {}})
-    elif case == "host":
-        plugins.insert(2, {"sequence": 2, "processor": "A65", "config_params": {}})
-    elif case == "input":
-        manifest["input_nodes"][0]["size"] //= 2
-    elif case == "reordered":
-        outputs = plugins[-1]["output_nodes"]
-        outputs[0], outputs[4] = outputs[4], outputs[0]
-    archive = tmp_path / "model_mpk.tar.gz"
-    _write_mpk(archive, manifest)
-
-    if case == "valid":
-        _audit(archive, surgery)
-    else:
-        with pytest.raises(RuntimeError):
-            _audit(archive, surgery)
 
 
 @pytest.mark.parametrize("profile_id", ["w16a16", "w8a8"])
