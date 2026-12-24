@@ -41,6 +41,8 @@ from model_registry.registry import (
     stage_catalog_build,
 )
 
+from tests.fake_catalog_registry import FakeCatalogRegistry
+
 ROOT = Path(__file__).resolve().parents[1]
 COMPILER = resolve_model_compiler(ROOT)
 COMPILER_VERSION = COMPILER["version"]
@@ -106,9 +108,10 @@ def test_publish_model_documentation_creates_finalized_versioned_runs() -> None:
     assert all("feat%2Fmodel%20cards" in key for _, key, _, _ in store.objects)
     artifact_calls = [call for call in calls if call[0:2] != ("POST", "/v1/runs") and "/artifacts/" in call[1]]
     parameter_calls = [call for call in calls if call[0] == "PUT" and call[1].endswith("/parameters")]
-    assert all(call[2]["parameters"]["overview_markdown"] in {
-        receipt["overview_markdown"] for receipt in receipts.values()
-    } for call in parameter_calls)
+    assert all(
+        call[2]["parameters"]["overview_markdown"] in {receipt["overview_markdown"] for receipt in receipts.values()}
+        for call in parameter_calls
+    )
     assert all(call[2]["parameters"]["hero"]["markdown_path"] == "hero.png" for call in parameter_calls)
     assert {call[2]["artifact_type"] for call in artifact_calls} == {"model-readme", "model-readme-hero"}
     assert {call[2]["media_type"] for call in artifact_calls} == {"text/markdown; charset=utf-8", "image/png"}
@@ -149,9 +152,12 @@ def test_documentation_reuse_preserves_publication_provenance_and_uploads_only_c
 
     model_id = "resnet_50"
     documentation = load_model_documentation(ROOT / "models" / model_id, "ResNet-50", repository=ROOT)
-    monkeypatch.setattr("model_registry.registry.load_models", lambda _: {
-        model_id: {"display_name": "ResNet-50", "components": [{"interface": {"format": "onnx"}}]},
-    })
+    monkeypatch.setattr(
+        "model_registry.registry.load_models",
+        lambda _: {
+            model_id: {"display_name": "ResNet-50", "components": [{"interface": {"format": "onnx"}}]},
+        },
+    )
     monkeypatch.setattr("model_registry.registry.load_model_documentation", lambda *args, **kwargs: documentation)
     calls = []
     sdk_clients = []
@@ -183,7 +189,9 @@ def test_documentation_reuse_preserves_publication_provenance_and_uploads_only_c
     third = publish("c", second)
     assert calls == []
     assert second[model_id] == {
-        **first[model_id], "source_commit": "b" * 40, "publication_commit": "a" * 40,
+        **first[model_id],
+        "source_commit": "b" * 40,
+        "publication_commit": "a" * 40,
     }
     assert third[model_id] == {**second[model_id], "source_commit": "c" * 40}
 
@@ -230,10 +238,15 @@ def test_documentation_reuse_preserves_publication_provenance_and_uploads_only_c
 
     def read(url):
         read_urls.append(url)
-        return {"artifact": {
-            "s3_bucket": "model-artifacts", "s3_key": legacy_key, "s3_version_id": "original-hero-version",
-            "sha256": hero["artifact_sha256"], "size_bytes": hero["size_bytes"],
-        }}
+        return {
+            "artifact": {
+                "s3_bucket": "model-artifacts",
+                "s3_key": legacy_key,
+                "s3_version_id": "original-hero-version",
+                "sha256": hero["artifact_sha256"],
+                "size_bytes": hero["size_bytes"],
+            }
+        }
 
     monkeypatch.setattr(boto3, "client", client)
     readme = tmp_path / "README.md"
@@ -380,32 +393,57 @@ def _assembled_package(tmp_path: Path, *, runtime_files: bool = False) -> tuple[
         tokenizer.write_text('{"version":"1.0"}')
         path = profile / "compile-outputs.json"
         manifest = json.loads(path.read_text())
-        manifest["runtime_files"] = [{
-            "path": "model/tokenizer.json", "sha256": hashlib.sha256(tokenizer.read_bytes()).hexdigest(),
-        }]
+        manifest["runtime_files"] = [
+            {
+                "path": "model/tokenizer.json",
+                "sha256": hashlib.sha256(tokenizer.read_bytes()).hexdigest(),
+            }
+        ]
         path.write_text(json.dumps(manifest))
     component_dir = compiled / "resnet_50/w16a16/model"
     (component_dir / "registry-publication.json").write_text(
-        json.dumps({"runs": [{
-            "run_id": "component-run", "model_id": "resnet_50",
-            "build_profile_id": "w16a16", "component_id": "model",
-        }]}),
+        json.dumps(
+            {
+                "runs": [
+                    {
+                        "run_id": "component-run",
+                        "model_id": "resnet_50",
+                        "build_profile_id": "w16a16",
+                        "component_id": "model",
+                    }
+                ]
+            }
+        ),
         encoding="utf-8",
     )
     packages = tmp_path / "packages"
     assembled = assemble_package(
-        repository=ROOT, compiled_dir=compiled, output_dir=packages,
-        model_id="resnet_50", build_profile_id="w16a16", package_id="default",
+        repository=ROOT,
+        compiled_dir=compiled,
+        output_dir=packages,
+        model_id="resnet_50",
+        build_profile_id="w16a16",
+        package_id="default",
     )
     return packages, assembled
 
 
 def _publish_packages(packages: Path, request, store: FakeStore, environment: str = "staging") -> dict:
     return publish_packages(
-        repository=ROOT, package_dir=packages, api_url="https://registry.example.invalid", aws_region="us-west-2",
-        bucket="artifacts", kms_key_id=None, environment=environment, branch="feature/models", git_sha="a" * 40,
-        github_run_id="1234", github_run_attempt="1", github_run_url="https://example.invalid/run",
-        request=request, artifact_store=store,
+        repository=ROOT,
+        package_dir=packages,
+        api_url="https://registry.example.invalid",
+        aws_region="us-west-2",
+        bucket="artifacts",
+        kms_key_id=None,
+        environment=environment,
+        branch="feature/models",
+        git_sha="a" * 40,
+        github_run_id="1234",
+        github_run_attempt="1",
+        github_run_url="https://example.invalid/run",
+        request=request,
+        artifact_store=store,
     )
 
 
@@ -424,7 +462,9 @@ def test_publish_full_package_creates_a_package_run_and_uploads_the_zip(tmp_path
     assert result["packages"][0]["run_id"] == "package-run"
     assert result["packages"][0]["artifact_sha256"] == assembled["sha256"]
     assert [path for _, path, _, _ in calls] == [
-        "/v1/runs", "/v1/runs/package-run/inputs/component-model", "/v1/runs/package-run/parameters",
+        "/v1/runs",
+        "/v1/runs/package-run/inputs/component-model",
+        "/v1/runs/package-run/parameters",
         "/v1/runs/package-run/artifacts/package",
         "/v1/runs/package-run/artifacts/numerical-fidelity",
         "/v1/runs/package-run/test-results/correctness/numerical-fidelity",
@@ -465,9 +505,15 @@ def test_publish_package_attaches_the_profile_numerical_fidelity(tmp_path: Path)
         "model.fidelity.mean_absolute_error",
         "model.fidelity.max_absolute_error",
     }
-    assert all(measurement["dimensions"] == {
-        "model_id": "resnet_50", "build_profile_id": "w16a16", "output": "logits",
-    } for measurement in measurements)
+    assert all(
+        measurement["dimensions"]
+        == {
+            "model_id": "resnet_50",
+            "build_profile_id": "w16a16",
+            "output": "logits",
+        }
+        for measurement in measurements
+    )
     maximum = next(
         measurement for measurement in measurements if measurement["name"] == "model.fidelity.max_absolute_error"
     )
@@ -476,12 +522,15 @@ def test_publish_package_attaches_the_profile_numerical_fidelity(tmp_path: Path)
     assert store.objects[1][3] == "application/json"
 
 
-@pytest.mark.parametrize(("change", "message"), [
-    ("extra field", "Additional properties"),
-    ("other output", "metrics must cover exactly"),
-    ("other build profile", "build_profile_id must be 'w16a16'"),
-    ("missing", "the package requires fidelity.json"),
-])
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ("extra field", "Additional properties"),
+        ("other output", "metrics must cover exactly"),
+        ("other build profile", "build_profile_id must be 'w16a16'"),
+        ("missing", "the package requires fidelity.json"),
+    ],
+)
 def test_publish_package_rejects_fidelity_that_does_not_match_the_declaration(
     tmp_path: Path, change: str, message: str
 ) -> None:
@@ -511,19 +560,32 @@ def test_publish_package_rejects_fidelity_that_does_not_match_the_declaration(
 
 def _add_mla_stage_simulation(packages: Path, status: str = "ok") -> Path:
     path = packages / "resnet_50/w16a16/packages/default/mla-stage-simulation.json"
-    stages = [{"stage_index": 0, "effective_ops": 8213719016, "total_ops": 10445905152,
-               "simulated_latency_us": 678.432}] if status == "ok" else []
-    path.write_text(json.dumps({
-        "schema_version": 1, "model_id": "resnet_50", "build_profile_id": "w16a16",
-        "components": {"model": {"status": status, "stages": stages}},
-    }), encoding="utf-8")
+    stages = (
+        [{"stage_index": 0, "effective_ops": 8213719016, "total_ops": 10445905152, "simulated_latency_us": 678.432}]
+        if status == "ok"
+        else []
+    )
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "model_id": "resnet_50",
+                "build_profile_id": "w16a16",
+                "components": {"model": {"status": status, "stages": stages}},
+            }
+        ),
+        encoding="utf-8",
+    )
     return path
 
 
 @pytest.mark.parametrize("environment", ["staging", "production"])
 @pytest.mark.parametrize(("status", "test_status"), [("ok", "passed"), ("mla-msim not found", "skipped")])
 def test_package_publishes_the_mla_stage_simulation(
-    tmp_path: Path, status: str, test_status: str, environment: str,
+    tmp_path: Path,
+    status: str,
+    test_status: str,
+    environment: str,
 ) -> None:
     packages, _ = _assembled_package(tmp_path)
     simulation_path = _add_mla_stage_simulation(packages, status)
@@ -558,8 +620,12 @@ def test_package_carries_the_profile_mla_stage_simulation(tmp_path: Path) -> Non
     (compiled / "resnet_50/w16a16/mla-stage-simulation.json").write_text('{"simulated": true}', encoding="utf-8")
 
     assemble_package(
-        repository=ROOT, compiled_dir=compiled, output_dir=tmp_path / "packages",
-        model_id="resnet_50", build_profile_id="w16a16", package_id="default",
+        repository=ROOT,
+        compiled_dir=compiled,
+        output_dir=tmp_path / "packages",
+        model_id="resnet_50",
+        build_profile_id="w16a16",
+        package_id="default",
     )
 
     copied = tmp_path / "packages/resnet_50/w16a16/packages/default/mla-stage-simulation.json"
@@ -710,28 +776,53 @@ def test_publish_records_one_run_per_compiled_variant(tmp_path: Path, monkeypatc
     resnet = next(model for model in snapshot["models"] if model["id"] == "resnet_50")
     assert resnet["builds"][0]["artifact_sha256"] == artifact["artifact_sha256"]
     # The fresh build carries one whole-model fingerprint for each stage its profile benchmarks.
-    assert resnet["benchmark_fingerprints"] == {"w16a16": {
-        stage: benchmark_fingerprint(ROOT, models["resnet_50"], "w16a16", {"model": resnet["builds"][0]}, stage)
-        for stage in ("performance", "accuracy")
-    }}
+    assert resnet["benchmark_fingerprints"] == {
+        "w16a16": {
+            stage: benchmark_fingerprint(ROOT, models["resnet_50"], "w16a16", {"model": resnet["builds"][0]}, stage)
+            for stage in ("performance", "accuracy")
+        }
+    }
     package_dir = tmp_path / "packages" / "resnet_50/w16a16/packages/default"
     package_dir.mkdir(parents=True)
-    package_dir.joinpath("registry-publication.json").write_text(json.dumps({"packages": [{
-        "model_id": "resnet_50", "build_profile_id": "w16a16", "package_id": "default",
-        "run_id": "package-run", "artifact_sha256": "b" * 64, "size_bytes": 123,
-        "manifest_sha256": "c" * 64, "package_fingerprint": "c" * 64,
-        "component_run_ids": {"model": result["runs"][0]["run_id"]},
-    }]}), encoding="utf-8")
+    package_dir.joinpath("registry-publication.json").write_text(
+        json.dumps(
+            {
+                "packages": [
+                    {
+                        "model_id": "resnet_50",
+                        "build_profile_id": "w16a16",
+                        "package_id": "default",
+                        "run_id": "package-run",
+                        "artifact_sha256": "b" * 64,
+                        "size_bytes": 123,
+                        "manifest_sha256": "c" * 64,
+                        "package_fingerprint": "c" * 64,
+                        "component_run_ids": {"model": result["runs"][0]["run_id"]},
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
     snapshot = build_catalog_snapshot(
-        repository=ROOT, branch="feature/models", git_sha="a" * 40,
-        compiled_dir=dist, package_dir=tmp_path / "packages",
+        repository=ROOT,
+        branch="feature/models",
+        git_sha="a" * 40,
+        compiled_dir=dist,
+        package_dir=tmp_path / "packages",
     )
     resnet = next(model for model in snapshot["models"] if model["id"] == "resnet_50")
-    assert resnet["packages"] == [{
-        "package_id": "default", "build_profile_id": "w16a16", "run_id": "package-run",
-        "artifact_sha256": "b" * 64, "size_bytes": 123, "package_fingerprint": "c" * 64,
-        "component_run_ids": {"model": result["runs"][0]["run_id"]},
-    }]
+    assert resnet["packages"] == [
+        {
+            "package_id": "default",
+            "build_profile_id": "w16a16",
+            "run_id": "package-run",
+            "artifact_sha256": "b" * 64,
+            "size_bytes": 123,
+            "package_fingerprint": "c" * 64,
+            "component_run_ids": {"model": result["runs"][0]["run_id"]},
+        }
+    ]
 
 
 def test_publish_does_not_record_inherited_catalog_entries(tmp_path: Path) -> None:
@@ -761,10 +852,13 @@ def test_publish_does_not_record_inherited_catalog_entries(tmp_path: Path) -> No
     assert calls == []
 
 
-@pytest.mark.parametrize(("rebuilt", "message"), [
-    (False, "compiled MPK must be named resnet_50_w16a16_mpk.tar.gz, found resnet_50_mpk.tar.gz"),
-    (True, "archive does not match the compile output manifest"),
-])
+@pytest.mark.parametrize(
+    ("rebuilt", "message"),
+    [
+        (False, "compiled MPK must be named resnet_50_w16a16_mpk.tar.gz, found resnet_50_mpk.tar.gz"),
+        (True, "archive does not match the compile output manifest"),
+    ],
+)
 def test_publish_rejects_archive_not_named_or_bound_to_output_manifest(
     tmp_path: Path, rebuilt: bool, message: str
 ) -> None:
@@ -844,7 +938,9 @@ def test_conversion_input_keeps_the_model_card_the_browser_links_to() -> None:
 
     source = {
         **dict.fromkeys(FIELDS, "value"),
-        "run_id": "conversion-run", "artifact_id": "artifact", "conversion_fingerprint": "f" * 64,
+        "run_id": "conversion-run",
+        "artifact_id": "artifact",
+        "conversion_fingerprint": "f" * 64,
     }
     metadata = _conversion_input(source, {"model_card": "https://example.test/card"})["metadata"]
 
@@ -855,7 +951,8 @@ def test_conversion_input_keeps_the_model_card_the_browser_links_to() -> None:
 def _direct_source_models() -> dict:
     """The models whose catalog entries need no saved conversion selection."""
     return {
-        model_id: model for model_id, model in load_models(ROOT).items()
+        model_id: model
+        for model_id, model in load_models(ROOT).items()
         if model["components"][0]["source"]["type"] != "conversion"
     }
 
@@ -911,12 +1008,16 @@ def test_every_catalog_model_states_whether_it_is_downloadable() -> None:
     """`sima-cli` refuses or allows a download by this field, so a carried-forward entry needs it too."""
     models = load_models(ROOT)
     licenses = json.loads((ROOT / LICENSES_RELATIVE_PATH).read_text(encoding="utf-8"))
-    older_catalog = {"models": [
-        {"id": model_id, "license": model["license"], "builds": []} for model_id, model in models.items()
-    ]}
+    older_catalog = {
+        "models": [{"id": model_id, "license": model["license"], "builds": []} for model_id, model in models.items()]
+    }
 
     catalog = build_catalog_snapshot(
-        repository=ROOT, branch="develop", git_sha="a" * 40, previous=older_catalog, incremental=True,
+        repository=ROOT,
+        branch="develop",
+        git_sha="a" * 40,
+        previous=older_catalog,
+        incremental=True,
     )
 
     assert {entry["id"]: entry["license"].get("downloadable") for entry in catalog["models"]} == {
@@ -938,30 +1039,50 @@ def test_catalog_records_benchmark_fingerprints_bound_to_their_compile_runs() ->
     models = _direct_source_models()
     model = models["resnet_50"]
     matrix = build_matrix(
-        models, sorted(models), repository=ROOT, compiler_version=COMPILER_IDENTITY,
+        models,
+        sorted(models),
+        repository=ROOT,
+        compiler_version=COMPILER_IDENTITY,
     )["include"]
 
     def snapshot(run_prefix: str) -> dict:
-        previous = {"models": [{"id": model_id, "builds": [
-            {
-                "build_profile_id": entry["build_profile_id"],
-                "component_id": component_id,
-                "compile_fingerprint": entry["compile_fingerprint"],
-                "artifact_sha256": "e" * 64,
-                "run_id": f"{run_prefix}-{index:012d}",
-            }
-            for index, entry in enumerate(matrix, 1)
-            if entry["model_id"] == model_id
-            for component_id in entry["component_ids"]
-        ]} for model_id in models]}
+        previous = {
+            "models": [
+                {
+                    "id": model_id,
+                    "builds": [
+                        {
+                            "build_profile_id": entry["build_profile_id"],
+                            "component_id": component_id,
+                            "compile_fingerprint": entry["compile_fingerprint"],
+                            "artifact_sha256": "e" * 64,
+                            "run_id": f"{run_prefix}-{index:012d}",
+                        }
+                        for index, entry in enumerate(matrix, 1)
+                        if entry["model_id"] == model_id
+                        for component_id in entry["component_ids"]
+                    ],
+                }
+                for model_id in models
+            ]
+        }
         document = build_catalog_snapshot(repository=ROOT, branch="develop", git_sha="a" * 40, previous=previous)
         return next(item for item in document["models"] if item["id"] == "resnet_50")
 
     resnet = snapshot("00000000-0000-4000-8000")
     builds = {build["build_profile_id"]: {"model": build} for build in resnet["builds"]}
-    assert all(set(build["model"]) == {
-        "build_profile_id", "compile_invocation_id", "component_id", "compile_fingerprint", "artifact_sha256", "run_id",
-    } for build in builds.values())
+    assert all(
+        set(build["model"])
+        == {
+            "build_profile_id",
+            "compile_invocation_id",
+            "component_id",
+            "compile_fingerprint",
+            "artifact_sha256",
+            "run_id",
+        }
+        for build in builds.values()
+    )
     # Each profile records one fingerprint per stage it benchmarks.
     assert resnet["benchmark_fingerprints"] == {
         profile_id: {
@@ -987,7 +1108,11 @@ def test_incremental_catalog_keeps_prior_builds_for_missing_changed_invocations(
     models = load_models(ROOT)
     compiler_version = resolve_model_compiler(ROOT)["identity"]
     invocation = build_matrix(
-        models, ["resnet_50"], ["w16a16"], repository=ROOT, compiler_version=compiler_version,
+        models,
+        ["resnet_50"],
+        ["w16a16"],
+        repository=ROOT,
+        compiler_version=compiler_version,
     )["include"][0]
     changed = dict(invocation, compile_fingerprint="f" * 64)
     monkeypatch.setattr("model_registry.registry.build_matrix", lambda *args, **kwargs: {"include": [changed]})
@@ -1005,9 +1130,11 @@ def test_incremental_catalog_keeps_prior_builds_for_missing_changed_invocations(
         repository=ROOT,
         branch="develop",
         git_sha="a" * 40,
-        previous={"models": [
-            {"id": "resnet_50", "builds": [prior_build], "benchmark_fingerprints": prior_benchmark_fingerprints},
-        ]},
+        previous={
+            "models": [
+                {"id": "resnet_50", "builds": [prior_build], "benchmark_fingerprints": prior_benchmark_fingerprints},
+            ]
+        },
         incremental=True,
     )
 
@@ -1015,22 +1142,29 @@ def test_incremental_catalog_keeps_prior_builds_for_missing_changed_invocations(
     assert resnet["builds"] == [prior_build]
     # The prior build's benchmark fingerprints stay visible with it while the replacement is pending.
     assert resnet["benchmark_fingerprints"] == prior_benchmark_fingerprints
-    assert snapshot["pending_builds"] == [{
-        "model_id": "resnet_50",
-        "build_profile_id": "w16a16",
-        "compile_invocation_id": invocation["compile_invocation_id"],
-        "component_ids": ["model"],
-        "compile_fingerprint": "f" * 64,
-    }]
+    assert snapshot["pending_builds"] == [
+        {
+            "model_id": "resnet_50",
+            "build_profile_id": "w16a16",
+            "compile_invocation_id": invocation["compile_invocation_id"],
+            "component_ids": ["model"],
+            "compile_fingerprint": "f" * 64,
+        }
+    ]
 
 
 def test_selected_same_fingerprint_rebuild_replaces_package_after_component_publication(
-    monkeypatch, tmp_path: Path,
+    monkeypatch,
+    tmp_path: Path,
 ) -> None:
     models = load_models(ROOT)
     compiler_version = resolve_model_compiler(ROOT)["version"]
     invocation = build_matrix(
-        models, ["resnet_50"], ["w16a16"], repository=ROOT, compiler_version=compiler_version,
+        models,
+        ["resnet_50"],
+        ["w16a16"],
+        repository=ROOT,
+        compiler_version=compiler_version,
     )["include"][0]
     monkeypatch.setattr("model_registry.registry.build_matrix", lambda *args, **kwargs: {"include": [invocation]})
     old_run_id = "00000000-0000-4000-8000-000000000001"
@@ -1073,14 +1207,23 @@ def test_selected_same_fingerprint_rebuild_replaces_package_after_component_publ
     compiled_dir = tmp_path / "compiled"
     component_dir = compiled_dir / "resnet_50" / "w16a16" / "model"
     component_dir.mkdir(parents=True)
-    component_dir.joinpath("registry-publication.json").write_text(json.dumps({"runs": [{
-        "model_id": "resnet_50",
-        "build_profile_id": "w16a16",
-        "component_id": "model",
-        "run_id": new_run_id,
-        "artifact_sha256": "d" * 64,
-        "compile_fingerprint": invocation["compile_fingerprint"],
-    }]}), encoding="utf-8")
+    component_dir.joinpath("registry-publication.json").write_text(
+        json.dumps(
+            {
+                "runs": [
+                    {
+                        "model_id": "resnet_50",
+                        "build_profile_id": "w16a16",
+                        "component_id": "model",
+                        "run_id": new_run_id,
+                        "artifact_sha256": "d" * 64,
+                        "compile_fingerprint": invocation["compile_fingerprint"],
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
     component_published = build_catalog_snapshot(
         repository=ROOT,
         branch="develop",
@@ -1095,17 +1238,26 @@ def test_selected_same_fingerprint_rebuild_replaces_package_after_component_publ
 
     package_dir = tmp_path / "packages" / "resnet_50" / "w16a16" / "packages" / "default"
     package_dir.mkdir(parents=True)
-    package_dir.joinpath("registry-publication.json").write_text(json.dumps({"packages": [{
-        "model_id": "resnet_50",
-        "build_profile_id": "w16a16",
-        "package_id": "default",
-        "run_id": "00000000-0000-4000-8000-000000000004",
-        "artifact_sha256": "e" * 64,
-        "size_bytes": 200,
-        "manifest_sha256": "f" * 64,
-        "package_fingerprint": "f" * 64,
-        "component_run_ids": {"model": new_run_id},
-    }]}), encoding="utf-8")
+    package_dir.joinpath("registry-publication.json").write_text(
+        json.dumps(
+            {
+                "packages": [
+                    {
+                        "model_id": "resnet_50",
+                        "build_profile_id": "w16a16",
+                        "package_id": "default",
+                        "run_id": "00000000-0000-4000-8000-000000000004",
+                        "artifact_sha256": "e" * 64,
+                        "size_bytes": 200,
+                        "manifest_sha256": "f" * 64,
+                        "package_fingerprint": "f" * 64,
+                        "component_run_ids": {"model": new_run_id},
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
     complete = build_catalog_snapshot(
         repository=ROOT,
         branch="develop",
@@ -1134,7 +1286,8 @@ def test_publish_catalog_reads_current_then_publishes_complete_snapshot(monkeypa
             "catalog_revision": "a" * 40,
             "taxonomy_sha256": "b" * 64,
             "taxonomy": {},
-            "models": [], "pending_builds": [],
+            "models": [],
+            "pending_builds": [],
         },
     )
 
@@ -1170,11 +1323,20 @@ def test_publish_catalog_reads_current_then_publishes_complete_snapshot(monkeypa
 
 
 @pytest.mark.parametrize("branch", ["develop", "main"])
-@pytest.mark.parametrize("model_id,profile", [
-    ("resnet_50", "w8a8"), ("hrnet_w32", "w8a8"), ("rf_detr_nano", "w8a8_mixed_w16a16"),
-])
+@pytest.mark.parametrize(
+    "model_id,profile",
+    [
+        ("resnet_50", "w8a8"),
+        ("hrnet_w32", "w8a8"),
+        ("rf_detr_nano", "w8a8_mixed_w16a16"),
+    ],
+)
 def test_approved_onnx_catalog_and_manual_benchmark_use_the_same_fingerprint(
-    monkeypatch, tmp_path, branch, model_id, profile,
+    monkeypatch,
+    tmp_path,
+    branch,
+    model_id,
+    profile,
 ):
     """Also cover Main entries copied unchanged because their conversion was not selected."""
     from tests.test_report_publication import performance_report, publish, registered_build
@@ -1183,31 +1345,65 @@ def test_approved_onnx_catalog_and_manual_benchmark_use_the_same_fingerprint(
     model["build-on-demand"] = True
     components = [item["id"] for item in model["components"]]
     builds = registered_build(tmp_path / "_compiled", model_id, profile, components)
-    legacy = [{"build_profile_id": profile, "component_id": name, "compile_invocation_id": profile,
-               "run_id": "old-run", "artifact_sha256": "e" * 64, "compile_fingerprint": "f" * 64}
-              for name in components]
-    previous = {"id": model_id, "builds": legacy, "packages": [],
-                "benchmark_fingerprints": {profile: {"performance": "d" * 64}}, "approved_deployments": {profile: {
-                    "deployment_id": "selected", "requirements": {"invocations": [{
-                        "id": profile, "component_ids": components, "compile_fingerprint": "f" * 64,
-                    }], "packages": []},
-                    "artifacts": [{"component_id": name, "run_id": build["run_id"], "artifact_name": "mpk"}
-                                  for name, build in builds.items()],
-                }}}
-    catalog = {"catalog_revision": "a" * 40, "canonical_sha256": "c" * 64, "document": {"models": [previous]}}
+    legacy = [
+        {
+            "build_profile_id": profile,
+            "component_id": name,
+            "compile_invocation_id": profile,
+            "run_id": "old-run",
+            "artifact_sha256": "e" * 64,
+            "compile_fingerprint": "f" * 64,
+        }
+        for name in components
+    ]
+    previous = {
+        "id": model_id,
+        "builds": legacy,
+        "packages": [],
+        "benchmark_fingerprints": {profile: {"performance": "d" * 64}},
+        "approved_deployments": {
+            profile: {
+                "deployment_id": "selected",
+                "requirements": {
+                    "invocations": [
+                        {
+                            "id": profile,
+                            "component_ids": components,
+                            "compile_fingerprint": "f" * 64,
+                        }
+                    ],
+                    "packages": [],
+                },
+                "artifacts": [
+                    {"component_id": name, "run_id": build["run_id"], "artifact_name": "mpk"}
+                    for name, build in builds.items()
+                ],
+            }
+        },
+    }
+    # A selected profile stays on demand, so its entry keeps the profile's build requirements.
+    previous |= {"build_on_demand": True, "build_requirements": {profile: {}}}
+    registry = FakeCatalogRegistry({name: ("a" * 40, {"models": [previous]}) for name in ("develop", "main")})
     reads = []
 
     def read(url):
         reads.append(url)
         if "/catalogs/current?" in url:
-            return {"catalog": catalog}
+            return registry.read(url)
         build = next(build for build in builds.values() if f"/runs/{build['run_id']}/artifacts/mpk" in url)
         return {"artifact": {"sha256": build["artifact_sha256"]}}
 
     monkeypatch.setattr("model_registry.registry.load_models", lambda root: {model_id: model})
-    result = publish_catalog(repository=ROOT, branch=branch, git_sha="b" * 40,
-        api_url="https://writer.example.invalid", read_api_url="https://reader.example.invalid", aws_region="us-west-2",
-        read_request=read, request=lambda *args: {"stored": True})
+    result = publish_catalog(
+        repository=ROOT,
+        branch=branch,
+        git_sha="b" * 40,
+        api_url="https://writer.example.invalid",
+        read_api_url="https://reader.example.invalid",
+        aws_region="us-west-2",
+        read_request=read,
+        request=registry.request,
+    )
     entry = result["catalog"]["models"][0]
     assert entry["builds"] == legacy  # Approved outputs remain server-owned.
     assert previous["benchmark_fingerprints"][profile]["performance"] == "d" * 64
@@ -1226,8 +1422,17 @@ def test_approved_profile_without_a_benchmark_declaration_drops_legacy_fingerpri
     model.pop("performance", None)
     model.pop("accuracy", None)
     monkeypatch.setattr("model_registry.registry.load_and_validate_model", lambda *args: model)
-    document = {"git_ref": "refs/heads/develop", "models": [{"id": model_id, "builds": [],
-        "approved_deployments": {"w4a16": {}}, "benchmark_fingerprints": {"w4a16": {"accuracy": "a" * 64}}}]}
+    document = {
+        "git_ref": "refs/heads/develop",
+        "models": [
+            {
+                "id": model_id,
+                "builds": [],
+                "approved_deployments": {"w4a16": {}},
+                "benchmark_fingerprints": {"w4a16": {"accuracy": "a" * 64}},
+            }
+        ],
+    }
     _refresh_approved_benchmarks(ROOT, document, document, "https://reader.example.invalid", lambda url: {})
     assert "benchmark_fingerprints" not in document["models"][0]
 
@@ -1299,10 +1504,12 @@ def _cataloged_revision(model_ids) -> dict:
     return {
         "canonical_sha256": "c" * 64,
         "catalog_revision": "a" * 40,
-        "document": {"models": [
-            {"id": model_id, "documentation": {"format": "markdown", "run_id": f"run-{model_id}"}, "builds": []}
-            for model_id in model_ids
-        ]},
+        "document": {
+            "models": [
+                {"id": model_id, "documentation": {"format": "markdown", "run_id": f"run-{model_id}"}, "builds": []}
+                for model_id in model_ids
+            ]
+        },
     }
 
 
@@ -1393,8 +1600,14 @@ def test_publish_catalog_publishes_documentation_when_a_cataloged_model_has_none
     assert published == ["a" * 40]
 
 
-def _stage_catalog_build(tmp_path: Path, packages: list[dict], *, runtime_files: bool = False,
-                         listed_runtime_files: list[dict] | None = None, download: bool = False) -> Path:
+def _stage_catalog_build(
+    tmp_path: Path,
+    packages: list[dict],
+    *,
+    runtime_files: bool = False,
+    listed_runtime_files: list[dict] | None = None,
+    download: bool = False,
+) -> Path:
     """Stage resnet_50/w16a16 from a fake registry, and with ``download`` fetch its files as the DevKit does. With
     ``runtime_files`` the package holds a tokenizer, which its metadata lists unless ``listed_runtime_files`` says
     otherwise."""
@@ -1414,43 +1627,57 @@ def _stage_catalog_build(tmp_path: Path, packages: list[dict], *, runtime_files:
             package.writestr("model/tokenizer.json", content)
             package.writestr("unrelated.txt", "do not restore")
         package_payload = archive.read_bytes()
-        packages = [{
-            "package_id": "default", "build_profile_id": "w16a16", "run_id": "package-run",
-            "artifact_sha256": hashlib.sha256(package_payload).hexdigest(), "size_bytes": len(package_payload),
-            "component_run_ids": {"model": run_id},
-        }]
+        packages = [
+            {
+                "package_id": "default",
+                "build_profile_id": "w16a16",
+                "run_id": "package-run",
+                "artifact_sha256": hashlib.sha256(package_payload).hexdigest(),
+                "size_bytes": len(package_payload),
+                "component_run_ids": {"model": run_id},
+            }
+        ]
     catalog = {
         "catalog_revision": "a" * 40,
-        "models": [{
-            "id": "resnet_50",
-            "builds": [{
-                "build_profile_id": "w16a16",
-                "compile_invocation_id": "w16a16",
-                "component_id": "model",
-                "run_id": run_id,
-                "artifact_sha256": hashlib.sha256(payload).hexdigest(),
-            }],
-            "packages": packages,
-        }],
+        "models": [
+            {
+                "id": "resnet_50",
+                "builds": [
+                    {
+                        "build_profile_id": "w16a16",
+                        "compile_invocation_id": "w16a16",
+                        "component_id": "model",
+                        "run_id": run_id,
+                        "artifact_sha256": hashlib.sha256(payload).hexdigest(),
+                    }
+                ],
+                "packages": packages,
+            }
+        ],
     }
 
     def read(url: str) -> dict:
         if "/catalogs/current?" in url:
             return {"catalog": {"document": catalog}}
         if url.endswith("/artifacts/mpk"):
-            return {"artifact": {
-                "sha256": hashlib.sha256(payload).hexdigest(),
-                "size_bytes": len(payload),
-                "download_url": "https://download.example.invalid/mpk",
-            }}
+            return {
+                "artifact": {
+                    "sha256": hashlib.sha256(payload).hexdigest(),
+                    "size_bytes": len(payload),
+                    "download_url": "https://download.example.invalid/mpk",
+                }
+            }
         if url.endswith("/artifacts/package"):
-            return {"artifact": {
-                "sha256": hashlib.sha256(package_payload).hexdigest(), "size_bytes": len(package_payload),
-                "download_url": "https://download.example.invalid/package",
-                "metadata": (
-                    {"runtime_files": descriptors, "component_run_ids": {"model": run_id}} if runtime_files else {}
-                ),
-            }}
+            return {
+                "artifact": {
+                    "sha256": hashlib.sha256(package_payload).hexdigest(),
+                    "size_bytes": len(package_payload),
+                    "download_url": "https://download.example.invalid/package",
+                    "metadata": (
+                        {"runtime_files": descriptors, "component_run_ids": {"model": run_id}} if runtime_files else {}
+                    ),
+                }
+            }
         raise AssertionError(url)
 
     def download_nothing(url: str) -> bytes:
@@ -1470,8 +1697,13 @@ def _stage_catalog_build(tmp_path: Path, packages: list[dict], *, runtime_files:
     )
     assert result["count"] == 1
     if download:
-        download_build(tmp_path / "staged", "resnet_50", "w16a16", read=read,
-                       download=lambda url: payload if url.endswith("/mpk") else package_payload)
+        download_build(
+            tmp_path / "staged",
+            "resnet_50",
+            "w16a16",
+            read=read,
+            download=lambda url: payload if url.endswith("/mpk") else package_payload,
+        )
     return tmp_path / "staged" / "resnet_50" / "w16a16"
 
 
@@ -1493,10 +1725,15 @@ def test_stage_catalog_build_stages_the_mpk_by_compile_run_without_its_bytes(tmp
     # The DevKit downloads the MPK from its compile run.
     assert json.loads((profile / "build-files.json").read_text(encoding="utf-8")) == {
         "api_url": "https://registry.example.invalid",
-        "files": [{
-            "path": f"model/{source.name}", "run_id": "00000000-0000-4000-8000-000000000001", "artifact": "mpk",
-            "sha256": digest, "size_bytes": source.stat().st_size,
-        }],
+        "files": [
+            {
+                "path": f"model/{source.name}",
+                "run_id": "00000000-0000-4000-8000-000000000001",
+                "artifact": "mpk",
+                "sha256": digest,
+                "size_bytes": source.stat().st_size,
+            }
+        ],
         "runtime_package": None,
     }
 
@@ -1510,8 +1747,12 @@ def test_download_build_fetches_the_staged_mpk_the_compile_outputs_name(tmp_path
 
 def test_stage_catalog_build_writes_the_receipt_of_the_profile_default_package(tmp_path: Path) -> None:
     package = {
-        "package_id": "default", "build_profile_id": "w16a16", "run_id": "00000000-0000-4000-8000-000000000002",
-        "artifact_sha256": "b" * 64, "size_bytes": 123, "package_fingerprint": "c" * 64,
+        "package_id": "default",
+        "build_profile_id": "w16a16",
+        "run_id": "00000000-0000-4000-8000-000000000002",
+        "artifact_sha256": "b" * 64,
+        "size_bytes": 123,
+        "package_fingerprint": "c" * 64,
         "component_run_ids": {"model": "00000000-0000-4000-8000-000000000001"},
     }
     other_profile = {**package, "build_profile_id": "w8a8", "run_id": "00000000-0000-4000-8000-000000000003"}
@@ -1525,7 +1766,9 @@ def test_stage_catalog_build_writes_the_receipt_of_the_profile_default_package(t
 
 def test_stage_catalog_build_writes_no_package_receipt_without_a_cataloged_package(tmp_path: Path) -> None:
     other_profile = {
-        "package_id": "default", "build_profile_id": "w8a8", "run_id": "00000000-0000-4000-8000-000000000003",
+        "package_id": "default",
+        "build_profile_id": "w8a8",
+        "run_id": "00000000-0000-4000-8000-000000000003",
     }
 
     profile = _stage_catalog_build(tmp_path, [other_profile])
@@ -1533,14 +1776,17 @@ def test_stage_catalog_build_writes_no_package_receipt_without_a_cataloged_packa
     assert not (profile / "packages").exists()
 
 
-@pytest.mark.parametrize("timing", [
-    {"scope": "workflow", "started_at": "2026-08-13T00:00:00Z", "finished_at": "2026-08-13T01:00:00Z"},
-    {"scope": "compile_recipe", "started_at": "2026-08-13T02:00:00Z", "finished_at": "2026-08-13T01:00:00Z"},
-    {"scope": "compile_recipe", "started_at": "2026-08-13T00:00:00", "finished_at": "2026-08-13T01:00:00"},
-    {"scope": "compile_recipe", "started_at": "invalid", "finished_at": "2026-08-13T01:00:00Z"},
-    {},
-    None,
-])
+@pytest.mark.parametrize(
+    "timing",
+    [
+        {"scope": "workflow", "started_at": "2026-08-13T00:00:00Z", "finished_at": "2026-08-13T01:00:00Z"},
+        {"scope": "compile_recipe", "started_at": "2026-08-13T02:00:00Z", "finished_at": "2026-08-13T01:00:00Z"},
+        {"scope": "compile_recipe", "started_at": "2026-08-13T00:00:00", "finished_at": "2026-08-13T01:00:00"},
+        {"scope": "compile_recipe", "started_at": "invalid", "finished_at": "2026-08-13T01:00:00Z"},
+        {},
+        None,
+    ],
+)
 def test_compile_timing_rejects_invalid_intervals(tmp_path: Path, timing) -> None:
     path = tmp_path / "compile-timing.json"
     path.write_text(json.dumps(timing))
@@ -1552,11 +1798,18 @@ def test_compile_timing_is_required_and_normalized_to_utc(tmp_path: Path) -> Non
     path = tmp_path / "compile-timing.json"
     with pytest.raises(ValidationError, match="invalid compile timing"):
         _compile_timing(path)
-    path.write_text(json.dumps({
-        "scope": "compile_recipe", "started_at": "2026-08-13T00:00:00Z", "finished_at": "2026-08-13T01:29:52Z",
-    }))
+    path.write_text(
+        json.dumps(
+            {
+                "scope": "compile_recipe",
+                "started_at": "2026-08-13T00:00:00Z",
+                "finished_at": "2026-08-13T01:29:52Z",
+            }
+        )
+    )
     assert _compile_timing(path) == {
-        "scope": "compile_recipe", "started_at": "2026-08-13T00:00:00+00:00",
+        "scope": "compile_recipe",
+        "started_at": "2026-08-13T00:00:00+00:00",
         "finished_at": "2026-08-13T01:29:52+00:00",
     }
 
@@ -1566,11 +1819,16 @@ def test_publish_preserves_runner_audit_without_changing_compile_identity(tmp_pa
     path = dist / "resnet_50/w16a16/model/compile-result.json"
     original = json.loads(path.read_text())
     runner = {
-        "requested_runner_class": "default", "runner_class": "default",
-        "requested_runner_market": "on-demand", "runner_market": "on-demand",
-        "runner_actual_market": "on-demand", "runner_name": "runner-test",
-        "runner_instance_id": "i-test", "runner_instance_type": "c8gd.4xlarge",
-        "runner_approval_id": "sima-neat/models:resnet_50", "runner_approval_spec_revision": "a" * 64,
+        "requested_runner_class": "default",
+        "runner_class": "default",
+        "requested_runner_market": "on-demand",
+        "runner_market": "on-demand",
+        "runner_actual_market": "on-demand",
+        "runner_name": "runner-test",
+        "runner_instance_id": "i-test",
+        "runner_instance_type": "c8gd.4xlarge",
+        "runner_approval_id": "sima-neat/models:resnet_50",
+        "runner_approval_spec_revision": "a" * 64,
     }
 
     def publish():
@@ -1581,10 +1839,20 @@ def test_publish_preserves_runner_audit_without_changing_compile_identity(tmp_pa
             return {"run_id": "compile-run"} if endpoint == "/v1/runs" else {"ok": True}
 
         result = publish_compilations(
-            repository=ROOT, dist_dir=dist, api_url="https://registry.example.invalid", aws_region="us-west-2",
-            bucket="artifacts", kms_key_id=None, environment="staging", branch="feature/models", git_sha="a" * 40,
-            github_run_id="1234", github_run_attempt="1", github_run_url="https://example.invalid/run",
-            request=request, artifact_store=FakeStore(),
+            repository=ROOT,
+            dist_dir=dist,
+            api_url="https://registry.example.invalid",
+            aws_region="us-west-2",
+            bucket="artifacts",
+            kms_key_id=None,
+            environment="staging",
+            branch="feature/models",
+            git_sha="a" * 40,
+            github_run_id="1234",
+            github_run_attempt="1",
+            github_run_url="https://example.invalid/run",
+            request=request,
+            artifact_store=FakeStore(),
         )
         parameters = next(body["parameters"] for endpoint, body, _ in calls if endpoint.endswith("/parameters"))
         return calls[0], parameters, result
@@ -1604,10 +1872,14 @@ def test_package_run_retains_provenance_when_artifact_is_only_an_mpk(tmp_path):
     packages, assembled = _assembled_package(tmp_path)
     path = next(packages.rglob("package-result.json"))
     result = json.loads(path.read_text())
-    result["manifest"]["provenance"].update({
-        "runner_market": "on-demand", "runner_instance_id": "i-test",
-        "runner_actual_market": "on-demand", "runner_approval_spec_revision": "b" * 64,
-    })
+    result["manifest"]["provenance"].update(
+        {
+            "runner_market": "on-demand",
+            "runner_instance_id": "i-test",
+            "runner_actual_market": "on-demand",
+            "runner_approval_spec_revision": "b" * 64,
+        }
+    )
     path.write_text(json.dumps(result))
     calls = []
 
@@ -1624,28 +1896,53 @@ def test_package_run_retains_provenance_when_artifact_is_only_an_mpk(tmp_path):
 @pytest.mark.parametrize("continuing_revision", [False, True])
 @pytest.mark.parametrize("published_package", [False, True])
 def test_progress_publication_does_not_reimport_base_packages(
-    monkeypatch, tmp_path: Path, continuing_revision: bool, published_package: bool,
+    monkeypatch,
+    tmp_path: Path,
+    continuing_revision: bool,
+    published_package: bool,
 ) -> None:
     """A sibling publisher must not fill a pending profile from a moving base."""
     target_profile = {
         "id": "resnet_50",
-        "builds": [{"build_profile_id": "w16a16", "component_id": "model",
-                    "compile_fingerprint": "old", "run_id": "target-build"}],
-        "packages": ([{"build_profile_id": "w16a16", "package_id": "default",
-                       "run_id": "target-package"}] if published_package else []),
+        "builds": [
+            {
+                "build_profile_id": "w16a16",
+                "component_id": "model",
+                "compile_fingerprint": "old",
+                "run_id": "target-build",
+            }
+        ],
+        "packages": (
+            [{"build_profile_id": "w16a16", "package_id": "default", "run_id": "target-package"}]
+            if published_package
+            else []
+        ),
     }
     base_profile = {
         "id": "resnet_50",
-        "builds": [{"build_profile_id": "w16a16", "component_id": "model",
-                    "compile_fingerprint": "new", "run_id": "base-build"}],
-        "packages": [{"build_profile_id": "w16a16", "package_id": "default",
-                      "run_id": "base-package"}],
+        "builds": [
+            {
+                "build_profile_id": "w16a16",
+                "component_id": "model",
+                "compile_fingerprint": "new",
+                "run_id": "base-build",
+            }
+        ],
+        "packages": [{"build_profile_id": "w16a16", "package_id": "default", "run_id": "base-package"}],
     }
-    target = {"canonical_sha256": "c" * 64,
-              "catalog_revision": ("a" if continuing_revision else "b") * 40,
-              "document": {"models": [target_profile]}}
-    matrix = [{"model_id": "resnet_50", "build_profile_id": "w16a16",
-               "component_ids": ["model"], "compile_fingerprint": "new"}]
+    target = {
+        "canonical_sha256": "c" * 64,
+        "catalog_revision": ("a" if continuing_revision else "b") * 40,
+        "document": {"models": [target_profile]},
+    }
+    matrix = [
+        {
+            "model_id": "resnet_50",
+            "build_profile_id": "w16a16",
+            "component_ids": ["model"],
+            "compile_fingerprint": "new",
+        }
+    ]
     monkeypatch.setattr("model_registry.registry._head_matrix", lambda *args: matrix)
     captured = {}
 
@@ -1656,14 +1953,18 @@ def test_progress_publication_does_not_reimport_base_packages(
     monkeypatch.setattr("model_registry.registry.build_catalog_snapshot", build_snapshot)
     selected = tmp_path / "selected.json"
     result = publish_catalog(
-        repository=ROOT, api_url="https://registry.example.invalid",
-        read_api_url="https://models-registry.example.invalid", aws_region="us-west-2",
-        branch="feature", git_sha="a" * 40, base_branches=["develop"],
+        repository=ROOT,
+        api_url="https://registry.example.invalid",
+        read_api_url="https://models-registry.example.invalid",
+        aws_region="us-west-2",
+        branch="feature",
+        git_sha="a" * 40,
+        base_branches=["develop"],
         selected_matrix=selected,
         request=lambda *args: {"stored": True},
-        read_request=lambda url: {"catalog": (
-            {"document": {"models": [base_profile]}} if url.endswith("develop") else target
-        )},
+        read_request=lambda url: {
+            "catalog": ({"document": {"models": [base_profile]}} if url.endswith("develop") else target)
+        },
     )
     profile = result["catalog"]["models"][0]
     expected = target_profile if continuing_revision else base_profile
@@ -1677,27 +1978,43 @@ def test_progress_publication_does_not_reimport_base_packages(
 @pytest.mark.parametrize("has_previous", [False, True])
 def test_deferred_conversion_inheritance_respects_catalog_revision(monkeypatch, continuing_revision, has_previous):
     """Unselected conversion entries keep their complete branch state during progress."""
-    prior = {"id": "deferred", "builds": [], "packages": [{"run_id": "target-package"}],
-             "build_requirements": {"unchanged": "requirements"}}
-    base = {**prior, "packages": [{"run_id": "base-package"}]}
-    pending = {"model_id": "deferred", "build_profile_id": "w16a16", "component_ids": ["model"],
-               "compile_fingerprint": "target-fingerprint"}
-    target_document = {"models": [prior] if has_previous else [],
-                       "pending_builds": [pending] if has_previous else []}
-    target = {"catalog_revision": ("a" if continuing_revision else "b") * 40,
-              "canonical_sha256": "c" * 64, "document": target_document}
+    prior = {
+        "id": "deferred",
+        "builds": [],
+        "build_requirements": {"unchanged": "requirements"},
+        "packages": [{"build_profile_id": "w16a16", "package_id": "default", "run_id": "target-package"}],
+    }
+    base = {**prior, "packages": [{**prior["packages"][0], "run_id": "base-package"}]}
+    pending = {
+        "model_id": "deferred",
+        "build_profile_id": "w16a16",
+        "component_ids": ["model"],
+        "compile_fingerprint": "target-fingerprint",
+    }
+    target_document = {"models": [prior] if has_previous else [], "pending_builds": [pending] if has_previous else []}
+    registry = FakeCatalogRegistry(
+        {
+            "feature": (("a" if continuing_revision else "b") * 40, target_document),
+            "develop": ("d" * 40, {"models": [base], "pending_builds": []}),
+        }
+    )
     monkeypatch.setattr("model_registry.registry.load_models", lambda root: {"deferred": object()})
     monkeypatch.setattr("model_registry.registry._catalog_models", lambda models: {})
     monkeypatch.setattr("model_registry.registry._head_matrix", lambda *args: [])
-    monkeypatch.setattr("model_registry.registry.build_catalog_snapshot", lambda **kwargs: kwargs["previous"])
+    monkeypatch.setattr(
+        "model_registry.registry.build_catalog_snapshot",
+        lambda **kwargs: {"git_ref": "refs/heads/feature", **kwargs["previous"]},
+    )
     result = publish_catalog(
-        repository=ROOT, api_url="https://registry.example.invalid",
-        read_api_url="https://registry.example.invalid", aws_region="us-west-2",
-        branch="feature", git_sha="a" * 40, base_branches=["develop"],
-        request=lambda *args: {"stored": True},
-        read_request=lambda url: {"catalog": (
-            {"document": {"models": [base], "pending_builds": []}} if url.endswith("develop") else target
-        )},
+        repository=ROOT,
+        api_url="https://registry.example.invalid",
+        read_api_url="https://registry.example.invalid",
+        aws_region="us-west-2",
+        branch="feature",
+        git_sha="a" * 40,
+        base_branches=["develop"],
+        request=registry.request,
+        read_request=registry.read,
     )["catalog"]
     expected = [prior] if has_previous else ([] if continuing_revision else [base])
     assert result["models"] == expected
@@ -1707,24 +2024,47 @@ def test_deferred_conversion_inheritance_respects_catalog_revision(monkeypatch, 
 @pytest.mark.parametrize("continuing_revision", [False, True])
 def test_main_seeds_a_new_revision_with_the_builds_develop_finished(monkeypatch, continuing_revision):
     """A re-run of the same revision keeps the builds its first snapshot listed."""
-    def catalog(origin):
-        return {"models": [{"id": "x", "packages": [], "builds": [{
-            "build_profile_id": "w8a8", "component_id": "model", "compile_fingerprint": "k", "run_id": origin,
-        }]}]}
 
-    target = {"catalog_revision": ("a" if continuing_revision else "b") * 40, "canonical_sha256": "c" * 64,
-              "document": catalog("main")}
+    def catalog(origin):
+        return {
+            "models": [
+                {
+                    "id": "x",
+                    "packages": [],
+                    "builds": [
+                        {
+                            "build_profile_id": "w8a8",
+                            "component_id": "model",
+                            "compile_fingerprint": "k",
+                            "run_id": origin,
+                        }
+                    ],
+                }
+            ]
+        }
+
+    target = {
+        "catalog_revision": ("a" if continuing_revision else "b") * 40,
+        "canonical_sha256": "c" * 64,
+        "document": catalog("main"),
+    }
     monkeypatch.setattr("model_registry.registry.load_models", lambda root: {"x": object()})
     monkeypatch.setattr("model_registry.registry._catalog_models", lambda models: models)
-    monkeypatch.setattr("model_registry.registry._head_matrix", lambda *args: [
-        {"model_id": "x", "build_profile_id": "w8a8", "component_ids": ["model"], "compile_fingerprint": "k"},
-    ])
+    monkeypatch.setattr(
+        "model_registry.registry._head_matrix",
+        lambda *args: [
+            {"model_id": "x", "build_profile_id": "w8a8", "component_ids": ["model"], "compile_fingerprint": "k"},
+        ],
+    )
     monkeypatch.setattr("model_registry.registry.build_catalog_snapshot", lambda **kwargs: kwargs["previous"])
     monkeypatch.setattr("model_registry.registry._refresh_approved_benchmarks", lambda *args, **kwargs: None)
     result = publish_catalog(
-        repository=ROOT, api_url="https://registry.example.invalid",
-        read_api_url="https://registry.example.invalid", aws_region="us-west-2",
-        branch="main", git_sha="a" * 40,
+        repository=ROOT,
+        api_url="https://registry.example.invalid",
+        read_api_url="https://registry.example.invalid",
+        aws_region="us-west-2",
+        branch="main",
+        git_sha="a" * 40,
         request=lambda *args: {"stored": True},
         read_request=lambda url: {"catalog": {"document": catalog("develop")} if url.endswith("develop") else target},
     )["catalog"]
@@ -1736,27 +2076,42 @@ def test_main_seeds_a_new_revision_with_the_builds_develop_finished(monkeypatch,
 def test_deferred_conversion_inheritance_leaves_base_branch_selections_to_the_registry(monkeypatch):
     """A dispatch that selects other conversions must not post a base branch's approved builds as its own."""
     automatic = {"build_profile_id": "w16a16", "component_id": "model", "run_id": "base-build"}
-    base = {"id": "deferred", "builds": [automatic], "packages": [{"run_id": "base-package"}],
-            "approved_deployments": {"w8a8": {"run_id": "approved"}},
-            "branch_deployments": {"w8a16": {"run_id": "branch"}},
-            # The registry rejects fingerprints of a profile whose builds the snapshot does not hold.
-            "benchmark_fingerprints": {"w8a8": {"accuracy": "a"}, "w8a16": {"accuracy": "b"},
-                                       "w16a16": {"accuracy": "c"}}}
+    base = {
+        "id": "deferred",
+        "builds": [automatic],
+        "packages": [{"run_id": "base-package"}],
+        "approved_deployments": {"w8a8": {"run_id": "approved"}},
+        "branch_deployments": {"w8a16": {"run_id": "branch"}},
+        # The registry rejects fingerprints of a profile whose builds the snapshot does not hold.
+        "benchmark_fingerprints": {"w8a8": {"accuracy": "a"}, "w8a16": {"accuracy": "b"}, "w16a16": {"accuracy": "c"}},
+    }
     monkeypatch.setattr("model_registry.registry.load_models", lambda root: {"deferred": object()})
     monkeypatch.setattr("model_registry.registry._catalog_models", lambda models: {})
     monkeypatch.setattr("model_registry.registry._head_matrix", lambda *args: [])
-    monkeypatch.setattr("model_registry.registry.build_catalog_snapshot", lambda **kwargs: kwargs["previous"])
+    registry = FakeCatalogRegistry({"develop": ("d" * 40, {"models": [base], "pending_builds": []})})
+    monkeypatch.setattr(
+        "model_registry.registry.build_catalog_snapshot",
+        lambda **kwargs: {"git_ref": "refs/heads/feature", **kwargs["previous"]},
+    )
     result = publish_catalog(
-        repository=ROOT, api_url="https://registry.example.invalid",
-        read_api_url="https://registry.example.invalid", aws_region="us-west-2",
-        branch="feature", git_sha="a" * 40, base_branches=["develop"],
-        request=lambda *args: {"stored": True},
-        read_request=lambda url: {"catalog": (
-            {"document": {"models": [base], "pending_builds": []}} if url.endswith("develop") else None
-        )},
+        repository=ROOT,
+        api_url="https://registry.example.invalid",
+        read_api_url="https://registry.example.invalid",
+        aws_region="us-west-2",
+        branch="feature",
+        git_sha="a" * 40,
+        base_branches=["develop"],
+        request=registry.request,
+        read_request=registry.read,
     )["catalog"]
-    assert result["models"] == [{"id": "deferred", "builds": [automatic], "packages": [{"run_id": "base-package"}],
-                                 "benchmark_fingerprints": {"w16a16": {"accuracy": "c"}}}]
+    assert result["models"] == [
+        {
+            "id": "deferred",
+            "builds": [automatic],
+            "packages": [{"run_id": "base-package"}],
+            "benchmark_fingerprints": {"w16a16": {"accuracy": "c"}},
+        }
+    ]
 
 
 @pytest.mark.parametrize("continuing_revision", [False, True])
@@ -1766,28 +2121,51 @@ def test_progress_publication_keeps_the_prior_pending_order_and_clears_only_its_
     """The registry compares a progress snapshot's pending list with its own, entry for entry and in order."""
 
     def pending(model_id, fingerprint):
-        return {"model_id": model_id, "build_profile_id": "w16a16", "component_ids": ["model"],
-                "compile_fingerprint": fingerprint}
+        return {
+            "model_id": model_id,
+            "build_profile_id": "w16a16",
+            "component_ids": ["model"],
+            "compile_fingerprint": fingerprint,
+        }
 
     ours, theirs, later = pending("dfine_n", "d" * 64), pending("yolo26x_pose", "y" * 64), pending("densenet", "n" * 64)
-    target = {"catalog_revision": ("a" if continuing_revision else "b") * 40, "canonical_sha256": "c" * 64,
-              "document": {"models": [], "pending_builds": [ours, theirs, later]}}
+    planned = [{"id": item["model_id"], "builds": []} for item in (ours, theirs, later)]
+    registry = FakeCatalogRegistry(
+        {
+            "feature": (
+                ("a" if continuing_revision else "b") * 40,
+                {"models": planned, "pending_builds": [ours, theirs, later]},
+            ),
+            "develop": ("d" * 40, {"models": [], "pending_builds": []}),
+        }
+    )
     # The snapshot builder publishes our build, but lists the inherited entries in another order and adds one
     # a base branch started pending meanwhile.
-    built = {"models": [{"id": "dfine_n", "builds": [
-                 {"build_profile_id": "w16a16", "component_id": "model", "compile_fingerprint": "d" * 64}]}],
-             "pending_builds": [later, theirs, pending("new_model", "e" * 64)]}
+    built = {
+        "git_ref": "refs/heads/feature",
+        "models": [
+            {
+                "id": "dfine_n",
+                "builds": [{"build_profile_id": "w16a16", "component_id": "model", "compile_fingerprint": "d" * 64}],
+            },
+            *planned[1:],
+        ],
+        "pending_builds": [later, theirs, pending("new_model", "e" * 64)],
+    }
     monkeypatch.setattr("model_registry.registry.load_models", lambda root: {})
     monkeypatch.setattr("model_registry.registry._catalog_models", lambda models: {})
     monkeypatch.setattr("model_registry.registry._head_matrix", lambda *args: [])
     monkeypatch.setattr("model_registry.registry.build_catalog_snapshot", lambda **kwargs: dict(built))
     result = publish_catalog(
-        repository=ROOT, api_url="https://registry.example.invalid",
-        read_api_url="https://registry.example.invalid", aws_region="us-west-2",
-        branch="feature", git_sha="a" * 40, base_branches=["develop"],
-        request=lambda *args: {"stored": True},
-        read_request=lambda url: {"catalog": {"document": {"models": [], "pending_builds": []}}
-                                  if url.endswith("develop") else target},
+        repository=ROOT,
+        api_url="https://registry.example.invalid",
+        read_api_url="https://registry.example.invalid",
+        aws_region="us-west-2",
+        branch="feature",
+        git_sha="a" * 40,
+        base_branches=["develop"],
+        request=registry.request,
+        read_request=registry.read,
     )["catalog"]
     if continuing_revision:
         assert result["pending_builds"] == [theirs, later]
@@ -1799,16 +2177,29 @@ def test_progress_publication_keeps_the_prior_pending_order_and_clears_only_its_
 def test_progress_publication_leaves_a_catalog_without_a_pending_list_alone(monkeypatch):
     """A branch catalog from before the pending list keeps the list the snapshot builder computes."""
     target = {"catalog_revision": "a" * 40, "canonical_sha256": "c" * 64, "document": {"models": []}}
-    built = {"models": [], "pending_builds": [{"model_id": "dfine_n", "build_profile_id": "w16a16",
-                                              "component_ids": ["model"], "compile_fingerprint": "d" * 64}]}
+    built = {
+        "models": [],
+        "pending_builds": [
+            {
+                "model_id": "dfine_n",
+                "build_profile_id": "w16a16",
+                "component_ids": ["model"],
+                "compile_fingerprint": "d" * 64,
+            }
+        ],
+    }
     monkeypatch.setattr("model_registry.registry.load_models", lambda root: {})
     monkeypatch.setattr("model_registry.registry._catalog_models", lambda models: {})
     monkeypatch.setattr("model_registry.registry._head_matrix", lambda *args: [])
     monkeypatch.setattr("model_registry.registry.build_catalog_snapshot", lambda **kwargs: dict(built))
     result = publish_catalog(
-        repository=ROOT, api_url="https://registry.example.invalid",
-        read_api_url="https://registry.example.invalid", aws_region="us-west-2",
-        branch="feature", git_sha="a" * 40, base_branches=["develop"],
+        repository=ROOT,
+        api_url="https://registry.example.invalid",
+        read_api_url="https://registry.example.invalid",
+        aws_region="us-west-2",
+        branch="feature",
+        git_sha="a" * 40,
+        base_branches=["develop"],
         request=lambda *args: {"stored": True},
         read_request=lambda url: {"catalog": {"document": {"models": []}} if url.endswith("develop") else target},
     )["catalog"]
@@ -1822,11 +2213,18 @@ def _conflicting_publishers(monkeypatch, conflicts: int, error: str = "HTTP 409 
         return {"build_profile_id": "w16a16", "component_id": "model", "compile_fingerprint": model_id[0] * 64}
 
     def pending(model_id):
-        return {"model_id": model_id, "build_profile_id": "w16a16", "component_ids": ["model"],
-                "compile_fingerprint": model_id[0] * 64}
+        return {
+            "model_id": model_id,
+            "build_profile_id": "w16a16",
+            "component_ids": ["model"],
+            "compile_fingerprint": model_id[0] * 64,
+        }
 
-    catalog = {"catalog_revision": "a" * 40, "canonical_sha256": "0" * 64,
-               "document": {"models": [], "pending_builds": [pending("dfine_n"), pending("yolo26n"), pending("vit")]}}
+    catalog = {
+        "catalog_revision": "a" * 40,
+        "canonical_sha256": "0" * 64,
+        "document": {"models": [], "pending_builds": [pending("dfine_n"), pending("yolo26n"), pending("vit")]},
+    }
     calls = {"load_models": 0, "_head_matrix": 0, "reads": 0, "posts": [], "sleeps": []}
 
     def read(url):
@@ -1854,20 +2252,30 @@ def _conflicting_publishers(monkeypatch, conflicts: int, error: str = "HTTP 409 
     def merge(sources, matrix):
         return {"models": list(sources[0]["models"])}
 
-    monkeypatch.setattr("model_registry.registry.load_models",
-                        lambda root: calls.__setitem__("load_models", calls["load_models"] + 1) or {})
-    monkeypatch.setattr("model_registry.registry._head_matrix",
-                        lambda *args: calls.__setitem__("_head_matrix", calls["_head_matrix"] + 1) or [])
+    monkeypatch.setattr(
+        "model_registry.registry.load_models",
+        lambda root: calls.__setitem__("load_models", calls["load_models"] + 1) or {},
+    )
+    monkeypatch.setattr(
+        "model_registry.registry._head_matrix",
+        lambda *args: calls.__setitem__("_head_matrix", calls["_head_matrix"] + 1) or [],
+    )
     monkeypatch.setattr("model_registry.registry.merge_catalog_sources", merge)
     monkeypatch.setattr("model_registry.registry.build_catalog_snapshot", snapshot)
-    monkeypatch.setattr("model_registry.registry.time",
-                        SimpleNamespace(sleep=calls["sleeps"].append, monotonic=lambda: 0))
+    monkeypatch.setattr(
+        "model_registry.registry.time", SimpleNamespace(sleep=calls["sleeps"].append, monotonic=lambda: 0)
+    )
 
     def publish():
         return publish_catalog(
-            repository=ROOT, api_url="https://registry.example.invalid",
-            read_api_url="https://registry.example.invalid", aws_region="us-west-2",
-            branch="develop", git_sha="a" * 40, request=request, read_request=read,
+            repository=ROOT,
+            api_url="https://registry.example.invalid",
+            read_api_url="https://registry.example.invalid",
+            aws_region="us-west-2",
+            branch="develop",
+            git_sha="a" * 40,
+            request=request,
+            read_request=read,
         )
 
     return publish, calls, pending
@@ -1898,8 +2306,9 @@ def test_catalog_conflict_rereads_the_catalog_and_publishes_both_builds(monkeypa
 def test_catalog_conflict_reads_each_approved_checksum_once(monkeypatch) -> None:
     publish, calls, _ = _conflicting_publishers(monkeypatch, conflicts=2)
     caches = []
-    monkeypatch.setattr("model_registry.registry._refresh_approved_benchmarks",
-                        lambda *args, digests: caches.append(digests))
+    monkeypatch.setattr(
+        "model_registry.registry._refresh_approved_benchmarks", lambda *args, digests: caches.append(digests)
+    )
 
     publish()
 
@@ -1936,20 +2345,40 @@ def test_catalog_conflict_retries_stop_at_the_time_limit(monkeypatch) -> None:
 @pytest.mark.parametrize("published", [False, True])
 @pytest.mark.parametrize("on_demand", [False, True])
 def test_forced_rebuild_checks_revision_before_publication(
-    monkeypatch, tmp_path, same_revision, force, published, on_demand,
+    monkeypatch,
+    tmp_path,
+    same_revision,
+    force,
+    published,
+    on_demand,
 ):
     selected = tmp_path / "selected.json"
-    selected.write_text(json.dumps({"include": [{
-        "model_id": "resnet_50", "build_profile_id": "w16a16",
-        "compile_invocation_id": "w16a16",
-    }]}))
+    selected.write_text(
+        json.dumps(
+            {
+                "include": [
+                    {
+                        "model_id": "resnet_50",
+                        "build_profile_id": "w16a16",
+                        "compile_invocation_id": "w16a16",
+                    }
+                ]
+            }
+        )
+    )
     target = {
         "catalog_revision": ("a" if same_revision else "b") * 40,
         "canonical_sha256": "c" * 64,
-        "document": {"models": [{
-            "id": "resnet_50", "builds": [], "build_on_demand": on_demand,
-            "packages": [{"build_profile_id": "w16a16", "package_id": "default"}] if published else [],
-        }]},
+        "document": {
+            "models": [
+                {
+                    "id": "resnet_50",
+                    "builds": [],
+                    "build_on_demand": on_demand,
+                    "packages": [{"build_profile_id": "w16a16", "package_id": "default"}] if published else [],
+                }
+            ]
+        },
     }
     monkeypatch.setattr("model_registry.registry._head_matrix", lambda *args: [])
     snapshots = []
@@ -1963,10 +2392,15 @@ def test_forced_rebuild_checks_revision_before_publication(
 
     def publish():
         return publish_catalog(
-            repository=ROOT, api_url="https://registry.example.invalid",
-            read_api_url="https://models-registry.example.invalid", aws_region="us-west-2",
-            branch="feature", git_sha="a" * 40, selected_matrix=selected,
-            force_rebuild_all=force, read_request=lambda url: {"catalog": target},
+            repository=ROOT,
+            api_url="https://registry.example.invalid",
+            read_api_url="https://models-registry.example.invalid",
+            aws_region="us-west-2",
+            branch="feature",
+            git_sha="a" * 40,
+            selected_matrix=selected,
+            force_rebuild_all=force,
+            read_request=lambda url: {"catalog": target},
             request=lambda *args: writes.append(args) or {"stored": True},
         )
 
@@ -2000,7 +2434,9 @@ def test_iam_registry_reads_sign_only_the_configured_api(monkeypatch):
     assert registry._public_registry_json(base + "/v1/repositories") == {"authenticated": True}
     assert calls == [(base, "us-west-2", "GET", "/v1/repositories")]
     for url in [
-        "https://private.example.test.attacker.test/v1/repositories", "https://s3.example.test/object", base + "/other",
+        "https://private.example.test.attacker.test/v1/repositories",
+        "https://s3.example.test/object",
+        base + "/other",
     ]:
         assert registry._public_registry_json(url) == {"public": True}
     assert len(calls) == 1
@@ -2028,10 +2464,12 @@ def test_private_conversion_reader_keeps_dataset_credentials_separate(monkeypatc
         monkeypatch.setenv("AWS_" + name, "dataset-" + name)
         monkeypatch.setenv("MODEL_REGISTRY_READ_AWS_" + name, "registry-" + name)
     commands, configs = [], []
+
     def request(command, **kwargs):
         commands.append(command)
         configs.append(kwargs["input"])
-        return subprocess.CompletedProcess(command, 0, '{"artifact": {}}\n200', '')
+        return subprocess.CompletedProcess(command, 0, '{"artifact": {}}\n200', "")
+
     monkeypatch.setattr(registry.subprocess, "run", request)
     assert registry._public_registry_json(base + "/v1/runs/run/artifacts/onnx") == {"artifact": {}}
     assert 'user = "registry-ACCESS_KEY_ID:registry-SECRET_ACCESS_KEY"' in configs[0]
@@ -2040,6 +2478,7 @@ def test_private_conversion_reader_keeps_dataset_credentials_separate(monkeypatc
     # Any process on the runner can read curl's arguments, so no credential appears in them.
     assert not any("registry-" in argument or "dataset-" in argument for argument in commands[0])
     import os
+
     assert os.environ["AWS_ACCESS_KEY_ID"] == "dataset-ACCESS_KEY_ID"
 
 
@@ -2135,8 +2574,12 @@ def test_a_download_that_cannot_succeed_is_not_retried(
 def test_a_download_stops_after_its_last_attempt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     read, links, sleeps = fake_registry_download(monkeypatch, [COMPILED_MODEL[:8]] * REGISTRY_DOWNLOAD_ATTEMPTS)
 
-    with pytest.raises(FetchError, match=re.escape("model/model.tar.gz after 5 attempt(s): the download ended "
-                                                   f"after 8 of {len(COMPILED_MODEL)} bytes")):
+    with pytest.raises(
+        FetchError,
+        match=re.escape(
+            f"model/model.tar.gz after 5 attempt(s): the download ended after 8 of {len(COMPILED_MODEL)} bytes"
+        ),
+    ):
         download_build_file(read, REGISTRY_API, tmp_path, COMPILED_BUILD_FILE)
 
     assert links == _signed(1, 2, 3, 4, 5)
@@ -2169,13 +2612,19 @@ def test_package_publication_excludes_declared_resources_from_runtime_files(tmp_
     payloads = {"config.json": b"{}", "voices/a.json": b"[]"}
     for name, content in payloads.items():
         (resource_root / name).write_bytes(content)
-    model["resources"] = {"runtime": {
-        "source": {"repository": "example/runtime", "revision": "0" * 40, "files": {
-            name: {"sha256": hashlib.sha256(content).hexdigest(), "size_bytes": len(content)}
-            for name, content in payloads.items()
-        }},
-        "install_path": "runtime",
-    }}
+    model["resources"] = {
+        "runtime": {
+            "source": {
+                "repository": "example/runtime",
+                "revision": "0" * 40,
+                "files": {
+                    name: {"sha256": hashlib.sha256(content).hexdigest(), "size_bytes": len(content)}
+                    for name, content in payloads.items()
+                },
+            },
+            "install_path": "runtime",
+        }
+    }
 
     class LocalFetcher:
         def __init__(self, _cache_dir):
@@ -2199,9 +2648,12 @@ def test_package_publication_excludes_declared_resources_from_runtime_files(tmp_
     metadata = calls["/v1/runs/package-run/artifacts/package"]["metadata"]
     assert assembled["manifest"]["resources"][0]["paths"] == ["runtime/config.json", "runtime/voices/a.json"]
     if runtime_files:
-        assert metadata["runtime_files"] == [{
-            "path": "model/tokenizer.json", "sha256": hashlib.sha256(b'{"version":"1.0"}').hexdigest(),
-        }]
+        assert metadata["runtime_files"] == [
+            {
+                "path": "model/tokenizer.json",
+                "sha256": hashlib.sha256(b'{"version":"1.0"}').hexdigest(),
+            }
+        ]
     else:
         assert "runtime_files" not in metadata
 
@@ -2218,9 +2670,12 @@ def test_retained_build_restores_declared_package_runtime_files(tmp_path):
 
     profile = _stage_catalog_build(tmp_path / "downloaded", [], runtime_files=True, download=True)
     assert (profile / "model/tokenizer.json").read_bytes() == b'{"version":"1.0"}'
-    assert read_runtime_files(profile) == [{
-        "path": "model/tokenizer.json", "sha256": hashlib.sha256(b'{"version":"1.0"}').hexdigest(),
-    }]
+    assert read_runtime_files(profile) == [
+        {
+            "path": "model/tokenizer.json",
+            "sha256": hashlib.sha256(b'{"version":"1.0"}').hexdigest(),
+        }
+    ]
     assert not (profile / "unrelated.txt").exists()
     assert not (profile / "packages/default/package.zip").exists()
 
@@ -2238,9 +2693,12 @@ def test_staging_rejects_the_signed_read_api_the_devkit_cannot_read(
 ) -> None:
     monkeypatch.setenv("MODEL_REGISTRY_IAM_READ_API_URL", "https://registry.example.invalid/")
 
-    with pytest.raises(ValidationError, match=re.escape(
-        "cannot stage from https://registry.example.invalid: it is the registry API this job reads with credentials"
-    )):
+    with pytest.raises(
+        ValidationError,
+        match=re.escape(
+            "cannot stage from https://registry.example.invalid: it is the registry API this job reads with credentials"
+        ),
+    ):
         _stage_catalog_build(tmp_path, [])
 
     assert not (tmp_path / "staged").exists()
