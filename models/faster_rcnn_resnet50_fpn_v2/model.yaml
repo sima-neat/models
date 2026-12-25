@@ -90,6 +90,26 @@ accuracy:
 performance: {}
 
 reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: coco-2017
+    split: val
+  conditions: FP32 ONNX Runtime, 5000 samples, 1344x800 top-left letterbox, ImageNet
+    normalization, 300 proposals, score threshold 0.05, class NMS at 0.5, top 100
+  metrics:
+    coco_map: 0.4636530884777599
+    coco_ap50: 0.6685621964287233
+    coco_ap75: 0.5085946129799975
+    coco_ap_small: 0.3027167887805667
+    coco_ap_medium: 0.498646071094027
+    coco_ap_large: 0.6033124699138895
+    coco_ar1: 0.3616274946268268
+    coco_ar10: 0.5698730322089055
+    coco_ar100: 0.5953017651787037
+    coco_ar_small: 0.42375664413651054
+    coco_ar_medium: 0.6256578828087659
+    coco_ar_large: 0.7419333762745068
 - source: https://github.com/pytorch/vision/blob/v0.23.0/torchvision/models/detection/faster_rcnn.py
   dataset: {id: coco-2017, split: val}
   conditions: Torchvision's FasterRCNN_ResNet50_FPN_V2_Weights.COCO_V1, FP32

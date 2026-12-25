@@ -1,17 +1,53 @@
+# CI's DevKit measured both builds at commit cebe8bb06 (run 51724002378).
 conversion:
   run_tests: true
 compile:
   run_tests: true
-# The builds measured in pull request #791 had a 1344x1344 input and 1,000 regions, so their values do not apply.
 accuracy:
   run_tests: true
-  expected: {}
-  pending:
-    w8a8: "Waiting for the first DevKit accuracy of the 800x1344 build with 300 regions. See #401."
-    w16a16: "Waiting for the first DevKit accuracy of the 800x1344 build with 300 regions. See #401."
+  expected:
+    w8a8:
+      coco-2017-val:
+        coco_map: 0.45950775811192135
+        coco_ap50: 0.6643344767628666
+        coco_ap75: 0.5043603896422125
+        coco_ap_small: 0.2974583800186296
+        coco_ap_medium: 0.4940024349711566
+        coco_ap_large: 0.6023940821907218
+        coco_ar1: 0.36021613074429254
+        coco_ar10: 0.5670050611432805
+        coco_ar100: 0.5923745259638336
+        coco_ar_small: 0.42090170556163964
+        coco_ar_medium: 0.6229809298202053
+        coco_ar_large: 0.7399988223550881
+    w16a16:
+      coco-2017-val:
+        coco_map: 0.4636664845197582
+        coco_ap50: 0.6683448459900386
+        coco_ap75: 0.508803409590163
+        coco_ap_small: 0.3021121852184551
+        coco_ap_medium: 0.49934821166815935
+        coco_ap_large: 0.6036528654686819
+        coco_ar1: 0.3620508603002682
+        coco_ar10: 0.5699462904548949
+        coco_ar100: 0.5954051541712011
+        coco_ar_small: 0.4233346784102011
+        coco_ar_medium: 0.6254481843765491
+        coco_ar_large: 0.7428295638813881
 performance:
   run_tests: true
-  expected: {}
-  pending:
-    w8a8: "Waiting for the first DevKit performance of the 800x1344 build with 300 regions. See #401."
-    w16a16: "Waiting for the first DevKit performance of the 800x1344 build with 300 regions. See #401."
+  expected:
+    w8a8:
+      throughput_fps: 35.231832739089285
+      components:
+        backbone:
+          throughput_fps: 40.63398648010318
+        box_head:
+          throughput_fps: 267.8069715365746
+    w16a16:
+      throughput_fps: 10.771235928970002
+      components:
+        backbone:
+          throughput_fps: 12.968179214110364
+        box_head:
+          throughput_fps: 63.502440711237476
