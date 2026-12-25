@@ -6,13 +6,14 @@ performance:
   run_tests: true
   expected:
     w8a16_w16a16:
-      throughput_fps: 9.8
-      tts_rtfx: 74.0
+      throughput_fps: 12.3
+      tts_rtfx: 93.1
       components:
-        vector_estimator: {throughput_fps: 257.6}
+        vector_estimator: {throughput_fps: 256.1}
         vocoder: {throughput_fps: 74.8}
 accuracy:
   run_tests: true
-  expected: {}
-  pending:
-    w8a16_w16a16: "Waiting for a DevKit run with the 4-bit recognizer on all 350 prompts. See #1589."
+  expected:
+    w8a16_w16a16:
+      fleurs-en-us-test:
+        wer: 0.0874
