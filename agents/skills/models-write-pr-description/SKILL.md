@@ -111,6 +111,9 @@ The description is done when:
   per-build qualification.
 - Any changed methodology, timing, measured deltas, effects on `expected` values and gates, and
   unresolved stage failures or skips are recorded separately and accurately.
+- Pending profiles are listed, each disabled test is explained with its tracking issue, and any
+  changed baseline or expected value gives old and new values, the reason, the source run link,
+  and the replay result.
 - Every item in `## Verification` has an observation or a reason, every skipped stage
   (`run_tests: false`) and missing proof appears under `## Not verified`, and the closing
   `Rule, skill, and knowledge updates:` line names each lesson or `none` with the reason.
@@ -149,10 +152,10 @@ The description is done when:
 
 | Build | Compile | Performance | Accuracy | FP32 reference | Compile time (CI) | Benchmark time (CI) | Runner |
 |---|---|---|---|---|---|---|---|
-| <profile> | passed | passed, 32.1 fps (+0.4%) | passed, coco_map 0.442 (-0.001) | 0.447 | 41 min | 12 min + 38 min | expensive, spot |
+| <profile> | passed | passed, 32.1 fps (+0.4%) | passed, coco_map 0.442 (-0.001) | 0.447, 0.451 published | 41 min | 12 min + 38 min | expensive, spot |
 
 **Optimization:** <MLA placement from compile log, surgery and quantization confirmed against `sima-compile-model`, and whether speed and accuracy make sense or leave room for optimization.>
-Results from commit <sha>. FP32 reference from the [GPU Reference Accuracy run](<run URL>).
+Results from commit <sha>. Reference from the [GPU Reference Accuracy run](<run URL>) when measured on GPU, or state the reference precision and source, or none.
 
 ## Verification
 - [x] **Impact and infra** - <what reruns, or none, and how infrastructure and develop to main were checked>
@@ -355,7 +358,8 @@ Refs #<issue>
 
 ## Example
 
-A change that raises `calibration_samples` of the `w8a8` profile. The numbers are illustrative.
+A change that raises `calibration_samples` of the `w8a8` profile. Model facts and reference scores
+match the repository, while the deltas, timings, and run links are illustrative.
 
 ````markdown
 > [!NOTE]
@@ -363,7 +367,7 @@ A change that raises `calibration_samples` of the `w8a8` profile. The numbers ar
 
 ## Summary
 - `w8a8` calibrates on 20 images instead of 10, because it lost more COCO mAP to quantization than `w8a16` did.
-- COCO mAP rises by 0.002 to 0.383 with throughput unchanged.
+- COCO mAP rises by 0.002 to 0.369 with throughput unchanged.
 
 **Model facts**
 - **Source & paper:** [Ultralytics/YOLO26@070ac3c](https://huggingface.co/Ultralytics/YOLO26/tree/070ac3c51435984d992ba92eb3f234daf4e4500d) · [arXiv 2606.03748](https://arxiv.org/abs/2606.03748)
@@ -387,18 +391,18 @@ flowchart TD
 
 | Build | Compile | Performance | Accuracy | FP32 reference | Compile time (CI) | Benchmark time (CI) | Runner |
 |---|---|---|---|---|---|---|---|
-| w8a8 | passed | passed, 966.4 fps (+0.2%) | passed, coco_map 0.383 (+0.002) | 0.409 | 19 min | 6 min + 24 min | default, spot |
-| w8a16 | reused | reused, 610.2 fps | reused, coco_map 0.386 | 0.409 | reused | reused | default, spot |
-| w16a16 | reused | reused, 315.5 fps | reused, coco_map 0.403 | 0.409 | reused | reused | default, spot |
+| w8a8 | passed | passed, 1236.5 fps (+0.2%) | passed, coco_map 0.369 (+0.002) | 0.391, 0.401 published | 19 min | 6 min + 24 min | default, spot |
+| w8a16 | reused | reused, 233.4 fps | reused, coco_map 0.384 | 0.391, 0.401 published | reused | reused | default, spot |
+| w16a16 | reused | reused, 232.8 fps | reused, coco_map 0.391 | 0.391, 0.401 published | reused | reused | default, spot |
 
-**Optimization:** all model layers run on the MLA, and the surgery and calibration match `sima-compile-model`. `w8a8` stays within 6.4% of FP32, which is expected for INT8, and no cheap gain remains.
-Local: w8a8 on a Modalix DevKit (fresh run, MLA 1 GHz, CPU 1.4 GHz, commit 0123abc): 964.9 fps, coco_map 0.383
-Results from commit 0123abc. FP32 reference from the [GPU Reference Accuracy run](https://github.com/sima-neat/models/actions/runs/123456789).
+**Optimization:** all model layers run on the MLA, and the surgery and calibration match `sima-compile-model`. `w8a8` stays within 5.6% of FP32, which is expected for INT8, and no cheap gain remains.
+Local: w8a8 on a Modalix DevKit (fresh run, MLA 1 GHz, CPU 1.4 GHz, commit 0123abc): 1234.8 fps, coco_map 0.369
+Results from commit 0123abc. Reference from the [GPU Reference Accuracy run](https://github.com/sima-neat/models/actions/runs/123456789).
 
 ## Verification
 - [x] **Impact and infra** - yolo26n `w8a8` compile, performance, and accuracy rerun. The diff holds only files under `models/yolo26n/`.
 - [x] **Host and CI tests** - Ruff lint and format, `python -m pytest`, and `model-registry validate models/yolo26n` passed.
-- [ ] **UI and README** - N/A (no name, text, reference score, or browser code changed).
+- [x] **UI and README** - Inspected YOLO26n-det `w8a8` in the local preview at 390, 768, and 1440 px in both themes. COCO 2017 mAP, baseline difference, and the AGPL-3.0 download notice render cleanly.
 - [x] **Code and references** - The recipe follows `compile.md` and `calibration.md`, and the graph topology is unchanged.
 - [x] **Compile and optimization** - `w8a8` compiled, `verify-artifact` and its compile tests passed, and the compile log lists no CPU fallback.
 - [x] **Benchmarks and FP32 baseline** - A fresh DevKit run of `w8a8` reproduced the CI scores, and accuracy passed the 8% check against FP32.

@@ -48,15 +48,24 @@ export function watchPage(page) {
   return problems;
 }
 
-// The accuracy table as a visitor reads it, or null when the page has none.
+// The accuracy table as a visitor reads it, or null when the page has none. When Evaluation details is rendered
+// (developer view), each row also carries the Additional metrics rows from its disclosure.
 export function readAccuracyTable(page) {
   return page.evaluate(() => {
     const table = document.querySelector('.accuracy-table table');
     if (!table) return null;
     return [...table.querySelectorAll('tbody tr')].map((row) => {
       const [samples, ...scores] = [...row.querySelectorAll('td')];
+      const dataset = row.dataset.accuracyDataset;
+      const disclosure = document.querySelector(`details[data-disclosure="accuracy:${CSS.escape(dataset)}"]`);
+      const details = disclosure
+        ? [...disclosure.querySelectorAll('.metric-table tbody tr')].map((detail) => ({
+            label: detail.querySelector('th').textContent.trim(),
+            score: detail.querySelector('td')?.textContent.trim() || '',
+          }))
+        : null;
       return {
-        dataset: row.dataset.accuracyDataset,
+        dataset,
         label: row.querySelector('th').textContent.trim(),
         samples: samples.textContent.trim(),
         scores: scores.map((cell) => ({
@@ -64,10 +73,14 @@ export function readAccuracyTable(page) {
           score: cell.querySelector('.accuracy-score').textContent.trim(),
           difference: cell.querySelector('.accuracy-difference')?.textContent.trim() || '',
         })),
+        details,
       };
     });
   });
 }
+
+// Signed difference as formatAccuracyDifference renders it, such as "(+0.67)", "(−0.12)", or "(±0.00)".
+const SIGNED_DIFFERENCE = /^\([+−±]\d+\.\d{2,3}\)$/;
 
 // Every way the rendered table differs from what the model declares. expected comes from scripts/verify.py.
 export function accuracyProblems(rows, expected) {
@@ -76,6 +89,8 @@ export function accuracyProblems(rows, expected) {
   if (!expected) return ['the page shows accuracy for a build that declares none'];
   const problems = [];
   const rendered = new Map(rows.map((row) => [row.dataset, row]));
+  const displayOrder = new Map(Object.keys(expected.units).map((metric, index) => [metric, index]));
+  const rankOf = (metric) => displayOrder.get(metric) ?? Infinity;
   for (const row of rows) {
     if (!expected.datasets[row.dataset]) problems.push(`"${row.label}" is not a dataset this model declares`);
   }
@@ -88,10 +103,34 @@ export function accuracyProblems(rows, expected) {
     if (row.label !== label) problems.push(`"${row.label}" must read "${label}"`);
     if (!/\d/.test(row.samples)) problems.push(`${label}: no sample count`);
     const scores = new Map(row.scores.map((entry) => [entry.metric, entry]));
-    // The table has four metric columns; Evaluation details lists the rest.
+    const detailScores = Array.isArray(row.details)
+      ? new Map(row.details.map((entry) => [entry.label, entry.score]))
+      : null;
+    // The table takes the first four metrics in display order; Evaluation details lists any that follow them.
     for (const metric of required) {
-      if (!scores.has(metric) && row.scores.length < 4) problems.push(`${label}: no ${metric} column`);
-      if (scores.get(metric)?.score === '—') problems.push(`${label}: no ${metric} score`);
+      const cell = scores.get(metric);
+      if (cell) {
+        if (cell.score === '—') problems.push(`${label}: no ${metric} score`);
+        continue;
+      }
+      const overflowed = row.scores.length >= 4 && row.scores.every((entry) => rankOf(entry.metric) < rankOf(metric));
+      if (!overflowed) {
+        problems.push(`${label}: no ${metric} column`);
+        continue;
+      }
+      if (!detailScores) continue;
+      const bareLabel = metric.replace(/\s+[↑↓]$/, '');
+      const detailScore = detailScores.get(bareLabel);
+      if (detailScore === undefined) {
+        problems.push(`${label}: no ${metric} in Evaluation details`);
+      } else if (!detailScore || detailScore === '—') {
+        problems.push(`${label}: no ${metric} score in Evaluation details`);
+      } else {
+        const unit = expected.units[metric];
+        if (unit !== undefined && detailScore.replace(/^-?[\d.,]+\s*/, '') !== unit) {
+          problems.push(`${label}: ${metric} in Evaluation details reads "${detailScore}", without its unit "${unit}"`);
+        }
+      }
     }
     for (const {metric, score, difference} of row.scores) {
       if (!Object.hasOwn(expected.units, metric)) problems.push(`${label}: "${metric}" is not a metric's label and direction`);
@@ -101,7 +140,11 @@ export function accuracyProblems(rows, expected) {
       if (unit !== undefined && score.replace(/^-?[\d.,]+\s*/, '') !== unit) {
         problems.push(`${label}: ${metric} reads "${score}", without its unit "${unit}"`);
       }
-      if (baselines.includes(metric) && !difference) problems.push(`${label}: ${metric} has a measured baseline but shows no difference`);
+      if (baselines.includes(metric) && !difference) {
+        problems.push(`${label}: ${metric} has a measured baseline but shows no difference`);
+      } else if (baselines.includes(metric) && !SIGNED_DIFFERENCE.test(difference)) {
+        problems.push(`${label}: ${metric} difference "${difference}" is not a signed number`);
+      }
       if (!baselines.includes(metric) && difference) problems.push(`${label}: ${metric} shows a difference without a measured baseline`);
     }
   }

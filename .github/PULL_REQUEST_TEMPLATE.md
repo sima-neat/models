@@ -11,7 +11,7 @@ Option A (only when neither high risk nor architecture review applies):
 > [!NOTE]
 > **No high risk.** Infrastructure untouched. No `develop` to `main` blocker. Routine review.
 
-Option B (high risk - include whenever infrastructure, unrelated reruns, breaking changes, or develop-to-main blockers apply):
+Option B (high risk - include whenever infrastructure, unrelated reruns, permission or runner changes, breaking changes, or develop-to-main blockers apply):
 > [!CAUTION]
 > **High risk** (approval required)
 > - **Infrastructure:** <paths touched under tools/, scripts/, .github/, schemas/, artifact-browser/, website/, deps/ and why, or untouched>
@@ -50,10 +50,10 @@ flowchart LR
 
 | Build | Compile | Performance | Accuracy | FP32 reference | Compile time (CI) | Benchmark time (CI) | Runner |
 |---|---|---|---|---|---|---|---|
-| <profile> | <status> | <status, fps, change> | <status, metric, change> | <score> | <min> | <performance + accuracy min> | <class, market> |
+| <profile> | <status> | <status, fps, change> | <status, metric, change> | <score, precision if not FP32, plus published or none> | <min> | <performance + accuracy min> | <class, market> |
 
 **Optimization:** <MLA placement, and whether speed and accuracy make sense or leave room for optimization>
-Results from commit <sha>. FP32 reference from the [GPU Reference Accuracy run](<run URL>).
+Results from commit <sha>. Reference from the [GPU Reference Accuracy run](<run URL>) when measured on GPU, or state the reference precision and source, or none.
 -->
 
 ## Verification
@@ -63,7 +63,7 @@ Results from commit <sha>. FP32 reference from the [GPU Reference Accuracy run](
 - [ ] **UI and README** - <!-- pages/widths/themes inspected, minimal UI, human-readable README/docs, or N/A -->
 - [ ] **Code and references** - <!-- coding-style.md, script/test reference guides, repo structure, graph topology -->
 - [ ] **Compile and optimization** - <!-- compiled, verify-artifact, MLA placement and recipe checked, or N/A -->
-- [ ] **Benchmarks and FP32 baseline** - <!-- DevKit performance and accuracy runs, comparison with the FP32 reference, or N/A -->
+- [ ] **Benchmarks and FP32 baseline** - <!-- DevKit performance and accuracy runs, and comparison with the measured baseline (GPU Reference Accuracy run when applicable), or N/A -->
 - [ ] **Self-review and lessons** - <!-- fresh models-review-pr cleared, lessons recorded -->
 
 ## Not verified

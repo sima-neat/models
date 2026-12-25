@@ -792,9 +792,10 @@ jobs:
           BUILD_COUNT: ${{ needs.plan.outputs.compile_count }}
         run: scripts/report_unpublished_builds.sh "$BUILD_COUNT"
 
-  # One check a branch ruleset can require: it fails when a planned build has no result. A skipped job passes,
-  # because a build whose fingerprint is unchanged has nothing to run. The site and the release have their own jobs, and check-regressions also judges reused builds,
-  # whose older gaps must not block an unrelated change.
+  # One check a branch ruleset can require: it fails when a planned build has no result. A skipped job
+  # passes, because a build whose fingerprint is unchanged has nothing to run. The site and the
+  # release have their own jobs, and check-regressions also judges reused builds whose older gaps
+  # must not block an unrelated change.
   build-results:
     # A manual run of the same commit gets another name, so it cannot replace the push's check.
     name: ${{ github.event_name == 'push' && 'Build results' || 'Build results (manual run)' }}

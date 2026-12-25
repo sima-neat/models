@@ -514,31 +514,38 @@ def conversion_arguments(model: dict) -> list[str]:
     return ["--conversion", next(iter(model["conversion"])), "--output-dir", "output"]
 
 
-def compile_arguments(model: dict, model_dir: Path) -> list[str]:
+def compile_invocations(model: dict, model_dir: Path) -> list[list[str]]:
     graphs = conversion_outputs(model_dir) if "conversion" in model else ["model.onnx"]
-    # A calibrated profile receives every option an uncalibrated one does, and --dataset.
     calibrated = [
         profile for profile in model["build_profiles"] if any("calibration" in part for part in profile["components"])
     ]
-    profile = (calibrated or model["build_profiles"])[0]
+    uncalibrated = [profile for profile in model["build_profiles"] if profile not in calibrated]
 
-    arguments = [item for graph in graphs for item in ("--model", graph)]
-    arguments += ["--output-dir", "output", "--build-profile", profile["id"]]
-    arguments += ["--compile-invocation", profile["compile_invocations"][0]["id"]]
-    if calibrated:
-        arguments += ["--dataset", "calibration"]
-    if "numerical_fidelity" in model:
-        arguments += ["--fidelity-dataset", "fidelity"]
+    # Exercise both a calibrated profile (with --dataset) and an uncalibrated one (without it) when declared,
+    # so a script that mistakenly makes --dataset required fails here rather than in CI.
+    invocations = []
+    for has_dataset, profiles in ((True, calibrated), (False, uncalibrated)):
+        if not profiles:
+            continue
+        profile = profiles[0]
+        arguments = [item for graph in graphs for item in ("--model", graph)]
+        arguments += ["--output-dir", "output", "--build-profile", profile["id"]]
+        arguments += ["--compile-invocation", profile["compile_invocations"][0]["id"]]
+        if has_dataset:
+            arguments += ["--dataset", "calibration"]
+        if "numerical_fidelity" in model:
+            arguments += ["--fidelity-dataset", "fidelity"]
+        invocations.append(arguments)
+    return invocations
 
-    return arguments
 
-
-def baseline_arguments(model: dict) -> list[str]:
+def baseline_invocations(model: dict) -> list[list[str]]:
     arguments = [item for name in model["accuracy"]["datasets"] for item in ("--dataset", f"{name}={name}")]
     if model_format(model) == "onnx":
         arguments += ["--model-dir", "onnx"]
-    # Scoring passes the same options without --validate-only, which the check below parses too.
-    return arguments + ["--output", "reference", "--validate-only"]
+    base = arguments + ["--output", "reference"]
+    # The runner validates with --validate-only and scores without it, so both invocations must parse.
+    return [base + ["--validate-only"], base]
 
 
 def benchmark_arguments(stage: str, model: dict, scripts: Path) -> list[str]:
@@ -574,15 +581,15 @@ def benchmark_arguments(stage: str, model: dict, scripts: Path) -> list[str]:
     return arguments + (["--resources", "resources"] if has_resources else [])
 
 
-def runner_arguments(stage: str, model: dict, scripts: Path) -> list[str]:
-    """Every option the stage's runner can pass this model's script."""
+def runner_invocations(stage: str, model: dict, scripts: Path) -> list[list[str]]:
+    """Every distinct CLI invocation the stage's runner can pass this model's script."""
     if stage == "convert":
-        return conversion_arguments(model)
+        return [conversion_arguments(model)]
     if stage == "compile":
-        return compile_arguments(model, scripts.parent)
+        return compile_invocations(model, scripts.parent)
     if stage == "baseline_accuracy":
-        return baseline_arguments(model)
-    return benchmark_arguments(stage, model, scripts)
+        return baseline_invocations(model)
+    return [benchmark_arguments(stage, model, scripts)]
 
 
 def runner_options(stage: str) -> set[str]:
@@ -600,15 +607,47 @@ def runner_options(stage: str) -> set[str]:
 
 @pytest.mark.parametrize("stage", STAGE_RUNNERS)
 def test_the_argument_check_passes_every_option_of_the_runners(stage: str) -> None:
-    # A new runner option must reach `runner_arguments`, or the check below misses the scripts that refuse it.
+    # A new runner option must reach `runner_invocations`, or the check below misses the scripts that refuse it.
     passed = {
         argument
         for script in stage_scripts(stage)
-        for argument in runner_arguments(stage, _cached_model(script.parents[1]), script.parent)
+        for invocation in runner_invocations(stage, _cached_model(script.parents[1]), script.parent)
+        for argument in invocation
         if argument.startswith("--")
     }
 
     assert passed == runner_options(stage)
+
+
+def test_compile_invocations_catch_a_wrongly_required_dataset_option(tmp_path: Path) -> None:
+    model = {
+        "build_profiles": [
+            {
+                "id": "w8a8",
+                "components": [{"id": "model", "calibration": {"dataset": "cal"}}],
+                "compile_invocations": [{"id": "w8a8"}],
+            },
+            {
+                "id": "w16a16",
+                "components": [{"id": "model"}],
+                "compile_invocations": [{"id": "w16a16"}],
+            },
+        ]
+    }
+    invocations = compile_invocations(model, tmp_path)
+    assert len(invocations) == 2
+    assert "--dataset" in invocations[0]
+    assert "--dataset" not in invocations[1]
+
+    strict_parser = argparse.ArgumentParser()
+    strict_parser.add_argument("--model", action="append", required=True)
+    strict_parser.add_argument("--output-dir", required=True)
+    strict_parser.add_argument("--build-profile", required=True)
+    strict_parser.add_argument("--compile-invocation", required=True)
+    strict_parser.add_argument("--dataset", required=True)
+    strict_parser.parse_args(invocations[0])
+    with pytest.raises(SystemExit):
+        strict_parser.parse_args(invocations[1])
 
 
 @pytest.mark.parametrize(
@@ -621,18 +660,17 @@ def test_stage_scripts_accept_what_their_runner_passes(
 ) -> None:
     # Without this check, a refused argument shows only in the remote conversion, compile, GPU or DevKit job.
     model = _cached_model(script.parents[1])
-    arguments = runner_arguments(script.stem, model, script.parent)
+    invocations = runner_invocations(script.stem, model, script.parent)
     parse_args = argparse.ArgumentParser.parse_args
 
     def parse_and_stop(parser: argparse.ArgumentParser, *args, **options):
         parse_args(parser, *args, **options)
-        if "--validate-only" in arguments:
-            # The runner also scores without this option, so a script must not require it.
-            parse_args(parser, [argument for argument in arguments if argument != "--validate-only"])
+        for extra in invocations[1:]:
+            parse_args(parser, extra)
         raise ArgumentsAccepted
 
     monkeypatch.setattr(argparse.ArgumentParser, "parse_args", parse_and_stop)
-    monkeypatch.setattr(sys, "argv", [str(script), *arguments])
+    monkeypatch.setattr(sys, "argv", [str(script), *invocations[0]])
     stand_in_packages(stage_packages(script.stem, script.parent, model))
 
     with isolated_script_dir(script.parent), pytest.raises(ArgumentsAccepted):

@@ -22,10 +22,12 @@ It builds the portal for each audience and serves it with `preview.py`. It reads
   and prints each page with the paths that reach it. A path it cannot map reaches every page,
   so it captures one page of each kind. If a page you changed is missing from the list, add its
   path to `affected_pages` in `scripts/verify.py`.
-- **What a rule can prove.** Each row label, required metric, unit, direction, and baseline
-  difference matches `model.yaml` and `datasets/`. No asset fails, no cell leaves the accuracy
-  table or a detail card, and the page never scrolls sideways. Text anywhere else, such as the
-  headline figures, is yours to check.
+- **What a rule can prove.** Each dataset row label, required metric in the four visible
+  table columns (plus any overflow required metrics in Evaluation details when the developer
+  view renders it), display unit, direction, and signed baseline difference format matches
+  `model.yaml` and `datasets/`. No asset fails, no cell leaves the accuracy table or a detail
+  card, and the page never scrolls sideways. Arithmetic accuracy of baseline differences and
+  text anywhere else, such as the headline figures, are yours to check.
 - **What you must see.** A `capture` page has screenshots. A `check` page passed the same
   checks and has the same tasks, components, download rule, and accuracy rows as a captured page.
 
@@ -37,7 +39,8 @@ It builds the portal for each audience and serves it with `preview.py`. It reads
 
 ## What to look at
 
-Each page has a folder under `customer/` and `developer/`:
+Each page has a folder under `customer/` and `developer/` (guides under `docs/` appear only
+under `developer/`, because only the developer view links them):
 
 | File | Shows |
 |---|---|

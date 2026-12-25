@@ -119,7 +119,8 @@ reads most of these, so a change that reruns nothing can still break a page.
 
 1. Run `python scripts/verify.py browser --base origin/develop`. It finds the affected pages,
    checks what a rule can prove, and captures them at 390, 768, and 1440 pixels in both themes
-   and for both audiences.
+   and for both audiences (developer view only for `docs/` guides, because only the developer
+   view links them).
 2. Look at every capture and judge each criterion below, as
    [`models-verify`](../skills/models-verify/SKILL.md) describes.
 3. Fix each fail, capture the pages again, and repeat until every criterion passes.

@@ -79,26 +79,29 @@ Each file puts its entry functions first, then helpers, and an executable script
 ## Names CI checks
 
 The [shared interface test](../../../../tests/test_script_interfaces.py) checks names on existing
-ONNX scripts. It also requires `main` as the last function of an executable script, requires
-`performance.py` and `accuracy.py` to import `inference` and rejects direct `pyneat.Model()` or
-`pyneat.ModelOptions()` calls (including `pyneat` aliases and re-exported constructors from
-`inference`) in `performance.py`, `accuracy.py`, and their `utils/` helpers (while `baseline_accuracy.py` stays exempt, and dynamic aliasing or runtime graph reuse stay
-with review), requires `convert.py` to import `surgery` whenever `surgery.py` exists, rejects
-`afe` or `sima_utils` imports (and `.quantize()`, `.compile()`, or `.execute()` calls) outside
-`compile.py` and `quantize.py`, rejects module-level compiler imports in `quantize.py`, and rejects
-top-level `calibration`, `PIL`, `onnxsim`, and `onnxruntime` imports in `quantize.py` and
+ONNX scripts. It requires `main` as the last function of an executable script and requires
+`performance.py` and `accuracy.py` to import `inference`. In `performance.py`, `accuracy.py`,
+and their `utils/` helpers, it rejects direct `pyneat.Model()` and `pyneat.ModelOptions()` calls,
+including `pyneat` aliases and constructors re-exported from `inference`. `baseline_accuracy.py`
+stays exempt, and dynamic aliasing or runtime graph reuse stay with review. The test also requires
+`convert.py` to import `surgery` whenever `surgery.py` exists, rejects `afe` or `sima_utils`
+imports (and `.quantize()`, `.compile()`, or `.execute()` calls) outside `compile.py` and
+`quantize.py`, rejects module-level compiler imports in `quantize.py`, and rejects top-level
+`calibration`, `PIL`, `onnxsim`, and `onnxruntime` imports in `quantize.py` and
 `utils/compile_helpers.py`. It still cannot see transitive reachability or arbitrary compiler
-metadata read on an object passed to a helper, so review checks those. The [inference checks](../../../../tests/test_inference_scripts.py) exercise the
-constructor, context manager, `infer` interface and CLI help. Review decides which operations a
-model needs.
+metadata read on an object passed to a helper, so review checks those. The
+[inference checks](../../../../tests/test_inference_scripts.py) exercise the constructor, context
+manager, `infer` interface and CLI help. Review decides which operations a model needs.
 
 The interface test also starts each `convert.py`, ONNX `compile.py`, `baseline_accuracy.py`,
 `performance.py` and `accuracy.py` with the options its runner in `scripts/` passes, and stops once
-the script has parsed them. A refused option or a top-level import of a package that neither the
-stage nor the host installs fails there, before a remote job starts. A second check compares those
-options with the runner itself, so a new runner option must reach the test. Review and the stage's
-own run still cover what a script checks after parsing, such as paths and dataset names, and
-imports inside functions.
+the script has parsed them. For `compile.py`, a model with both calibrated and uncalibrated build
+profiles parses both invocations (with and without `--dataset`), and `baseline_accuracy.py` parses
+both validation and scoring modes (with and without `--validate-only`). A refused option or a
+top-level import of a package that neither the stage nor the host installs fails there, before a
+remote job starts. A second check compares those options with the runner itself, so a new runner
+option must reach the test. Review and the stage's own run still cover what a script checks after
+parsing, such as paths and dataset names, and imports inside functions.
 
 | Script, when the model has it | Public names CI requires |
 |---|---|

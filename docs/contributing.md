@@ -144,9 +144,9 @@ and facts another section already states.
 - **High risk:** replace the opening placeholder with a red `> [!CAUTION]` banner whenever the
   change touches infrastructure (`tools/`, `scripts/`, `.github/`, `schemas/`,
   `artifact-browser/`, `website/`, or `deps/`), reruns unrelated models (following [what a change
-  reruns](adding-a-model.md#9-know-what-a-change-reruns)), breaks a published release, the deployed
-  browser, or an installed `sima-cli`, or introduces a `develop` to `main` merge blocker. List
-  the exact items that need review and approval.
+  reruns](adding-a-model.md#9-know-what-a-change-reruns)), changes permissions or runners, breaks a
+  published release, the deployed browser, or an installed `sima-cli`, or introduces a `develop` to
+  `main` merge blocker. List the exact items that need review and approval.
 - **Architecture review needed:** add an amber `> [!WARNING]` banner at the top whenever the
   design is new, differs from existing patterns, or has an open trade-off that needs code-owner
   attention, naming the files and the decision to settle. When neither high risk nor architecture
@@ -161,17 +161,19 @@ and facts another section already states.
   components, CPU steps, decoder, and outputs) or how changed scripts, workflows, tests, and
   consumers connect, with `(new)` and `(changed)` markers.
 - **Results:** for a model change, a timing note and a table directly below the flowgraph, with one
-  row per variant. Its columns give the compile status, performance, accuracy, FP32 reference, CI
+  row per variant. Its columns give the compile status, performance, accuracy, FP32 reference (or a
+  precision-labelled baseline such as `0.712 BF16`, plus any published reference, or `none`), CI
   compile time, CI benchmark time, and runner. Below it, add a one-line optimization judgment, the
-  commit the results came from, and a link to the GPU CI run that measured the FP32 reference.
+  commit the results came from, and a link to the GPU Reference Accuracy run when measured on GPU
+  (otherwise state the reference precision and source, or `none`).
 - **Verification:** unified checkboxes covering impact and infrastructure, host and CI tests, UI
   and README inspection (open affected pages in the
   [local preview](https://github.com/sima-neat/models/blob/develop/artifact-browser/README.md#run-the-browser-locally)
   at phone, tablet, and desktop width in both themes, confirm minimal UI and human-readable docs,
   and state what you saw rather than "UI checked"), code readability and reference adherence,
-  compile and optimization, DevKit benchmarks and GPU CI FP32 baseline comparison, and self-review.
-  Check `[x]` only with a short observation of what was verified, and leave pending or
-  non-applicable items unchecked `[ ]` with the reason.
+  compile and optimization, DevKit benchmarks and baseline comparison (including the GPU Reference
+  Accuracy run when applicable), and self-review. Check `[x]` only with a short observation of
+  what was verified, and leave pending or non-applicable items unchecked `[ ]` with the reason.
 - **Not verified:** each stage or check that did not run, by build and venue, and why.
 - **Details (collapsed):** place the full list of changes, the test inventory, license file pins,
   non-default compile parameters, and per-output numerical fidelity inside a collapsed `<details>`
