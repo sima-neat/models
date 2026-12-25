@@ -59,14 +59,16 @@ build_profiles:
       box_head:
         parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
 
-  # BF16 activations need no calibrated ranges.
-  w8a16:
-    components:
-      backbone:
-        parameters: {precision: w8a16}
-      box_head:
-        parameters: {precision: w8a16}
+  # The W8A16 backbone at 800x1344 fails in the large-tensor support of Model Compiler 3.0.1.0 ("Overlap in L1
+  # detected"); restore this profile once it compiles.
+  # w8a16:
+  #   components:
+  #     backbone:
+  #       parameters: {precision: w8a16}
+  #     box_head:
+  #       parameters: {precision: w8a16}
 
+  # BF16 activations need no calibrated ranges.
   w16a16:
     components:
       backbone:

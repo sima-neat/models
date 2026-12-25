@@ -240,7 +240,7 @@ def test_a_calibrated_profile_requires_a_dataset(tmp_path: Path, load_script: Ca
         compiler.compile_model(tmp_path / "a.onnx", tmp_path / "b.onnx", "w8a8", None, tmp_path / "out")
 
 
-@pytest.mark.parametrize("profile", ["w8a8", "w8a16", "w16a16"])
+@pytest.mark.parametrize("profile", ["w8a8", "w16a16"])
 def test_each_component_compiles_in_its_own_process_with_its_own_data(
     profile: str, tmp_path: Path, load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
 ) -> None:
