@@ -120,6 +120,29 @@ def test_other_openmmlab_files_are_not_sources(path: str) -> None:
         SourceSpec(uri=f"https://download.openmmlab.com/{path}", sha256=DIGEST, size_bytes=10).resolve_url()
 
 
+PYTORCH_CHECKPOINT = "https://download.pytorch.org/models/ssdlite320_mobilenet_v3_large_coco-a79551df.pth"
+
+
+def test_pytorch_released_checkpoint_is_a_source() -> None:
+    source = SourceSpec(uri=PYTORCH_CHECKPOINT, sha256=DIGEST, size_bytes=10)
+    assert source.resolve_url() == PYTORCH_CHECKPOINT
+    assert source.filename == "ssdlite320_mobilenet_v3_large_coco-a79551df.pth"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "models/ssdlite320_mobilenet_v3_large_coco.pth",
+        "models/ssdlite320_mobilenet_v3_large_coco-a79551df.onnx",
+        "models/quantized/ssdlite320_mobilenet_v3_large_coco-a79551df.pth",
+        "whl/torch-a79551df.pth",
+    ],
+)
+def test_other_pytorch_files_are_not_sources(path: str) -> None:
+    with pytest.raises(SourcePolicyError, match="released checkpoint"):
+        SourceSpec(uri=f"https://download.pytorch.org/{path}", sha256=DIGEST, size_bytes=10).resolve_url()
+
+
 META_RESEARCH_CHECKPOINT = "https://dl.fbaipublicfiles.com/dino/dino_resnet50_pretrain/dino_resnet50_pretrain.pth"
 
 
