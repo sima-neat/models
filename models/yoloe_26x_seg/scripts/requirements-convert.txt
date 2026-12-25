@@ -1,0 +1,17 @@
+ultralytics-opencv-headless==8.4.220
+# open_clip builds MobileCLIP2-B from Apple's checkpoint; timm builds its image tower.
+open_clip_torch==4.3.0
+timm==1.0.30
+# Ultralytics' text model imports `clip` for its tokenizer and asks for its CLIP fork from Git. This published
+# wheel of OpenAI's CLIP ships the same tokenizer and the same BPE vocabulary file (same SHA-256).
+clip-anytorch==2.6.0
+ftfy==6.3.1
+regex==2026.12.19
+# The conversion tests check the shipped tokenizer.json against Ultralytics' tokenizer.
+tokenizers==0.23.3
+torch==2.8.0
+torchvision==0.23.0
+numpy==1.26.4
+onnx==1.17.0
+onnxruntime==1.21.1
+onnxsim==0.7.3
