@@ -194,17 +194,68 @@ def test_kernel_detections_match_the_reference(count: int, kind: str, load_scrip
 
 
 @needs_gcc
-def test_kernel_rejects_a_logit_that_is_not_finite(load_script: Callable[[str], ModuleType]) -> None:
+@pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf])
+@pytest.mark.parametrize("name", ["logit", "dx", "dy", "dw", "dh"])
+def test_kernel_rejects_box_head_values_that_are_not_finite(
+    name: str, value: float, load_script: Callable[[str], ModuleType]
+) -> None:
     inference = load_script("inference")
     raw, boxes = inference.RawFormat(), np.float32([[0, 0, 50, 50]])
-    logits, deltas = (to_bf16(rows) for rows in box_head_rows(REGIONS))
-    logits[0, 40] = 0x7FC0
+    logits, deltas = box_head_rows(REGIONS)
+    # Class 7 is a detection, whose box is read.
+    logits[0, 7] = 20
+    if name == "logit":
+        logits[0, 40] = value
+    else:
+        deltas[0, 7 * 4 + ["dx", "dy", "dw", "dh"].index(name)] = value
+    logits, deltas = to_bf16(logits), to_bf16(deltas)
+    logit_rows, delta_rows = raw.rows(logits, REGIONS, 91), raw.rows(deltas, REGIONS, 364)
     kernel = inference.DetectionKernel(800, 1344, REGIONS, 25)
 
-    with pytest.raises(RuntimeError, match="not finite"):
-        kernel.detections(
-            raw.rows(logits, REGIONS, 91), raw.rows(deltas, REGIONS, 364), boxes, (1344, 800), **limits(inference)
-        )
+    with pytest.raises(RuntimeError, match="the box head returned .* not finite"):
+        kernel.detections(logit_rows, delta_rows, boxes, (1344, 800), **limits(inference))
+
+
+@needs_gcc
+@pytest.mark.parametrize("value", [np.nan, -np.nan, np.inf, -np.inf])
+@pytest.mark.parametrize("name", ["objectness", "dx", "dy", "dw", "dh"])
+def test_kernel_rejects_proposal_values_that_are_not_finite(
+    name: str, value: float, load_script: Callable[[str], ModuleType]
+) -> None:
+    inference = load_script("inference")
+    cells = map_cells("many")
+    # The second anchor of this cell ranks first in its level, so its offsets are read.
+    cells[5000, 257] = 1
+    cells[5000, 257 if name == "objectness" else 263 + ["dx", "dy", "dw", "dh"].index(name)] = value
+    stored = to_bf16(cells)
+    rows = inference.RawFormat().rows(stored, CELLS, 271)
+    kernel = inference.DetectionKernel(800, 1344, REGIONS, 25)
+
+    with pytest.raises(RuntimeError, match="the backbone returned .* not finite"):
+        kernel.proposals(rows, 16, 2, (1344, 800))
+
+
+@needs_gcc
+@pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf])
+def test_a_feature_that_is_not_finite_fails_its_frame_and_leaves_no_trace_in_the_next(
+    value: float, load_script: Callable[[str], ModuleType], runtime: SimpleNamespace, tmp_path: Path
+) -> None:
+    inference = load_script("inference")
+    set_formats(runtime, inference, "bf16")
+    write_package(tmp_path / "package", "bf16")
+    # The bad frame fills every region of the grid and the next one only a few.
+    bad, good = map_cells("many"), map_cells("few")
+    bad[:, 100] = value
+    bad, good = (FakeTensor(to_bf16(cells)[None, None], "BFloat16") for cells in (bad, good))
+
+    with inference.FasterRcnnResnet50FpnV2(tmp_path / "package") as model:
+        with pytest.raises(RuntimeError, match="the backbone returned a feature that is not finite"):
+            model.box_head_inputs([bad], 1344, 800)
+        ([after], _) = model.box_head_inputs([good], 1344, 800)
+    with inference.FasterRcnnResnet50FpnV2(tmp_path / "package") as model:
+        ([fresh], _) = model.box_head_inputs([good], 1344, 800)
+
+    np.testing.assert_array_equal(after.array, fresh.array)
 
 
 def test_inference_declares_the_sizes_and_gains_of_the_converted_graphs(

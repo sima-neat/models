@@ -94,6 +94,7 @@ struct Kernel {
     // The workers sleep between calls: starting threads per call costs more than some of these steps.
     pthread_t workers[MAX_THREADS];
     int worker_count, tasks, next_task, busy, stop;
+    int not_finite;  // Set by any thread that meets a value which is not finite.
     unsigned generation;
     void (*task)(Kernel *, int);
     pthread_mutex_t lock;
@@ -125,6 +126,13 @@ static inline uint16_t float_to_bf16(float value) {
 static inline float real(const Raw *raw, long index) {
     if (raw->bf16) return bf16_to_float(((const uint16_t *)raw->data)[index]);
     return (float)(((const int8_t *)raw->data)[index] - raw->zero_point) * raw->step;
+}
+
+// BF16 values whose exponent bits are all set are infinite or NaN.
+static inline int bf16_not_finite(uint16_t value) { return (value & 0x7F80) == 0x7F80; }
+
+static inline int all_finite(float a, float b, float c, float d) {
+    return isfinite(a) && isfinite(b) && isfinite(c) && isfinite(d);
 }
 
 static inline float clampf(float value, float low, float high) {
@@ -238,7 +246,7 @@ static void rank_keys(Kernel *kernel, int chunk) {
 }
 
 // The level's best anchors, by decreasing objectness and then increasing index: a counting sort that stops placing at
-// the count kept.
+// the count kept. Return their count, or -1 for an objectness that is not finite.
 static int best_anchors(Kernel *kernel, int index) {
     Level *level = &kernel->levels[index];
     const uint16_t *keys = kernel->keys + kernel->first_row[index] * ANCHORS;
@@ -247,6 +255,12 @@ static int best_anchors(Kernel *kernel, int index) {
     int highest = kernel->backbone.bf16 ? KEYS - 1 : 255;
     memset(positions, 0, sizeof(int) * (highest + 1));
     for (int i = 0; i < total; i++) positions[keys[i]]++;
+    if (kernel->backbone.bf16) {
+        // BF16 infinities and NaNs have the 128 lowest and the 128 highest keys.
+        int not_finite = 0;
+        for (int i = 0; i < 128; i++) not_finite += positions[i] + positions[highest - i];
+        if (not_finite) return -1;
+    }
     int placed = 0, threshold = highest + 1;
     while (placed < kept) {
         int count = positions[--threshold];
@@ -287,6 +301,10 @@ static void level_proposals(Kernel *kernel, int index) {
     Level *level = &kernel->levels[index];
     const Raw *raw = &kernel->backbone;
     int top = best_anchors(kernel, index), columns = kernel->level_columns[index], count = 0;
+    if (top < 0) {
+        __atomic_store_n(&kernel->not_finite, 1, __ATOMIC_RELAXED);
+        return;
+    }
     // torchvision's anchor strides, which differ from the network's where P6 rounds up.
     int stride_y = kernel->height / kernel->level_rows[index], stride_x = kernel->width / columns;
     float half_w[ANCHORS], half_h[ANCHORS];
@@ -298,11 +316,17 @@ static void level_proposals(Kernel *kernel, int index) {
         int anchor = level->top[i] % ANCHORS, cell = level->top[i] / ANCHORS;
         long row = (kernel->first_row[index] + cell) * raw->stride + CHANNELS;
         long delta = row + ANCHORS + anchor * 4;
+        float dx = real(raw, delta) * kernel->delta_gain, dy = real(raw, delta + 1) * kernel->delta_gain;
+        float dw = real(raw, delta + 2) * kernel->delta_gain, dh = real(raw, delta + 3) * kernel->delta_gain;
         float w = 2 * half_w[anchor], h = 2 * half_h[anchor];
-        float x = real(raw, delta) * kernel->delta_gain * w + (float)(cell % columns * stride_x);
-        float y = real(raw, delta + 1) * kernel->delta_gain * h + (float)(cell / columns * stride_y);
-        w *= 0.5f * expf(MIN(real(raw, delta + 2) * kernel->delta_gain, SIZE_LIMIT));
-        h *= 0.5f * expf(MIN(real(raw, delta + 3) * kernel->delta_gain, SIZE_LIMIT));
+        float x = dx * w + (float)(cell % columns * stride_x), y = dy * h + (float)(cell / columns * stride_y);
+        // MIN and the size check below would hide a NaN.
+        if (!all_finite(x, y, dw, dh)) {
+            __atomic_store_n(&kernel->not_finite, 1, __ATOMIC_RELAXED);
+            break;
+        }
+        w *= 0.5f * expf(MIN(dw, SIZE_LIMIT));
+        h *= 0.5f * expf(MIN(dh, SIZE_LIMIT));
         float x1 = clampf(x - w, 0, kernel->right), y1 = clampf(y - h, 0, kernel->bottom);
         float x2 = clampf(x + w, 0, kernel->right), y2 = clampf(y + h, 0, kernel->bottom);
         if (!(x2 - x1 >= RPN_MIN_SIZE && y2 - y1 >= RPN_MIN_SIZE)) continue;
@@ -314,8 +338,9 @@ static void level_proposals(Kernel *kernel, int index) {
     suppress_overlaps(level);
 }
 
-// Write the best (x1, y1, x2, y2) boxes of all levels in input pixels, by decreasing score, and return their count.
-// The picture fills the input's top-left right x bottom pixels, and boxes stop at its edges.
+// Write the best (x1, y1, x2, y2) boxes of all levels in input pixels, by decreasing score, and return their count, or
+// -1 for an objectness, or an offset of a level's best anchors, that is not finite. The picture fills the input's
+// top-left right x bottom pixels, and boxes stop at its edges.
 int frcnn_proposals(Kernel *kernel, const Raw *backbone, float objectness_gain, float delta_gain, float right,
                     float bottom, float *boxes) {
     kernel->backbone = *backbone;
@@ -323,8 +348,10 @@ int frcnn_proposals(Kernel *kernel, const Raw *backbone, float objectness_gain, 
     kernel->delta_gain = delta_gain;
     kernel->right = right;
     kernel->bottom = bottom;
+    kernel->not_finite = 0;
     run(kernel, rank_keys, (int)((kernel->first_row[LEVELS] + KEY_CHUNK - 1) / KEY_CHUNK));
     run(kernel, level_proposals, LEVELS);
+    if (kernel->not_finite) return -1;
     int next[LEVELS] = {0}, count = 0;
     while (count < kernel->regions) {
         int best = -1;
@@ -408,7 +435,8 @@ static void pool_int8(const Kernel *kernel, const long *rows, const float *weigh
     }
 }
 
-static void pool_bf16(const Kernel *kernel, const long *rows, const float *weights, int taps, uint16_t *restrict out) {
+// Return whether an output is not finite.
+static int pool_bf16(const Kernel *kernel, const long *rows, const float *weights, int taps, uint16_t *restrict out) {
     const uint16_t *data = kernel->backbone.data;
     float sum[CHANNELS] = {0};
     for (int t = 0; t < taps; t++) {
@@ -416,7 +444,12 @@ static void pool_bf16(const Kernel *kernel, const long *rows, const float *weigh
         const float w = weights[t];
         for (int i = 0; i < CHANNELS; i++) sum[i] += w * bf16_to_float(p[i]);
     }
-    for (int i = 0; i < CHANNELS; i++) out[i] = float_to_bf16(sum[i]);
+    int not_finite = 0;
+    for (int i = 0; i < CHANNELS; i++) {
+        out[i] = float_to_bf16(sum[i]);
+        not_finite |= bf16_not_finite(out[i]);
+    }
+    return not_finite;
 }
 
 // Values from the grid's start to a region's cell: regions fill the grid row by row.
@@ -426,7 +459,7 @@ static long cell_offset(const Kernel *kernel, int region) {
 }
 
 static void pool_regions(Kernel *kernel, int chunk) {
-    int last = MIN((chunk + 1) * REGION_CHUNK, kernel->box_count);
+    int last = MIN((chunk + 1) * REGION_CHUNK, kernel->box_count), not_finite = 0;
     for (int region = chunk * REGION_CHUNK; region < last; region++) {
         const float *box = kernel->boxes + region * 4;
         // The FPN paper's level for the box's size, P2 to P5.
@@ -451,24 +484,27 @@ static void pool_regions(Kernel *kernel, int chunk) {
             long out = cell_offset(kernel, region) +
                        ((long)(bin / POOL) * kernel->grid_columns * PITCH + bin % POOL) * CHANNELS;
             if (kernel->backbone.bf16) {
-                pool_bf16(kernel, rows, weights, taps, (uint16_t *)kernel->grid + out);
+                not_finite |= pool_bf16(kernel, rows, weights, taps, (uint16_t *)kernel->grid + out);
             } else {
                 pool_int8(kernel, rows, weights, taps, (int8_t *)kernel->grid + out);
             }
         }
     }
+    if (not_finite) __atomic_store_n(&kernel->not_finite, 1, __ATOMIC_RELAXED);
 }
 
 // Pool each box from its FPN level into its cell of the box head's raw input grid, and return the cells above count
-// to zero up to previous, the count this grid last held. A new grid starts filled with the box head's zero.
-void frcnn_pool(Kernel *kernel, const Raw *backbone, const float *boxes, int count, void *grid, float grid_step,
-                int grid_zero_point, int previous) {
+// to zero up to previous, the count this grid last held. A new grid starts filled with the box head's zero. Return -1
+// for a pooled value that is not finite, and 0 otherwise.
+int frcnn_pool(Kernel *kernel, const Raw *backbone, const float *boxes, int count, void *grid, float grid_step,
+               int grid_zero_point, int previous) {
     kernel->backbone = *backbone;
     kernel->boxes = boxes;
     kernel->box_count = count;
     kernel->grid = grid;
     kernel->grid_step = grid_step;
     kernel->grid_zero_point = grid_zero_point;
+    kernel->not_finite = 0;
     run(kernel, pool_regions, (count + REGION_CHUNK - 1) / REGION_CHUNK);
     size_t bytes = backbone->bf16 ? 2 : 1;
     for (int region = count; region < previous; region++) {
@@ -477,6 +513,7 @@ void frcnn_pool(Kernel *kernel, const Raw *backbone, const float *boxes, int cou
             memset((char *)grid + offset * bytes, backbone->bf16 ? 0 : grid_zero_point, POOL * CHANNELS * bytes);
         }
     }
+    return kernel->not_finite ? -1 : 0;
 }
 
 static int by_score(const void *a, const void *b) {
@@ -486,7 +523,8 @@ static int by_score(const void *a, const void *b) {
 }
 
 // Write up to limit rows of x1, y1, x2, y2, score and class from the box head's raw outputs, best first, and return
-// their count, or -1 for a class logit that is not finite. Boxes are in input pixels, clipped to the picture.
+// their count, or -1 for a class logit, or a candidate's box, that is not finite. Boxes are in input pixels, clipped to
+// the picture.
 int frcnn_detections(Kernel *kernel, const Raw *logits, const Raw *deltas, const float *boxes, int count, float right,
                      float bottom, float score_threshold, float nms_threshold, float min_size, int limit, float *out) {
     Candidate *candidates = kernel->candidates;
@@ -499,6 +537,9 @@ int frcnn_detections(Kernel *kernel, const Raw *logits, const Raw *deltas, const
         if (logits->bf16) {
             const uint16_t *row = (const uint16_t *)logits->data + region * logits->stride;
             float best = bf16_to_float(row[0]);
+            int not_finite = 0;
+            for (int c = 0; c < CLASSES; c++) not_finite |= bf16_not_finite(row[c]);
+            if (not_finite) return -1;
             for (int c = 1; c < CLASSES; c++) best = MAX(best, bf16_to_float(row[c]));
             for (int c = 0; c < CLASSES; c++) sum += values[c] = expf(bf16_to_float(row[c]) - best);
         } else {
@@ -507,17 +548,19 @@ int frcnn_detections(Kernel *kernel, const Raw *logits, const Raw *deltas, const
             for (int c = 1; c < CLASSES; c++) best = MAX(best, row[c]);
             for (int c = 0; c < CLASSES; c++) sum += values[c] = exponentials[best - row[c]];
         }
-        if (!isfinite(sum)) return -1;
         const float *box = boxes + region * 4;
         float width = box[2] - box[0], height = box[3] - box[1];
         for (int c = 1; c < CLASSES; c++) {
             float score = values[c] / sum;
             if (!(score > score_threshold)) continue;
             long delta = region * deltas->stride + c * 4;
+            float dw = real(deltas, delta + 2) / 5.0f, dh = real(deltas, delta + 3) / 5.0f;
             float x = real(deltas, delta) / 10.0f * width + box[0] + 0.5f * width;
             float y = real(deltas, delta + 1) / 10.0f * height + box[1] + 0.5f * height;
-            float w = 0.5f * width * expf(MIN(real(deltas, delta + 2) / 5.0f, SIZE_LIMIT));
-            float h = 0.5f * height * expf(MIN(real(deltas, delta + 3) / 5.0f, SIZE_LIMIT));
+            // MIN, clampf and the size check below would hide a NaN or an infinity.
+            if (!all_finite(x, y, dw, dh)) return -1;
+            float w = 0.5f * width * expf(MIN(dw, SIZE_LIMIT));
+            float h = 0.5f * height * expf(MIN(dh, SIZE_LIMIT));
             Candidate candidate = {clampf(x - w, 0, right), clampf(y - h, 0, bottom), clampf(x + w, 0, right),
                                    clampf(y + h, 0, bottom), score, c, found};
             if (candidate.x2 - candidate.x1 < min_size || candidate.y2 - candidate.y1 < min_size) continue;
@@ -621,14 +664,19 @@ class DetectionKernel:
         count = self._library.frcnn_proposals(
             self._handle, backbone, objectness_gain, delta_gain, *picture, boxes.ctypes.data
         )
+        if count < 0:
+            raise RuntimeError("the backbone returned an objectness or a box offset that is not finite")
+
         return boxes[:count]
 
     def pool(self, backbone: RawRows, boxes: np.ndarray, grid: np.ndarray, raw: RawFormat, previous: int) -> None:
         """Pool each box's 7x7 cells into the box head's raw grid, which last held previous regions."""
         step = 1.0 if raw.scale is None else 1.0 / raw.scale
-        self._library.frcnn_pool(
+        status = self._library.frcnn_pool(
             self._handle, backbone, boxes.ctypes.data, len(boxes), grid.ctypes.data, step, raw.zero_point, previous
         )
+        if status < 0:
+            raise RuntimeError("the backbone returned a feature that is not finite")
 
     def detections(
         self,
@@ -658,7 +706,7 @@ class DetectionKernel:
             rows.ctypes.data,
         )
         if count < 0:
-            raise RuntimeError("the box head returned a class logit that is not finite")
+            raise RuntimeError("the box head returned a class logit or a box that is not finite")
 
         return rows[:count]
 
@@ -684,7 +732,7 @@ class DetectionKernel:
         kernel.frcnn_proposals.argtypes = [address, raw, number, number, number, number, address]
         kernel.frcnn_proposals.restype = whole
         kernel.frcnn_pool.argtypes = [address, raw, address, whole, address, number, whole, whole]
-        kernel.frcnn_pool.restype = None
+        kernel.frcnn_pool.restype = whole
         kernel.frcnn_detections.argtypes = [address, raw, raw, address, whole, *[number] * 5, whole, address]
         kernel.frcnn_detections.restype = whole
         return kernel
@@ -850,8 +898,9 @@ class FasterRcnnResnet50FpnV2:
 
         _, picture = self.letterbox(width, height)
         proposals = self._kernel.proposals(rows, self.OBJECTNESS_GAIN, self.DELTA_GAIN, picture)
-        self._kernel.pool(rows, proposals, self._grid, self._box_head_formats[0], self._grid_regions)
-        self._grid_regions = len(proposals)
+        # Counted before the call, because a frame that pool() rejects has filled the grid too.
+        previous, self._grid_regions = self._grid_regions, len(proposals)
+        self._kernel.pool(rows, proposals, self._grid, self._box_head_formats[0], previous)
 
         # PyNeat maps device memory read-only, so the kernel fills a host grid that this call copies. MLA memory,
         # because Neat holds on to past inputs, and at this size they outgrow the smaller EV74 heap.
