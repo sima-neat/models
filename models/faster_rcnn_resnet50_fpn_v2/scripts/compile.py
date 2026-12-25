@@ -38,6 +38,8 @@ def compile_model(backbone_graph, box_head_graph, profile, dataset, output_dir):
     if output_dir.exists():
         raise FileExistsError(f"output directory already exists: {output_dir}")
     parameters = {name: component_parameters(MODEL_DIR, profile, name) for name in COMPONENTS}
+    if dataset is None and any("calibration_samples" in values for values in parameters.values()):
+        raise ValueError(f"{profile} requires --dataset")
 
     with temporary_build_dir() as work:
         run_in_subprocess(

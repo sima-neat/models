@@ -88,11 +88,12 @@ def preprocess_image(image: np.ndarray) -> tuple[np.ndarray, tuple[float, float]
     """
     height, width = image.shape[:2]
     scale = min(INPUT_WIDTH / width, INPUT_HEIGHT / height)
-    # One side fills the input, and Neat rounds the other up.
-    if INPUT_WIDTH * height <= INPUT_HEIGHT * width:
-        resized = (INPUT_WIDTH, -(-height * INPUT_WIDTH // width))
+    # One side fills the input. Neat rounds the other to the nearest pixel, and a half up, for a top-left letterbox.
+    # For a centered one it rounds up.
+    if INPUT_WIDTH * height < INPUT_HEIGHT * width:
+        resized = (INPUT_WIDTH, int(height * scale + 0.5))
     else:
-        resized = (-(-width * INPUT_HEIGHT // height), INPUT_HEIGHT)
+        resized = (int(width * scale + 0.5), INPUT_HEIGHT)
 
     canvas = np.full((INPUT_HEIGHT, INPUT_WIDTH, 3), FILL, np.uint8)
     canvas[: resized[1], : resized[0]] = cv2.resize(image, resized, interpolation=cv2.INTER_LINEAR)

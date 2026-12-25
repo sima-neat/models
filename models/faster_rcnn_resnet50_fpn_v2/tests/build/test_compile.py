@@ -36,9 +36,14 @@ def mpk_manifest(component: str) -> dict:
     return {
         "input_nodes": [{"name": name, "size": size}],
         "plugins": [
-            {"sequence": 3, "processor": "EV74", "output_nodes": [{"size": size} for size in outputs[component]]},
-            {"sequence": 1, "processor": "EV74"},
-            {"sequence": 2, "processor": "MLA"},
+            {
+                "sequence": 3,
+                "processor": "EV74",
+                "config_params": {"kernel": "dequantization_transform"},
+                "output_nodes": [{"size": size} for size in outputs[component]],
+            },
+            {"sequence": 1, "processor": "EV74", "config_params": {"kernel": "quantization_transform"}},
+            {"sequence": 2, "processor": "MLA", "config_params": {}},
         ],
     }
 
@@ -71,6 +76,16 @@ def test_audit_rejects_a_split_model_and_a_changed_interface(
         load_script("compile").audit_mpk(write_mpk(tmp_path / "a_mpk.tar.gz", manifest, *names), component)
 
 
+def test_audit_rejects_a_step_that_reorders_raw_values(
+    tmp_path: Path, load_script: Callable[[str], ModuleType]
+) -> None:
+    manifest = mpk_manifest("backbone")
+    manifest["plugins"][1]["config_params"]["kernel"] = "tessellation_transform"
+
+    with pytest.raises(ValueError, match="tessellation_transform"):
+        load_script("compile").audit_mpk(write_mpk(tmp_path / "a_mpk.tar.gz", manifest), "backbone")
+
+
 def write_dataset(root: Path, cv2: ModuleType) -> Path:
     """Six calibration images, each filled with its number, beside validation images that must never calibrate."""
     for split, offset in (("cal2017", 0), ("val2017", 100)):
@@ -98,10 +113,25 @@ def test_calibration_draws_a_seeded_sample_from_cal2017_only(
 
 
 @pytest.mark.parametrize(
-    ("height", "width", "picture"), [(480, 640, (1066.67, 800)), (720, 1280, (1344, 756)), (640, 480, (600, 800))]
+    ("height", "width", "picture", "resized"),
+    [
+        (480, 640, (1066.67, 800), (1067, 800)),
+        (720, 1280, (1344, 756), (1344, 756)),
+        (640, 480, (600, 800), (600, 800)),
+        # Neat rounds 1199.06, 1196.26 and 755.33 to the nearest pixel for a top-left letterbox, not up.
+        (427, 640, (1199.06, 800), (1199, 800)),
+        (428, 640, (1196.26, 800), (1196, 800)),
+        (281, 500, (1344, 755.33), (1344, 755)),
+        # A half rounds up.
+        (640, 402, (502.5, 800), (503, 800)),
+    ],
 )
 def test_preprocessing_keeps_the_picture_in_the_top_left_corner(
-    height: int, width: int, picture: tuple[float, float], load_script: Callable[[str], ModuleType]
+    height: int,
+    width: int,
+    picture: tuple[float, float],
+    resized: tuple[int, int],
+    load_script: Callable[[str], ModuleType],
 ) -> None:
     pytest.importorskip("cv2")
     calibration = load_script("calibration")
@@ -109,7 +139,7 @@ def test_preprocessing_keeps_the_picture_in_the_top_left_corner(
     image, size = calibration.preprocess_image(np.full((height, width, 3), 200, np.uint8))
 
     pixels = np.rint((image * calibration.STD + calibration.MEAN) * 255)
-    columns, rows = (int(np.ceil(side - 1e-3)) for side in picture)
+    columns, rows = resized
     assert size == pytest.approx(picture, abs=0.01)
     assert (pixels[:rows, :columns] == 200).all()
     assert (pixels[rows:] == 114).all() and (pixels[:, columns:] == 114).all()
@@ -157,11 +187,17 @@ def test_quantization_settings_follow_the_precision(
     quantize = load_script("quantize")
 
     int8 = quantize.quantization_config({"precision": "w8a8", "calibration_bins": 2048})
+    mixed = quantize.quantization_config({"precision": "w8a16"})
     bf16 = quantize.quantization_config({"precision": "w16a16"})
 
     defines.HistogramMSEMethod.assert_called_once_with(2048)
     assert int8["calibration_method"] is defines.HistogramMSEMethod.return_value
     assert int8["activation_quantization_scheme"] is defines.quantization_scheme.return_value
+    assert mixed["calibration_method"] is defines.SkipCalibration.return_value
+    assert mixed["activation_quantization_scheme"] is defines.bfloat16_scheme.return_value
+    assert mixed["per_token_quant"] and "per_token_quant" not in bf16
+    assert mixed["weight_quantization_scheme"] is defines.quantization_scheme.return_value
+    assert bf16["weight_quantization_scheme"] is defines.bfloat16_scheme.return_value
     assert bf16["calibration_method"] is defines.SkipCalibration.return_value
     assert bf16["activation_quantization_scheme"] is defines.bfloat16_scheme.return_value
     with pytest.raises(ValueError, match="w4a8"):
@@ -178,7 +214,14 @@ def test_build_modules_load_without_the_model_compiler(
     load_script(name)
 
 
-@pytest.mark.parametrize("profile", ["w8a8", "w16a16"])
+def test_a_calibrated_profile_requires_a_dataset(tmp_path: Path, load_script: Callable[[str], ModuleType]) -> None:
+    compiler = load_script("compile")
+
+    with pytest.raises(ValueError, match="w8a8 requires --dataset"):
+        compiler.compile_model(tmp_path / "a.onnx", tmp_path / "b.onnx", "w8a8", None, tmp_path / "out")
+
+
+@pytest.mark.parametrize("profile", ["w8a8", "w8a16", "w16a16"])
 def test_each_component_compiles_in_its_own_process_with_its_own_data(
     profile: str, tmp_path: Path, load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -60,6 +60,13 @@ build_profiles:
         parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
 
   # BF16 activations need no calibrated ranges.
+  w8a16:
+    components:
+      backbone:
+        parameters: {precision: w8a16}
+      box_head:
+        parameters: {precision: w8a16}
+
   w16a16:
     components:
       backbone:

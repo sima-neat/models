@@ -10,6 +10,9 @@ from surgery import BACKBONE_SHAPE, BOX_HEAD_OUTPUTS, GRID_SHAPE, IMAGE, INPUT_S
 
 COMPONENTS = ("backbone", "box_head")
 INPUTS = {"backbone": (IMAGE, INPUT_SHAPE), "box_head": (REGION_GRID, GRID_SHAPE)}
+# The EV74 steps that inference.py replaces with raw reads and writes. Any other, such as a tessellation, would reorder
+# the values it reads as rows.
+HOST_KERNELS = {"quantization_transform", "dequantization_transform", "cast_transform", "pass_through"}
 OUTPUT_SHAPES = {"backbone": [BACKBONE_SHAPE], "box_head": list(BOX_HEAD_OUTPUTS.values())}
 
 
@@ -27,6 +30,10 @@ def audit_mpk(archive, component):
     libraries = [name for name in names if name.endswith(".so") or ".so." in name]
     if processors.count("MLA") != 1 or set(processors) != {"MLA", "EV74"} or len(elfs) != 1 or libraries:
         raise ValueError(f"Expected {component} in one MLA segment, got {processors}, {elfs} and {libraries}")
+
+    kernels = {plugin["config_params"]["kernel"] for plugin in plugins if plugin["processor"] == "EV74"}
+    if not kernels <= HOST_KERNELS:
+        raise ValueError(f"Unexpected {component} steps on the EV74: {sorted(kernels - HOST_KERNELS)}")
 
     name, shape = INPUTS[component]
     inputs = {node["name"]: node["size"] for node in manifest["input_nodes"]}
