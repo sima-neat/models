@@ -31,6 +31,7 @@ class Efficientsam3RepvitM:
     """
 
     IMAGE_SIZE = 1008
+    MAX_SOURCE_SIDE = 4096  # restore() returns every mask at the source size.
     CONTEXT_TOKENS = 16
     VOCABULARY_SIZE = 49408
     START_OF_TEXT, END_OF_TEXT = 49406, 49407
@@ -149,6 +150,9 @@ class Efficientsam3RepvitM:
         """Stretch an HWC uint8 RGB image to float32 [1008, 1008, 3] with values from -1 to 1."""
         if image.ndim != 3 or image.shape[2] != 3 or image.dtype != np.uint8 or not image.size:
             raise ValueError(f"expected a nonempty HWC uint8 RGB image, got {image.dtype} {image.shape}")
+        height, width = image.shape[:2]
+        if max(width, height) > cls.MAX_SOURCE_SIDE:
+            raise ValueError(f"image {width}x{height} exceeds {cls.MAX_SOURCE_SIDE} pixels on a side")
 
         resized = cv2.resize(image, (cls.IMAGE_SIZE, cls.IMAGE_SIZE), interpolation=cv2.INTER_LINEAR)
 

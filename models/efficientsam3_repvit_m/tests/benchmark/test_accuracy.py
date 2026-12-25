@@ -127,6 +127,15 @@ def test_a_prompt_longer_than_the_context_is_rejected(
         model.tokenize(" ")
 
 
+def test_an_image_larger_than_the_source_limit_is_rejected(load_script: Callable[[str], ModuleType]) -> None:
+    model = load_script("inference").Efficientsam3RepvitM
+
+    assert model.prepare_image(np.zeros((1, 4096, 3), np.uint8)).shape == (1008, 1008, 3)
+    for shape, size in (((1, 4097, 3), "4097x1"), ((4097, 1, 3), "1x4097")):
+        with pytest.raises(ValueError, match=f"image {size} exceeds 4096 pixels"):
+            model.prepare_image(np.zeros(shape, np.uint8))
+
+
 def test_the_command_line_prints_each_object(
     pyneat, package, load_script: Callable[[str], ModuleType], tmp_path: Path, capsys
 ) -> None:
