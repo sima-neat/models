@@ -100,7 +100,10 @@ Choose a rewrite by the computation it preserves.
   weight's shape for a 1x1 Conv. For an input vector, add `W @ v` to the bias, which is
   `bias_ih` for an LSTM. Compute each fold in float64 and cast back. A fold made in the
   checkpoint before export leaves the graph with the base model's operators. Fluid
-  Speech Pro's clean mode folds its adapter this way.
+  Speech Pro's clean mode folds its adapter this way. Outputs joined into one tensor share
+  one INT8 scale. Divide the wide ones by a power of two inside the Conv that produces them
+  and multiply back on the CPU. This adds no `Mul`, and a power of two rounds nothing in
+  float32: Faster R-CNN ResNet-50 FPN v2's backbone matches its source exactly this way.
 - **Guards:** Fold only a pure linear chain, with no activation, normalization, or
   quantization boundary between the layers. Fold an input vector only when it is added
   to the input at every step. Check the folded graph against the original

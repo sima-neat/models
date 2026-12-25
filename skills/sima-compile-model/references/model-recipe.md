@@ -358,6 +358,11 @@ with the official model.
   the MLA at 392×518 (1037 tokens) against 72.4 ms at 518×686 (1814 tokens),
   3.8 times less for 1.75 times fewer tokens, and runs at 52.6 against 13.8 fps
   on a DevKit, while NYU Depth V2 abs_rel moves from 0.051 to 0.056.
+  A two-stage detector has a second such constant, the number of regions its box
+  head takes. In FP32 on COCO val2017, Faster R-CNN ResNet-50 FPN v2 scores 46.86
+  mAP at 1344×1344 with 1,000 regions, and 46.39 at 800×1344 with 300, for 40% less
+  backbone and 70% less box head input. Compare such options in FP32 before
+  compiling any of them.
   When an application shares the MLA with other models, a smaller size published
   as its own model can fit where the published size does not.
 - Precision marks that depend on the build profile, such as the operations a

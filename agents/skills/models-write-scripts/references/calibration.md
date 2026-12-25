@@ -69,6 +69,9 @@ and `sima_utils`.
 3. Read the chosen samples, for images with `read_images` from the same module.
 4. Preprocess as the compiled model expects, skipping what the model does natively. State the
    shape, layout, dtype and normalization, and where the layout differs from the ONNX input.
+   In a loop over many small arrays, avoid operations that call a threaded BLAS, such as
+   `np.einsum(..., optimize=True)`. With NumPy 1.26 on a loaded host, one 7×7 region pool
+   took 223 ms that way and 1.4 ms as two plain `einsum` calls (Faster R-CNN).
 5. Return the arrays. Stop there: names for a single input, `DataGenerator` and every other
    compiler type belong to `compile.py`.
 
