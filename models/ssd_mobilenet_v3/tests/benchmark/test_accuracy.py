@@ -161,7 +161,7 @@ def test_the_class_configures_the_ssd_decoder_on_a_stretched_frame(
 
     assert inference.SsdMobilenetV3.NUM_CLASSES == surgery.CLASS_COUNT
     assert options.decode_type == sys.modules["pyneat"].BoxDecodeType.Ssd
-    assert (options.top_k, options.score_threshold, options.nms_iou_threshold) == (300, 0.001, 0.55)
+    assert (options.top_k, options.score_threshold, options.nms_iou_threshold) == (300, 0.02, 0.55)
     assert options.preprocess.resize.mode == sys.modules["pyneat"].ResizeMode.Stretch
     assert (options.preprocess.normalize.mean, options.preprocess.normalize.stddev) == ([0.5] * 3, [0.5] * 3)
 

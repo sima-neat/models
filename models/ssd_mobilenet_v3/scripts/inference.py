@@ -26,10 +26,11 @@ class SsdMobilenetV3:
 
     # Class index i is COCO category ID i. Neat's decoder never returns class 0, the background.
     NUM_CLASSES = 91
-    # TorchVision's defaults for this model, which keep low-confidence detections for COCO precision-recall
-    # curves.
+    # TorchVision's settings for this model, except its score threshold of 0.001. On the 5,000 COCO val2017 images, 0.02
+    # keeps the FP32 mAP at 0.2099 and lowers AR100 from 0.3180 to 0.3159. Neat's softmax decoder then has less work per
+    # frame, because fewer anchors pass.
     TOP_K = 300
-    SCORE_THRESHOLD = 0.001
+    SCORE_THRESHOLD = 0.02
     NMS_IOU_THRESHOLD = 0.55
 
     def __init__(

@@ -6,11 +6,11 @@ accuracy:
   run_tests: true
   expected: {}
   pending:
-    w16a16: "No DevKit report of this recipe yet: 20 calibration samples and one class per anchor. See #416."
-    w8a8: "No DevKit report of this recipe yet: 20 calibration samples and one class per anchor. See #416."
+    w16a16: "The score threshold changed from 0.001 to 0.02 after CI run 51722421333. See #416."
+    w8a8: "The score threshold changed from 0.001 to 0.02 after CI run 51722421333. See #416."
 performance:
   run_tests: true
   expected: {}
   pending:
-    w16a16: "No DevKit report of this recipe yet: 20 calibration samples and one class per anchor. See #416."
-    w8a8: "No DevKit report of this recipe yet: 20 calibration samples and one class per anchor. See #416."
+    w16a16: "The score threshold changed from 0.001 to 0.02 after CI run 51722421333. See #416."
+    w8a8: "The score threshold changed from 0.001 to 0.02 after CI run 51722421333. See #416."

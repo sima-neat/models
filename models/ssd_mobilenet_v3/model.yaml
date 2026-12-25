@@ -68,20 +68,20 @@ reference_metrics:
     id: coco-2017
     split: val
   conditions: FP32 ONNX Runtime, 5000 samples, 320x320 stretch, best class per anchor,
-    score at least 0.001, class-wise NMS IoU 0.55, top 300
+    score at least 0.02, class-wise NMS IoU 0.55, top 300
   metrics:
-    coco_map: 0.20993118428940652
-    coco_ap50: 0.33820226390003094
-    coco_ap75: 0.21803945066944774
-    coco_ap_small: 0.010816962962840725
-    coco_ap_medium: 0.1987878002054266
-    coco_ap_large: 0.43793141657590257
-    coco_ar1: 0.1986541525707088
-    coco_ar10: 0.2910915717678951
-    coco_ar100: 0.3179756270674537
-    coco_ar_small: 0.03896757808402901
-    coco_ar_medium: 0.3280314919205056
-    coco_ar_large: 0.610399181787763
+    coco_map: 0.2098556967074992
+    coco_ap50: 0.3380922636668438
+    coco_ap75: 0.2179699382196846
+    coco_ap_small: 0.010811413748436525
+    coco_ap_medium: 0.19871607545039247
+    coco_ap_large: 0.4378491892116556
+    coco_ar1: 0.19842818373521026
+    coco_ar10: 0.29016254617990156
+    coco_ar100: 0.31593030074577294
+    coco_ar_small: 0.03815371804309407
+    coco_ar_medium: 0.3249400802724861
+    coco_ar_large: 0.6088098967564969
 - source: https://github.com/pytorch/vision/blob/824e8c8726b65fd9d5abdc9702f81c2b0c4c0dc8/torchvision/models/detection/ssdlite.py
   dataset: {id: coco-2017, split: val}
   conditions: 320x320, several classes per anchor, up to 300 candidates per class

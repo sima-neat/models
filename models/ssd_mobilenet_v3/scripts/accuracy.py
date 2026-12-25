@@ -6,12 +6,12 @@ and COCO detection evaluation (https://cocodataset.org/#detection-eval):
 - Transforms: decode to RGB ignoring EXIF orientation, as the annotations do. Neat stretches each frame to 320x320
   and scales pixels to [-1, 1].
 - Decoding: Neat's Ssd box decoder selects the highest-scoring class per anchor, suppresses overlaps within a class
-  above IoU 0.55, and keeps up to 300 detections scoring at least 0.001, in original image pixels.
+  above IoU 0.55, and keeps up to 300 detections scoring at least 0.02, in original image pixels.
 - Metrics: COCOeval bbox AP and AR at maxDets 1, 10, and 100 over every sampled image, including images without a
   detection.
 - Deviations: TorchVision ranks every anchor-class pair, so one anchor can carry several labels. Neat keeps one label
-  per anchor, which can change AP and AR. TorchVision also resizes after normalizing, and
-  caps each class at 300 candidates.
+  per anchor, which can change AP and AR. TorchVision also resizes after normalizing, caps each class at 300
+  candidates, and keeps detections scoring at least 0.001.
 """
 
 from __future__ import annotations
