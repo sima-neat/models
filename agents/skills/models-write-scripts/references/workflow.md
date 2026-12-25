@@ -92,6 +92,14 @@ metadata read on an object passed to a helper, so review checks those. The [infe
 constructor, context manager, `infer` interface and CLI help. Review decides which operations a
 model needs.
 
+The interface test also starts each `convert.py`, ONNX `compile.py`, `baseline_accuracy.py`,
+`performance.py` and `accuracy.py` with the options its runner in `scripts/` passes, and stops once
+the script has parsed them. A refused option or a top-level import of a package that neither the
+stage nor the host installs fails there, before a remote job starts. A second check compares those
+options with the runner itself, so a new runner option must reach the test. Review and the stage's
+own run still cover what a script checks after parsing, such as paths and dataset names, and
+imports inside functions.
+
 | Script, when the model has it | Public names CI requires |
 |---|---|
 | `convert.py` | `validate_source`, `convert`, `main` |

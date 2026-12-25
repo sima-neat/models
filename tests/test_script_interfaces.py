@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import functools
 import importlib.abc
 import importlib.machinery
 import re
@@ -17,11 +18,17 @@ from unittest.mock import MagicMock
 import pytest
 import tomllib
 from model_registry.benchmark_declarations import benchmark_runner
-from model_registry.model import load_model
+from model_registry.model import conversion_outputs, load_model
 
 ROOT = Path(__file__).resolve().parents[1]
 MODELS = ROOT / "models"
-BENCHMARK_SCRIPTS = sorted(MODELS.glob("*/scripts/performance.py")) + sorted(MODELS.glob("*/scripts/accuracy.py"))
+STAGE_RUNNERS = {
+    "convert": "run_model_conversion.sh",
+    "compile": "run_model_compilation.sh",
+    "baseline_accuracy": "run_reference_accuracy.sh",
+    "performance": "run_model_performance.sh",
+    "accuracy": "run_model_accuracy.sh",
+}
 REQUIRED = {
     "convert.py": {"validate_source", "convert", "main"},
     "surgery.py": {"prepare_model"},
@@ -46,6 +53,12 @@ BENCHMARK_TOPOLOGY_FILES = {
     "utils/performance_helpers.py",
     "utils/accuracy_helpers.py",
 }
+
+
+@functools.cache
+def _cached_model(model_dir: Path) -> dict:
+    """The model's declaration, parsed once for every test here. Callers only read it."""
+    return load_model(model_dir)
 
 
 def _imported_roots(nodes: list[ast.AST]) -> set[str]:
@@ -205,7 +218,7 @@ def interface_violations(scripts_dir: Path) -> list[str]:
 def test_onnx_script_entry_points() -> None:
     violations: list[str] = []
     for manifest in sorted(MODELS.glob("*/model.yaml")):
-        model = load_model(manifest.parent)
+        model = _cached_model(manifest.parent)
         if model["components"][0]["interface"]["format"] != "onnx":
             continue
         if "accuracy" in model:
@@ -389,8 +402,12 @@ def test_interface_checks_allow_regex_compile_and_deferred_quantize_imports(tmp_
     assert interface_violations(scripts) == []
 
 
-# Packages a script imports under another name. Add one when a script declares it.
-IMPORT_NAMES = {"scikit-image": "skimage", "scikit-learn": "sklearn"}
+# Packages a script imports under another name. Add one when a script declares it and the host lacks it.
+IMPORT_NAMES = {
+    "scikit-image": "skimage",
+    "scikit-learn": "sklearn",
+    "ultralytics-opencv-headless": "ultralytics",
+}
 
 
 class ArgumentsAccepted(Exception):
@@ -431,20 +448,104 @@ def stand_in_packages(monkeypatch) -> Iterator[Callable[[set[str]], None]]:
             del sys.modules[name]
 
 
-def board_packages(stage: str, scripts: Path) -> set[str]:
-    """What a script may import on the DevKit besides the repository's tools: PyNeat and its declared wheels."""
-    requirements = scripts / f"requirements-{stage}.txt"
+def model_format(model: dict) -> str:
+    return model["components"][0]["interface"]["format"]
+
+
+def stage_scripts(stage: str) -> list[Path]:
+    """The scripts the stage's runner starts. A Hugging Face model compiles through compile.sh instead."""
+    scripts = sorted(MODELS.glob(f"*/scripts/{stage}.py"))
+    if stage == "compile":
+        return [script for script in scripts if model_format(_cached_model(script.parents[1])) == "onnx"]
+    return scripts
+
+
+def declared_packages(requirements: Path) -> set[str]:
+    """The import names of the packages a requirements file lists, or none when the model has no such file."""
     lines = requirements.read_text(encoding="utf-8").splitlines() if requirements.is_file() else []
-    declared = {re.match(r"[\w-]+", line)[0] for line in lines if line and line[0] != "#"}
-    return {"pyneat"} | {IMPORT_NAMES.get(package, package.replace("-", "_")) for package in declared}
+    stripped = [line.strip() for line in lines]
+    # A line that starts with a dash is a pip option, such as --extra-index-url or -r.
+    entries = [line for line in stripped if line and not line.startswith(("#", "-"))]
+    packages = [re.match(r"[A-Za-z0-9][A-Za-z0-9._-]*", entry)[0] for entry in entries]
+    return {IMPORT_NAMES.get(package, package.replace("-", "_")) for package in packages}
 
 
-def runner_arguments(stage: str, model: dict, scripts: Path) -> list[str]:
-    """Every option scripts/run_model_<stage>.sh can pass this model's script."""
+def test_declared_packages_reads_only_requirement_lines(tmp_path: Path) -> None:
+    requirements = tmp_path / "requirements-convert.txt"
+    requirements.write_text(
+        "--extra-index-url https://download.pytorch.org/whl/cpu\n"
+        "-r other.txt\n"
+        "  --no-binary :all:\n"
+        "\n"
+        "   \t\n"
+        "# a comment\n"
+        "  # an indented comment\n"
+        "torch==2.8.0\n"
+        "  lm-eval[hf]==0.4.13  # a trailing comment\n"
+        "depth-anything-3 @ https://example.com/depth.whl\n"
+        "scikit-learn>=1.9\n"
+        "ultralytics-opencv-headless==8.4.0\n",
+        encoding="utf-8",
+    )
+
+    assert declared_packages(requirements) == {"torch", "lm_eval", "depth_anything_3", "sklearn", "ultralytics"}
+    assert declared_packages(tmp_path / "missing.txt") == set()
+
+
+def stage_packages(stage: str, scripts: Path, model: dict) -> set[str]:
+    """What a script may import in its stage's environment besides the repository's tools."""
+    if stage == "convert":
+        return declared_packages(scripts / "requirements-convert.txt") | declared_packages(
+            scripts / "requirements-convert-nodeps.txt"
+        )
+    if stage == "compile":
+        return COMPILER_PACKAGES
+    if stage == "baseline_accuracy":
+        # scripts/install_reference_dependencies.sh installs these. The host scores without PyNeat.
+        if model_format(model) == "huggingface":
+            return declared_packages(ROOT / "tools/model_report/requirements-genai-baseline.txt") | {"lmms_eval"}
+        return declared_packages(ROOT / "tools/model_report/requirements-onnx-baseline.txt") | declared_packages(
+            scripts / "requirements-accuracy.txt"
+        )
+    return {"pyneat"} | declared_packages(scripts / f"requirements-{stage}.txt")
+
+
+def conversion_arguments(model: dict) -> list[str]:
+    return ["--conversion", next(iter(model["conversion"])), "--output-dir", "output"]
+
+
+def compile_arguments(model: dict, model_dir: Path) -> list[str]:
+    graphs = conversion_outputs(model_dir) if "conversion" in model else ["model.onnx"]
+    # A calibrated profile receives every option an uncalibrated one does, and --dataset.
+    calibrated = [
+        profile for profile in model["build_profiles"] if any("calibration" in part for part in profile["components"])
+    ]
+    profile = (calibrated or model["build_profiles"])[0]
+
+    arguments = [item for graph in graphs for item in ("--model", graph)]
+    arguments += ["--output-dir", "output", "--build-profile", profile["id"]]
+    arguments += ["--compile-invocation", profile["compile_invocations"][0]["id"]]
+    if calibrated:
+        arguments += ["--dataset", "calibration"]
+    if "numerical_fidelity" in model:
+        arguments += ["--fidelity-dataset", "fidelity"]
+
+    return arguments
+
+
+def baseline_arguments(model: dict) -> list[str]:
+    arguments = [item for name in model["accuracy"]["datasets"] for item in ("--dataset", f"{name}={name}")]
+    if model_format(model) == "onnx":
+        arguments += ["--model-dir", "onnx"]
+    # Scoring passes the same options without --validate-only, which the check below parses too.
+    return arguments + ["--output", "reference", "--validate-only"]
+
+
+def benchmark_arguments(stage: str, model: dict, scripts: Path) -> list[str]:
     datasets = model.get("accuracy", {}).get("datasets", {})
     components = [component["id"] for component in model["components"]]
     runner = benchmark_runner(model)
-    deployment = model["components"][0]["interface"]["format"] == "huggingface"
+    deployment = model_format(model) == "huggingface"
 
     arguments = ["--output", "output"]
     if deployment:
@@ -473,41 +574,66 @@ def runner_arguments(stage: str, model: dict, scripts: Path) -> list[str]:
     return arguments + (["--resources", "resources"] if has_resources else [])
 
 
-def test_the_argument_check_passes_every_option_of_the_runners() -> None:
+def runner_arguments(stage: str, model: dict, scripts: Path) -> list[str]:
+    """Every option the stage's runner can pass this model's script."""
+    if stage == "convert":
+        return conversion_arguments(model)
+    if stage == "compile":
+        return compile_arguments(model, scripts.parent)
+    if stage == "baseline_accuracy":
+        return baseline_arguments(model)
+    return benchmark_arguments(stage, model, scripts)
+
+
+def runner_options(stage: str) -> set[str]:
+    """The options in the runner's calls of the stage's script, directly or through the arrays those calls expand."""
+    runner = (ROOT / "scripts" / STAGE_RUNNERS[stage]).read_text(encoding="utf-8").replace("\\\n", " ")
+    calls = re.findall(rf'"(?:\$MODEL_DIR/scripts/{stage}\.py|\$SCRIPT|\$script)" (.*)', runner)
+    assert calls, f"no {stage}.py call found in {STAGE_RUNNERS[stage]}"
+
+    arrays = {name for call in calls for name in re.findall(r"\$\{(\w+)\[@\]", call)}
+    values = [value for name in arrays for value in re.findall(rf"\b{name}\+?=\(([^)]*)\)", runner)]
+    options = {option for text in calls + values for option in re.findall(r"(?<!\S)--[a-z][a-z-]*", text)}
+    # The compile runner also imports the recipe through argparse's own --help.
+    return options - {"--help"}
+
+
+@pytest.mark.parametrize("stage", STAGE_RUNNERS)
+def test_the_argument_check_passes_every_option_of_the_runners(stage: str) -> None:
     # A new runner option must reach `runner_arguments`, or the check below misses the scripts that refuse it.
-    for stage in ("performance", "accuracy"):
-        runner = (ROOT / "scripts" / f"run_model_{stage}.sh").read_text(encoding="utf-8")
-        measurement = runner[runner.index("mpks=()") if stage == "performance" else runner.index("build=()") :]
-        options = set(re.findall(r"=\((--[a-z-]+) ", measurement)) | {"--output"}
-        if '--deployment "$deployment"' in measurement:
-            options.add("--deployment")
+    passed = {
+        argument
+        for script in stage_scripts(stage)
+        for argument in runner_arguments(stage, _cached_model(script.parents[1]), script.parent)
+        if argument.startswith("--")
+    }
 
-        passed = {
-            argument
-            for script in BENCHMARK_SCRIPTS
-            if script.stem == stage
-            for argument in runner_arguments(stage, load_model(script.parents[1]), script.parent)
-            if argument.startswith("--")
-        }
-
-        assert passed == options, stage
+    assert passed == runner_options(stage)
 
 
-@pytest.mark.parametrize("script", BENCHMARK_SCRIPTS, ids=lambda path: f"{path.parents[1].name}-{path.stem}")
-def test_benchmark_scripts_accept_what_their_runner_passes(
+@pytest.mark.parametrize(
+    "script",
+    [script for stage in STAGE_RUNNERS for script in stage_scripts(stage)],
+    ids=lambda path: f"{path.parents[1].name}-{path.stem}",
+)
+def test_stage_scripts_accept_what_their_runner_passes(
     script: Path, monkeypatch, isolated_script_dir, stand_in_packages
 ) -> None:
-    # Without this check, a refused argument shows only on the DevKit, after the model compiled.
-    arguments = runner_arguments(script.stem, load_model(script.parents[1]), script.parent)
+    # Without this check, a refused argument shows only in the remote conversion, compile, GPU or DevKit job.
+    model = _cached_model(script.parents[1])
+    arguments = runner_arguments(script.stem, model, script.parent)
     parse_args = argparse.ArgumentParser.parse_args
 
     def parse_and_stop(parser: argparse.ArgumentParser, *args, **options):
         parse_args(parser, *args, **options)
+        if "--validate-only" in arguments:
+            # The runner also scores without this option, so a script must not require it.
+            parse_args(parser, [argument for argument in arguments if argument != "--validate-only"])
         raise ArgumentsAccepted
 
     monkeypatch.setattr(argparse.ArgumentParser, "parse_args", parse_and_stop)
     monkeypatch.setattr(sys, "argv", [str(script), *arguments])
-    stand_in_packages(board_packages(script.stem, script.parent))
+    stand_in_packages(stage_packages(script.stem, script.parent, model))
 
     with isolated_script_dir(script.parent), pytest.raises(ArgumentsAccepted):
         runpy.run_path(str(script), run_name="__main__")
