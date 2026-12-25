@@ -39,11 +39,12 @@ conversion:
       frontend/polyg2p_data/en.lex: {sha256: 713aaed9ce1891e111eab2d213df560f043947b9268c6411b26a8c756ea99d32, size_bytes: 2759393}
       frontend/polyg2p_data/en.g2p: {sha256: 2f638c5358a2a90075a575024d747931d1d92160e18ce0f9ed7176894a366808, size_bytes: 1780155}
       frontend/polyg2p_data/en-large.g2p: {sha256: a119ddaabc98ceb2696f2d9af52cfc0733388286d489b175c43129365ea15c4b, size_bytes: 4880559}
-      # Both the FP32 baseline and the DevKit use this offline English recognizer for scoring only.
+      # Both the FP32 baseline and the DevKit use this offline English recognizer for scoring only. Only its MatMul
+      # weights are 4-bit. The release's INT8 files also quantize activations and return no text for some clear speech.
       scorer.onnx:
-        uri: hf://models/Xenova/wav2vec2-base-960h@a19f851b3d42865797e410752b4c570c871e4825/onnx/model_quantized.onnx
-        sha256: cd5040c147381580ed73258143dd8e0c28e800a09e74ee42ee2b3e8cb4d760a3
-        size_bytes: 95286046
+        uri: hf://models/Xenova/wav2vec2-base-960h@a19f851b3d42865797e410752b4c570c871e4825/onnx/model_q4.onnx
+        sha256: 337db946188e4b3d0b4a2641dc30727a4792f70aeb1750f65a20fae471f9f217
+        size_bytes: 89834049
       scorer_vocab.json:
         uri: hf://models/Xenova/wav2vec2-base-960h@a19f851b3d42865797e410752b4c570c871e4825/vocab.json
         sha256: 4178db26b3c7570f6a47f14ac6a1c7b32950b8c2800fb097287e53776934f1c5
@@ -102,7 +103,8 @@ pipeline:
 
 accuracy:
   datasets:
-  - {id: fleurs, variant: en-us-test, sha256: c2b7984079a73f169b147f531699af5ffe0eb60bb071277ac9f4a455e786acb2, size_bytes: 289947446, samples: 100}
+  # Every distinct prompt. With 100, chance alone often moves the compiled score out of the range CI allows.
+  - {id: fleurs, variant: en-us-test, sha256: c2b7984079a73f169b147f531699af5ffe0eb60bb071277ac9f4a455e786acb2, size_bytes: 289947446}
 
 performance: {}
 
@@ -113,8 +115,6 @@ reference_metrics:
   script: scripts/baseline_accuracy.py
   dataset: {id: fleurs, split: test}
   conditions: >-
-    FP32 ONNX Runtime, 100 samples, Noa at speed 1, eight steps with guidance scale 4 and seed 11 plus the chunk
-    index, Wav2Vec2 Base 960h with quantized ONNX weights, greedy CTC decoding and Whisper English normalization.
-    The recognizer returned two empty transcripts for non-silent audio, and every word of those prompts counts as
-    deleted.
-  metrics: {wer: 0.1300}
+    FP32 ONNX Runtime, 350 samples, Noa at speed 1, eight steps with guidance scale 4 and seed 11 plus the chunk
+    index, Wav2Vec2 Base 960h with 4-bit ONNX weights, greedy CTC decoding and Whisper English normalization
+  metrics: {wer: 0.0879}

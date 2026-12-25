@@ -17,7 +17,7 @@ RECOGNIZER_SAMPLE_RATE_HZ = 16_000
 
 
 class Recognizer:
-    """Wav2Vec2 Base 960h with quantized ONNX weights and greedy CTC decoding."""
+    """Wav2Vec2 Base 960h with 4-bit ONNX weights, float activations and greedy CTC decoding."""
 
     def __init__(self, runtime_dir: Path) -> None:
         self.session = cpu_session(runtime_dir / "scorer.onnx")

@@ -13,7 +13,6 @@ performance:
         vocoder: {throughput_fps: 74.8}
 accuracy:
   run_tests: true
-  expected:
-    w8a16_w16a16:
-      fleurs-en-us-test:
-        wer: 0.1185
+  expected: {}
+  pending:
+    w8a16_w16a16: "Waiting for a DevKit run with the 4-bit recognizer on all 350 prompts. See #1589."

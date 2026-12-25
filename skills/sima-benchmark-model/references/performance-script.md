@@ -448,8 +448,8 @@ the CPU cost on a Modalix DevKit at 1 GHz. None of them changed a sample of the 
   device memory, and the same tensor can go into any number of calls. Only the latent changes
   between BlueV3's eight steps, so its other seven inputs are built once per sentence or
   once per voice. Preparing the inputs fell from 17.6 to 2.7 ms per sentence.
-- **Rewrite a slow CPU operator.** ONNX Runtime ran the `Einsum` nodes of the text encoder's
-  relative-position attention slowly. The same products written as `MatMul` with a transpose
+- **Rewrite a slow CPU operator.** ONNX Runtime 1.29.0 ran the `Einsum` nodes of the text
+  encoder's relative-position attention slowly. The same products written as `MatMul` with a transpose
   returned identical values, and the encoder fell from 185 to 120 ms on four threads.
 - **Try more threads after the rewrite.** With three text workers, throughput went from
   11.4 sentences/s on four threads per session to 12.4 on six and 13.1 on eight.

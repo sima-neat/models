@@ -289,7 +289,7 @@ into its accuracy fingerprint, so a change to one of them reruns only those
 models.
 
 A text-to-speech model is scored by transcribing its audio. BlueV3 synthesizes
-100 seeded FLEURS prompts, each distinct text once, and a Wav2Vec2 recognizer
+all 350 distinct English FLEURS test prompts, and a Wav2Vec2 recognizer
 on the CPU writes down what it hears. `wer` compares that transcript with the
 prompt, so it holds the recognizer's errors too. Compare it only with the FP32
 baseline of the same prompts, voice, seed and recognizer. It does not measure

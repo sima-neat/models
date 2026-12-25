@@ -27,8 +27,9 @@ def test_wer_stays_within_one_percentage_point_of_fp32(accuracy, model_dir):
     assert measured <= baseline + 0.01, f"BlueV3 WER {measured:.2%} exceeds FP32 {baseline:.2%} by more than 1 point"
 
 
-def test_accuracy_scores_the_declared_unique_prompts(accuracy, declared_sample_scored):
-    declared_sample_scored(accuracy, "fleurs-en-us-test", available=350)
+def test_accuracy_scores_every_unique_prompt(accuracy):
+    dataset = accuracy["datasets"]["fleurs-en-us-test"]
+    assert dataset["evaluated_samples"] == dataset["available_samples"] == 350
 
 
 def test_ctc_collapses_repeats_before_removing_blanks(load_script):

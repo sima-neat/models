@@ -19,7 +19,7 @@ from runtime_inputs import stage_runtime_files
 MODEL_DIR = Path(__file__).resolve().parents[1]
 CONDITIONS = (
     "Noa at speed 1, eight steps with guidance scale 4 and seed 11 plus the chunk index, "
-    "Wav2Vec2 Base 960h with quantized ONNX weights, greedy CTC decoding and Whisper English normalization"
+    "Wav2Vec2 Base 960h with 4-bit ONNX weights, greedy CTC decoding and Whisper English normalization"
 )
 
 

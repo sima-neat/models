@@ -399,11 +399,27 @@ prompts, voice, noise seeds, recognizer, resampling and normalization for the
 float and the compiled runs. The recognizer's errors enter both scores, and
 neither score measures naturalness, so listen to paired clips as a separate check.
 
-Count every word of an empty transcript as deleted, and log it. A few such prompts
-can decide the comparison: for BlueV3, three prompts accounted for 24 of the 25
-edits that separated the float run from the compiled one. When the compiled model
-scores better than the float model, compare the edits per prompt before you call
-it an improvement.
+Check the recognizer before you trust the comparison. Transcribe the float run's audio
+with the recognizer's float weights and with the file you plan to use. Any empty
+transcript of audible speech, or a clear gap between the two error rates, is the
+recognizer's error. Wav2Vec2 Base 960h on the FP32 audio of BlueV3's 350 distinct FLEURS
+prompts, in ONNX Runtime 1.29.0:
+
+| Recognizer file | Size | WER | Empty transcripts |
+| --- | --- | --- | --- |
+| float (`model.onnx`) | 378 MB | 8.64% | 0 |
+| 4-bit `MatMul` weights, float activations (`model_q4.onnx`) | 90 MB | 8.79% | 0 |
+| INT8 weights and dynamic INT8 activations (`model_quantized.onnx`) | 95 MB | 13.06% | 4 |
+
+Changing the level does not help an INT8 recognizer that normalizes its input, and
+silence around the audio recovers only some prompts. Count every word of an empty
+transcript as deleted, and log it.
+
+Then check that the sample is large enough for the limits you compare against. Bootstrap
+the edits of the float and the compiled run in pairs, prompt by prompt. On DevKit and
+float audio of the same 100 prompts at three seeds, the compiled BlueV3 made 2.7% more
+word edits than the float model, with a 95% interval for 100 prompts from 5% fewer to 12%
+more. For 350 prompts it is from 1% fewer to 7% more.
 
 When only the scripts change, compare the waveforms instead of the scores. With
 fixed seeds and the same MPKs, equal samples prove that the word error rate is
