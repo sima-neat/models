@@ -504,7 +504,7 @@ The model may need several input files or a different calibration dataset.
 | A clone of this repository. Run each command from its root. | `ls models/yolo26n/model.yaml` |
 | Python 3.12 and internet access, for the conversion. | `python3.12 --version` |
 | The Model Compiler, at the version [`deps/manifest.json`](../deps/manifest.json) pins under `model-compiler`. Activate its environment in the shell that runs step 5. In the Neat SDK, run `activate-model-compiler`. | `python -c 'import afe; print("Model Compiler Python APIs available")'` prints that sentence. |
-| A Modalix DevKit that your machine reaches over SSH, with PyNeat, NumPy and OpenCV. Step 8 also needs internet access on the DevKit. [DevKit performance](benchmarking.md) describes the setup. | `~/pyneat/bin/python -c 'import pyneat, numpy, cv2; print(pyneat.__version__)'` prints the PyNeat version. |
+| A Modalix DevKit that your machine reaches over SSH, with PyNeat, NumPy and OpenCV. Faster R-CNN also needs `gcc` there, because its `inference.py` builds its CPU steps when it starts. Step 8 also needs internet access on the DevKit. [DevKit performance](benchmarking.md) describes the setup. | `~/pyneat/bin/python -c 'import pyneat, numpy, cv2; print(pyneat.__version__)'` prints the PyNeat version. |
 
 Steps 4 to 6 run in one clone, because each step reads what the step before wrote to
 `build/`.
@@ -940,6 +940,7 @@ The DevKit commands in steps 7 and 8 expect MPKs. For a deployment folder, pass
 | --- | --- | --- |
 | `No module named 'cv2'` | PyNeat's Python cannot find OpenCV. | With NumPy already available, run `~/pyneat/bin/python -m pip install --only-binary=:all: --no-deps --target ./vision opencv-python-headless`. Add `$PWD/vision` to `PYTHONPATH` for the import check and each run. Keep any existing entries such as `tools`. |
 | `could not read image: <path>` | OpenCV could not open or decode the image. | Check the path on the DevKit and choose a readable image. |
+| `gcc not found` | The model's `inference.py` builds its CPU steps with the DevKit's C compiler, as `faster_rcnn_resnet50_fpn_v2` does. | Install `gcc` on the DevKit, and check it with `gcc --version`. |
 | `No module named 'inference'` | A benchmark script cannot find its model class. | Copy `inference.py` from the same revision into the folder with both benchmark scripts. |
 | `yolo26n: resolve conversion with plan-stages before compilation` | `model-registry fetch` or `scripts/run_model_compilation.sh` looked for the ONNX that CI published. | Pass your own ONNX to `compile.py` with `--model`, as in step 5. |
 | `python3.12: command not found` | `scripts/run_model_conversion.sh` starts the conversion with `python3.12`. | Install Python 3.12, or set `CONVERSION_PYTHON` to its path. |

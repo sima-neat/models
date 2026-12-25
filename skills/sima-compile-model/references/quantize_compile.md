@@ -47,7 +47,7 @@ skill's folder when you run the command from there.
 | `--no-simplify` | simplification on | Skips ONNX preparation. Preparation runs `onnxsim` with the fixed input shapes, runs shape inference, sets IR version 8, and saves `<model>_prepared.onnx` beside the source. If preparation fails, the script logs the error and continues with the original model. |
 | `--real_data` | off | Calibrates on images. Without it, the script calibrates on random placeholders. |
 | `--dataset_images` | `./calib_images` | Folder of `.jpg`, `.jpeg`, `.png`, and `.bmp` calibration images. Every input receives the same images, resized to its own shape as `--resize` sets, with bilinear resampling. |
-| `--resize` | `stretch` | How a calibration image reaches the input shape. `stretch` resizes it to the shape and ignores the aspect ratio. `letterbox` scales it to fit, centers it, and pads the rest with 114, Neat's default letterbox fill. Use the mode the deployed model's preprocessing uses: a YOLO detector letterboxes. |
+| `--resize` | `stretch` | How a calibration image reaches the input shape. `stretch` resizes it to the shape and ignores the aspect ratio. `letterbox` scales it to fit, centers it, and pads the rest with 114, Neat's default letterbox fill. As Neat Core 0.6.2 does, it rounds the side that does not fill the input up and puts an odd padding pixel on the right or bottom, so 640×427 becomes 1200×800 in a 1344×800 (width×height) input. Use the mode the deployed model's preprocessing uses: a YOLO detector letterboxes. |
 | `--num_calib_samples` | `50` | The most images calibration reads, taken in sorted file-name order. |
 | `--calib_method` | `mse` | Calibration method: `mse`, `min_max`, `entropy`, or `percentile`. |
 | `--mean`, `--std` | `0 0 0`, `1 1 1` | RGB normalization applied after pixels are scaled to [0, 1]. |
@@ -104,3 +104,16 @@ export SIMA_MLA_SIM_PARALLEL=<lower-thread-count>
 
 Lower values reduce peak memory but can increase compilation time. Do not
 prescribe `1` by default.
+
+`AssertionError: Overlap in L1 detected`, followed by `Failed to generate mpk
+json file`, is not a lack of host memory, so fewer threads do not address it.
+The compiler failed to place the tensors of a W8A16 component with large
+feature maps in the MLA's memory. Models has seen it in two places:
+
+- the Faster R-CNN ResNet-50 FPN v2 backbone at 800×1344, with Model Compiler
+  3.0.1.0
+- the decoders of the RF-DETR segmentation models
+
+Compile that component as W8A8 or W16A16 instead. The RF-DETR decoders compile
+in W16A16, and in W8A8 with some regions in BF16. Whether a smaller input avoids
+the error is untested.

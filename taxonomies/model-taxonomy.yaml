@@ -110,6 +110,11 @@ architectures:
     description: Segments an object through a video from a click or a box on one frame, with a memory of earlier frames.
     paradigm: transformer
     allowed_model_types: [vision]
+  faster_rcnn:
+    display_name: Faster R-CNN
+    description: Detects objects and their bounding boxes in images with two-stage region-based detectors.
+    paradigm: cnn
+    allowed_model_types: [vision]
   fluid_speech_pro:
     display_name: Fluid Speech Pro
     description: Transcribes multilingual speech verbatim or removes fillers and repeated words for a cleaner transcript.

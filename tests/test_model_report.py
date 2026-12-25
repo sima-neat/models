@@ -442,6 +442,7 @@ class ModelOptions:
         self.processcvu = types.SimpleNamespace()
         self.superpoint = types.SimpleNamespace()
         self.semantic_segmentation = types.SimpleNamespace()
+        self.inference_terminal = types.SimpleNamespace()
 
 
 class Enum:
@@ -459,6 +460,7 @@ PYNEAT_ENUMS = (
     "BoxDecodeType",
     "BoxDecodeTypeOption",
     "InputKind",
+    "LetterboxPlacement",
     "NormalizePreset",
     "PixelFormat",
     "PreprocessColorFormat",
