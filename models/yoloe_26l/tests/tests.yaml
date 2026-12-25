@@ -2,7 +2,7 @@ conversion:
   run_tests: true
 compile:
   run_tests: true
-# The expected values come from the local DevKit run of 2026-12-24 (scripts/run_model_performance.sh and
+# The expected values come from the local DevKit run of 2026-12-25 (scripts/run_model_performance.sh and
 # run_model_accuracy.sh, Neat 0.6.2) on the public COCO 2017 val images, public COCO, local; CI replaces these. The
 # w16a16_w8a8_mixed detector of that run was calibrated on stand-in COCO images, not the pinned cal set.
 accuracy:
@@ -20,12 +20,16 @@ performance:
     w16a16:
       components:
         text_encoder:
-          throughput_fps: 433.1
+          throughput_fps: 432.8
+        visual_prompt_encoder:
+          throughput_fps: 54.9
         detector:
           throughput_fps: 59.7
     w16a16_w8a8_mixed:
       components:
         text_encoder:
-          throughput_fps: 432.3
+          throughput_fps: 432.1
+        visual_prompt_encoder:
+          throughput_fps: 54.8
         detector:
-          throughput_fps: 200.2
+          throughput_fps: 200.1

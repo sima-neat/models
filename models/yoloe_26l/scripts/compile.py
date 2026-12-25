@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compile YOLOE-26's converted text encoder and detector into Modalix MPKs.
+"""Compile YOLOE-26's converted text encoder, visual prompt encoder and detector into Modalix MPKs.
 
 See docs/getting-started.md for environment setup and compile commands, and "Prepare a local build for inference" in
 docs/local-development.md to assemble the package.
@@ -21,6 +21,7 @@ from model_utils.compile import compiler_log_level, find_one_mpk, parse_argument
 from quantize import apply_mixed_precision, quantization_config, require_mixed_precision
 from surgery import EMBEDDING, token_lookup
 from utils.compile_helpers import (
+    COMPONENTS,
     annotated_precisions,
     audit_mpk,
     load_prompt_vectors,
@@ -38,17 +39,19 @@ LOGGER.setLevel(logging.INFO)
 
 
 def compile_model(converted: dict[str, Path], output: Path, profile_id: str, dataset: Path | None = None) -> Path:
-    """Compile both components from the conversion outputs, keyed by declared name, and return compile-outputs.json."""
-    text_graph, detector_graph, *_ = converted.values()
-    runtime_files = dict(list(converted.items())[2:])
-    graphs = {"text_encoder": text_graph, "detector": detector_graph}
+    """Compile every component from the conversion outputs, keyed by declared name, and return compile-outputs.json.
+
+    model.yaml declares the graphs first, in component order, then the files the package ships in prompt_assets.
+    """
+    declared = list(converted.items())
+    graphs = dict(zip(COMPONENTS, [path for _, path in declared[: len(COMPONENTS)]], strict=True))
+    runtime_files = dict(declared[len(COMPONENTS) :])
     parameters = profile_parameters(MODEL_DIR, profile_id, graphs)
-    detector = parameters["detector"]
-    if "calibration_samples" in detector and dataset is None:
+    if "calibration_samples" in parameters["detector"] and dataset is None:
         raise ValueError(f"{profile_id} requires --dataset: a dataset-registry archive or an equivalent directory")
 
     # Checks the profile's bf16_regions. The converted detector stays unmarked.
-    marked_detector = apply_mixed_precision(onnx.load(detector_graph), profile_id)
+    marked_detector = apply_mixed_precision(onnx.load(graphs["detector"]), profile_id)
     marks = annotated_precisions(marked_detector)
 
     output.mkdir(parents=True, exist_ok=False)
@@ -59,18 +62,23 @@ def compile_model(converted: dict[str, Path], output: Path, profile_id: str, dat
             graphs["detector"] = build / "detector.onnx"
             onnx.save(marked_detector, graphs["detector"])
 
-        text_encoder = load_graph(graphs["text_encoder"]).quantize(
-            calibration_data=None,
-            quantization_config=quantization_config(parameters["text_encoder"]),
-            model_name=f"{MODEL_ID}_{profile_id}_text_encoder",
-            log_level=compiler_log_level(),
-        )
+        def quantize(component: str, calibration_data: list[dict[Any, np.ndarray]] | None = None) -> Any:
+            return load_graph(graphs[component]).quantize(
+                calibration_data=calibration_data,
+                quantization_config=quantization_config(parameters[component]),
+                model_name=f"{MODEL_ID}_{profile_id}_{component}",
+                log_level=compiler_log_level(),
+            )
 
+        text_encoder = quantize("text_encoder")
         calibration_data = None
-        if "calibration_samples" in detector:
+        if "calibration_samples" in parameters["detector"]:
             tokenizer_json, token_table = runtime_files.values()
-            prompt_vectors = encode_calibration_prompts(text_encoder, text_graph, tokenizer_json, token_table)
-            feeds = prepare_calibration_data(dataset, int(detector["calibration_samples"]), prompt_vectors)
+            prompt_vectors = encode_calibration_prompts(
+                text_encoder, graphs["text_encoder"], tokenizer_json, token_table
+            )
+            samples = int(parameters["detector"]["calibration_samples"])
+            feeds = prepare_calibration_data(dataset, samples, prompt_vectors)
             calibration_data = [{InputName(name): value for name, value in feed.items()} for feed in feeds]
 
         # LayerNorm intermediates stay FP32 in the BF16 text encoder, as YOLO-World compiles its CLIP text tower.
@@ -79,13 +87,12 @@ def compile_model(converted: dict[str, Path], output: Path, profile_id: str, dat
             log_level=compiler_log_level(),
             layer_norm_use_fp32_intermediates=True,
         )
-
-        quantized_detector = load_graph(graphs["detector"]).quantize(
-            calibration_data=calibration_data,
-            quantization_config=quantization_config(detector),
-            model_name=f"{MODEL_ID}_{profile_id}_detector",
-            log_level=compiler_log_level(),
+        # The visual prompt encoder needs no calibration: it is BF16 in every profile.
+        quantize("visual_prompt_encoder").compile(
+            output_path=str(build / "visual_prompt_encoder"), log_level=compiler_log_level()
         )
+
+        quantized_detector = quantize("detector", calibration_data)
         if marks:
             require_mixed_precision(quantized_detector, marks)
         quantized_detector.compile(output_path=str(build / "detector"), log_level=compiler_log_level())

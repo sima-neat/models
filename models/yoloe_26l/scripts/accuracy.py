@@ -52,7 +52,7 @@ except ModuleNotFoundError as error:
         raise
 
 MODEL_ID = Path(__file__).resolve().parents[1].name
-COMPONENTS = ("text_encoder", "detector")
+COMPONENTS = ("text_encoder", "visual_prompt_encoder", "detector")
 ANNOTATIONS = "annotations/instances_val2017.json"
 IMAGES = "val2017"
 COCO_CLASS_COUNT = 80
