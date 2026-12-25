@@ -79,15 +79,19 @@ class BlueV3:
     def infer(self, prepared: PreparedSentence) -> np.ndarray:
         """Synthesize one prepared sentence to a 1-D float32 44.1 kHz waveform, before limit_peak()."""
         try:
-            latent = prepared.noise
-            for step in range(self.DENOISING_STEPS):
-                latent = self.guided_update(prepared, latent, self.velocities(prepared, latent, step))
-
-            return self.decode(prepared, latent)
+            return self.decode(prepared, self.denoise(prepared))
         except BaseException:
             # A failed call may leave a request in flight, so the next call starts from new runners.
             self.close()
             raise
+
+    def denoise(self, prepared: PreparedSentence) -> np.ndarray:
+        """Run every guided step and return the final latent [1, 192, 144]."""
+        latent = prepared.noise
+        for step in range(self.DENOISING_STEPS):
+            latent = self.guided_update(prepared, latent, self.velocities(prepared, latent, step))
+
+        return latent
 
     def synthesize(self, text: str) -> np.ndarray:
         """Synthesize English text of any length to one 1-D float32 44.1 kHz waveform.

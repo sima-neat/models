@@ -581,9 +581,9 @@ them for the models it builds, and for every other model when CI next builds it.
 | `tools/model_inputs/package.py` or `tools/model_report/speech_timing.py` | the benchmark stages whose scripts import it |
 | `tools/model_report/accuracy.py` | accuracy stages whose scripts import it |
 | `tools/model_report/performance.py` | performance stages whose scripts import it |
-| `tools/model_inputs/fleurs.py` or `tools/model_report/speech_transcript.py` | both benchmarks of speech recognition models. `fleurs.py` also reruns both benchmarks of a text-to-speech model that takes its prompts from FLEURS, such as BlueV3 |
+| `tools/model_inputs/fleurs.py` or `tools/model_report/speech_transcript.py` | both benchmarks of speech recognition models, and accuracy of text-to-speech models scored by word error rate, such as BlueV3. `fleurs.py` also reruns performance of a text-to-speech model whose `performance.py` imports it |
 | `tools/model_report/speech_performance.py` | performance of speech recognition models |
-| `speech_accuracy.py`, `speech_error_rates.py`, `english_normalizer.py` or `english_spelling.json` under `tools/model_report/` | accuracy of speech recognition models |
+| `speech_accuracy.py`, `speech_error_rates.py`, `english_normalizer.py` or `english_spelling.json` under `tools/model_report/` | accuracy of speech recognition models and of text-to-speech models scored by word error rate, such as BlueV3 |
 | `tools/model_inputs/librispeech.py` | accuracy of models that score LibriSpeech |
 | `tools/model_inputs/genai_transcription.py` | both benchmarks of the Whisper models |
 | `scripts/install_mole_benchmark_runtime.sh` | both benchmarks of LLMs and VLMs |

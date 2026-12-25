@@ -141,9 +141,23 @@ def measure_throughput(tts: BlueV3, prompts: list[list[int]]) -> Throughput:
                 monitor.stop()
 
 
-def measure_component(name: str, model: pyneat.Model) -> model_report.Report:
-    """Core's benchmark of one component on synthetic inputs. It never enters the whole model's numbers."""
+def component_inputs(tts: BlueV3, ids: list[int]) -> dict[str, list[pyneat.Tensor]]:
+    """One sentence's first estimator call and its vocoder call."""
+    prepared = tts.prepare_sentence(ids)
+
+    return {
+        "vector_estimator": tts.vector_inputs(prepared, prepared.noise, 0),
+        "vocoder": [tts.tensor(tts.denoise(prepared))],
+    }
+
+
+def measure_component(name: str, model: pyneat.Model, inputs: list[pyneat.Tensor] | None = None) -> model_report.Report:
+    """Measure one component alone on real inputs when given, or Core's synthetic inputs otherwise."""
     options = pyneat.BenchmarkOptions()
+    source = "Core's synthetic inputs"
+    if inputs is not None:
+        options.inputs = inputs
+        source = "its inputs for one FLEURS prompt"
     options.num_samples = COMPONENT_SAMPLES
     options.min_duration_ms = MIN_DURATION_S * 1000
     options.include_mla_layer_stats = True
@@ -157,7 +171,7 @@ def measure_component(name: str, model: pyneat.Model) -> model_report.Report:
         benchmark,
         {name: model},
         workload=(
-            f"{name} alone: Core's synthetic inputs through the options the whole model loads it with, without "
+            f"{name} alone: {source} through the options the whole model loads it with, without "
             "the CPU work between components"
         ),
     )
@@ -210,10 +224,11 @@ def main(argv: list[str] | None = None) -> None:
             prompts = select_prompts(tts, args.dataset_dir)
             latencies = measure_latency(tts, prompts)
             throughput = measure_throughput(tts, prompts)
+            inputs = component_inputs(tts, prompts[len(prompts) // 2])
 
         # The whole model's runners are closed, so nothing else runs on the MLA.
         models = {"vector_estimator": tts.vector_estimator, "vocoder": tts.vocoder}
-        components = {name: measure_component(name, model) for name, model in models.items()}
+        components = {name: measure_component(name, model, inputs[name]) for name, model in models.items()}
 
         save_report(args.output, prompts, latencies, throughput, models, components)
 

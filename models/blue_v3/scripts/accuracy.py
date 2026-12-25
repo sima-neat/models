@@ -54,7 +54,10 @@ def verify_guidance(tts: BlueV3) -> None:
 
 
 def predict(tts: BlueV3, references: list[str]) -> tuple[list[str], float]:
-    """Return the transcript of each synthesized prompt and the seconds spent on synthesis."""
+    """Return the transcript of each synthesized prompt and the seconds spent on synthesis.
+
+    Prompts run one at a time because the recognizer takes most of the stage on the CPU cores the text models use.
+    """
     recognizer = Recognizer(tts.runtime_dir)
     transcripts = []
     seconds = 0.0

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 from inference import cpu_session
-from model_report.performance import parse_mpks
+from model_report.accuracy import parse_mpks
 
 DATASET = "fleurs-en-us-test"
 COMPONENTS = ("vector_estimator", "vocoder")

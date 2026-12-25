@@ -295,6 +295,29 @@ def test_throughput_counts_only_complete_audio_in_the_measured_cycles(load_scrip
     monitor.stop.assert_called_once()
 
 
+def test_each_component_is_measured_on_one_sentences_real_inputs(tts, load_script, monkeypatch) -> None:
+    performance = load_script("performance")
+    ids = [2, 5, 3]
+    decoded = []
+    decode = tts.decode
+    monkeypatch.setattr(tts, "decode", lambda prepared, latent: decoded.append(latent) or decode(prepared, latent))
+    tts.infer(tts.prepare_sentence(ids))
+
+    inputs = performance.component_inputs(tts, ids)
+
+    contract = load_script("vector_contract").COMPILED_INPUT_SHAPES.values()
+    assert [tensor.value.shape for tensor in inputs["vector_estimator"]] == [(2, h, w, c) for _, c, h, w in contract]
+    np.testing.assert_array_equal(inputs["vector_estimator"][0].value[0], tts.prepare_sentence(ids).noise)
+    np.testing.assert_array_equal(inputs["vocoder"][0].value, decoded[0])
+
+    monkeypatch.setattr(performance.pyneat, "BenchmarkOptions", SimpleNamespace, raising=False)
+    monkeypatch.setattr(performance.model_report, "from_performance", lambda benchmark, models, workload: workload)
+    model = Mock()
+    model.benchmark.return_value = SimpleNamespace(fps=1.0, latency_ms=1.0)
+    performance.measure_component("vocoder", model, inputs["vocoder"])
+    assert model.benchmark.call_args.args[0].inputs is inputs["vocoder"]
+
+
 def test_performance_pins_unique_single_chunk_prompts_by_length(load_script, tmp_path, monkeypatch) -> None:
     performance = load_script("performance")
     texts = [*range(13, 0, -1), 2, 14]  # A second recording of prompt 2 and a two-chunk prompt.

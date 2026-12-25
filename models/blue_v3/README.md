@@ -28,7 +28,7 @@ Preprocessing:
 2. Draw 144 standard normal values per frame. Zero-pad the frames and text embeddings to 192. Set each mask to one for valid positions and zero elsewhere.
 3. From `blue_v3_runtime_data.npz`, concatenate rows (frames − 1) and (token count − 1) of `rope_sin_cos_by_length` for `rope_tables`.
 4. For each step k from 0 to 7, set `time_sinusoidal` to the sines then cosines of (k / 8) × 1,000 × `time_frequencies`.
-5. Run the vector estimator once per step. Slot 0 uses the text embedding, voice and `conditional_style_key`. Slot 1 uses `unconditional_text`, `unconditional_style_value` and `unconditional_style_key`. Share the remaining inputs.
+5. Run the vector estimator once per step. Slot 0 uses the text embedding, voice and `conditional_style_key`. Slot 1 uses `unconditional_text` repeated over all 192 positions, `unconditional_style_value` and `unconditional_style_key`. Share the remaining inputs.
 6. After each call, add (4 × slot 0 velocity − 3 × slot 1 velocity) / 8 to the valid frames.
 7. Pass the final frames to the vocoder as `latent`.
 
