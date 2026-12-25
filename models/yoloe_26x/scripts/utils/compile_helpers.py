@@ -27,18 +27,33 @@ from model_registry.fetch import sha256_file
 from model_utils.compile import audit_single_mla_mpk, component_parameters
 from model_utils.onnx_graph import index_graph, shapes
 from onnx import helper
-from surgery import DETECTOR_INPUTS, DETECTOR_OUTPUTS, EMBEDDING, TEXT_INPUTS, TEXT_OUTPUTS
+from surgery import (
+    DETECTOR_INPUTS,
+    DETECTOR_OUTPUTS,
+    EMBEDDING,
+    TEXT_INPUTS,
+    TEXT_OUTPUTS,
+    VISUAL_INPUTS,
+    VISUAL_OUTPUTS,
+)
 
 LOGGER = logging.getLogger(__name__)
 LOGGER.setLevel(logging.INFO)
-COMPONENTS = ("text_encoder", "detector")
-# Each MPK keeps the float32 interface of its converted graph. The text encoder ends by casting its BF16 MLA result to
-# one 512-value vector. The detector returns the box distances, then the class logits, at strides 8, 16 and 32.
+COMPONENTS = ("text_encoder", "visual_prompt_encoder", "detector")
+# The encoders compile BF16 in every profile.
+ENCODERS = ("text_encoder", "visual_prompt_encoder")
+# Each MPK keeps the float32 interface of its converted graph. Each encoder ends by casting its BF16 MLA result to one
+# 512-value vector. The detector returns the box distances, then the class logits, at strides 8, 16 and 32.
 FLOAT32_BYTES = 4
 INTERFACES = {
     "text_encoder": {
         "input_bytes": {name: FLOAT32_BYTES * prod(shape) for name, shape in TEXT_INPUTS.items()},
         "output_bytes": [FLOAT32_BYTES * prod(shape) for shape in TEXT_OUTPUTS.values()],
+        "output_kernel": "cast_transform",
+    },
+    "visual_prompt_encoder": {
+        "input_bytes": {name: FLOAT32_BYTES * prod(shape) for name, shape in VISUAL_INPUTS.items()},
+        "output_bytes": [FLOAT32_BYTES * prod(shape) for shape in VISUAL_OUTPUTS.values()],
         "output_kernel": "cast_transform",
     },
     "detector": {
@@ -59,8 +74,9 @@ def profile_parameters(model_dir: Path, profile_id: str, graphs: dict[str, Path]
     """
     parameters = {component: component_parameters(model_dir, profile_id, component) for component in COMPONENTS}
     text, detector = parameters["text_encoder"], parameters["detector"]
-    if text["precision"] != "w16a16":
-        raise ValueError(f"the text encoder compiles BF16 (w16a16), not {text['precision']}")
+    for encoder in ENCODERS:
+        if parameters[encoder]["precision"] != "w16a16":
+            raise ValueError(f"the {encoder} compiles BF16 (w16a16), not {parameters[encoder]['precision']}")
 
     text_inputs = shapes(onnx.load(graphs["text_encoder"], load_external_data=False).graph.input)
     detector_inputs = shapes(onnx.load(graphs["detector"], load_external_data=False).graph.input)

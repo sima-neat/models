@@ -13,15 +13,14 @@ import onnx
 from model_utils.compile import component_parameters
 from model_utils.onnx_graph import index_graph
 from surgery import BOX_HEADS, CLASS_EMBEDDINGS, CLASS_HEADS, EMBEDDING, STRIDES
-from utils.compile_helpers import annotate_precision, graph_ancestors
+from utils.compile_helpers import ENCODERS, annotate_precision, graph_ancestors
 
 if TYPE_CHECKING:
     from afe.apis.defines import QuantizationParams
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
-# The component apply_mixed_precision marks. The text encoder is BF16 throughout.
+# The component apply_mixed_precision marks. The encoders are BF16 throughout.
 COMPONENT_ID = "detector"
-TEXT_COMPONENT_ID = "text_encoder"
 # The detector's BF16 regions, per level: the last box convolution, the class embedding branch's last convolution, and
 # everything from that embedding to the class logits (the contrast with the normalized text embeddings, the level's
 # scale and bias, and the prompt mask). One INT8 scale per output would otherwise cover box distances and logits.
@@ -62,7 +61,7 @@ def apply_mixed_precision(model: onnx.ModelProto, profile_id: str) -> onnx.Model
     """Return the detector graph a build profile compiles, with its declared BF16 regions marked on a copy."""
     roles = _bf16_regions(
         profile_id,
-        component_parameters(MODEL_DIR, profile_id, TEXT_COMPONENT_ID),
+        [component_parameters(MODEL_DIR, profile_id, encoder) for encoder in ENCODERS],
         component_parameters(MODEL_DIR, profile_id, COMPONENT_ID),
     )
     if not roles:
@@ -141,8 +140,10 @@ def require_mixed_precision(quantized: Any, marks: dict[str, str]) -> None:
     logging.info("Quantized detector operations matched to marks: %s", dict(matched))
 
 
-def _bf16_regions(profile_id: str, text_parameters: dict[str, Any], parameters: dict[str, Any]) -> list[str]:
-    if "bf16_regions" in text_parameters:
+def _bf16_regions(
+    profile_id: str, encoder_parameters: Sequence[dict[str, Any]], parameters: dict[str, Any]
+) -> list[str]:
+    if any("bf16_regions" in encoder for encoder in encoder_parameters):
         raise ValueError("only the detector declares bf16_regions")
 
     selected = list(parameters.get("bf16_regions", []))
