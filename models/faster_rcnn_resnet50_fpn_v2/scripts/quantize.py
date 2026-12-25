@@ -33,7 +33,7 @@ def quantization_config(parameters) -> QuantizationParams:
             calibration_method=SkipCalibration(),
             activation_quantization_scheme=bfloat16_scheme(),
             weight_quantization_scheme=quantization_scheme(asymmetric=False, per_channel=True, bits=8),
-            # Each token's activations get their own INT8 scale before an INT8-weight operation, as in ResNet-50's w8a16.
+            # As in ResNet-50's w8a16, each token's activations get their own INT8 scale before an INT8-weight step.
             per_token_quant=True,
         )
     if precision == "w16a16":
