@@ -180,6 +180,16 @@ def test_kernel_detections_match_the_reference(count: int, kind: str, load_scrip
     np.testing.assert_allclose(found, expected, atol=2e-3)
 
 
+def test_inference_declares_the_sizes_and_gains_of_the_converted_graphs(
+    load_script: Callable[[str], ModuleType],
+) -> None:
+    pytest.importorskip("onnx")
+    detector, surgery = load_script("inference").FasterRcnnResnet50FpnV2, load_script("surgery")
+    names = "INPUT_HEIGHT INPUT_WIDTH REGIONS GRID_ROWS PITCH CHANNELS CLASSES OBJECTNESS_GAIN DELTA_GAIN".split()
+
+    assert {name: getattr(detector, name) for name in names} == {name: getattr(surgery, name) for name in names}
+
+
 def test_raw_rows_reject_another_type_or_layout(load_script: Callable[[str], ModuleType]) -> None:
     raw = load_script("inference").RawFormat(4.0, 1)
 
@@ -292,6 +302,7 @@ def test_inference_joins_both_components_and_returns_boxes_in_frame_pixels(
     with inference.FasterRcnnResnet50FpnV2(tmp_path / "package", max_frame_width=640, max_frame_height=480) as model:
         found = model.infer(frame)
         np.testing.assert_array_equal(model.infer(frame), found)
+        regions = model.region_values()
 
     _, real = quantize(map_cells("many"), runtime.raw[271])
     _, objectness, deltas = calibration.split_cells(real.T[None, :, None])
@@ -302,6 +313,10 @@ def test_inference_joins_both_components_and_returns_boxes_in_frame_pixels(
     expected[:, :4] *= 480 / 800
     np.testing.assert_allclose(found, expected, atol=2e-3)
     np.testing.assert_array_equal(runtime.grids[0], runtime.grids[1])
+    # The benchmark feeds these float32 regions to the box head, whose quantization must give the raw grid back.
+    grid_raw = inference.RawFormat(50.0, -100) if kind == "int8" else inference.RawFormat()
+    assert regions.dtype == np.float32 and regions.any()
+    np.testing.assert_array_equal(quantize(regions, grid_raw)[0], runtime.grids[1])
     assert runtime.closed == ["box_head", "backbone"]
 
 
@@ -363,6 +378,26 @@ def test_cli_prints_detections_with_buffers_sized_to_the_image(
     assert lines and all(line.startswith("class=") for line in lines)
 
 
+def test_cli_names_the_missing_compiler(
+    load_script: Callable[[str], ModuleType],
+    runtime: SimpleNamespace,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    cv2 = pytest.importorskip("cv2")
+    inference = load_script("inference")
+    write_package(tmp_path / "package")
+    assert cv2.imwrite(str(tmp_path / "frame.png"), np.zeros((60, 90, 3), np.uint8))
+    monkeypatch.setattr(inference.shutil, "which", lambda name: None)
+
+    with pytest.raises(SystemExit, match="2"):
+        inference.main(["--model-package-dir", str(tmp_path / "package"), "--input", str(tmp_path / "frame.png")])
+
+    assert "error: gcc not found" in capsys.readouterr().err
+    runtime.pyneat.Model.assert_not_called()
+
+
 def test_accuracy_keeps_an_image_without_detections_in_the_scored_population(
     load_script: Callable[[str], ModuleType],
     runtime: SimpleNamespace,
@@ -415,6 +450,17 @@ def test_accuracy_helpers_load_without_pyneat(
     rows = accuracy.coco_rows(np.float32([[1, 2, 4, 8, 0.5, 90]]), 7)
 
     np.testing.assert_array_equal(rows, [[7, 1, 2, 3, 6, 0.5, 90]])
+
+
+def test_the_baseline_loads_without_pyneat_or_the_model_compiler(
+    load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("cv2", "onnx", "onnxruntime"):
+        pytest.importorskip(name)
+    for name in ("pyneat", "afe", "sima_utils"):
+        monkeypatch.setitem(sys.modules, name, None)
+
+    load_script("baseline_accuracy")
 
 
 def test_accuracy_meets_its_expected_values(accuracy: dict[str, Any], model_dir: Path, build_profile: str) -> None:

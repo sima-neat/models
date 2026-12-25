@@ -71,6 +71,7 @@ def predict(model: FasterRcnnResnet50FpnV2, image_dir: Path, records: list[dict]
         return read_rgb(image_dir / record["file_name"], record)
 
     started = time.monotonic()
+    # infer() runs one image at a time. Queuing would need performance.py's three dependent stages here too.
     with contextlib.closing(prefetched(load_image, records)) as images:
         for record, image in zip(records, images, strict=True):
             rows.append(coco_rows(model.infer(image), record["id"]))

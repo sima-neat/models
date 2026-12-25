@@ -49,6 +49,7 @@ calibrations:
 
 build_profiles:
   # The box head calibrates on the regions that the FP32 backbone proposes in the backbone's calibration images.
+  # Every backbone cell and every region is a calibration value, so 20 images give each INT8 range millions of them.
   w8a8:
     calibration_dataset: coco-2017-cal
     components:

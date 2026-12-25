@@ -186,8 +186,9 @@ def main(argv: list[str] | None = None) -> None:
             detector.infer(frame)
 
         latencies, throughput = benchmark(detector, frame)
-        # The pipeline writes the box head's input in its raw format, which Model.benchmark cannot feed.
-        inputs = {"backbone": [detector.frame_tensor(frame)], "box_head": None}
+        # Model.benchmark quantizes its input itself, so the box head gets the frame's regions as float32 values.
+        regions = pyneat.Tensor.from_numpy(detector.region_values(), copy=True, layout=pyneat.TensorLayout.HWC)
+        inputs = {"backbone": [detector.frame_tensor(frame)], "box_head": [regions]}
         models = {"backbone": detector.backbone, "box_head": detector.box_head}
         components = {name: measure_component(name, model, inputs[name]) for name, model in models.items()}
 

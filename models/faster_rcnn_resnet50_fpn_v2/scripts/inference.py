@@ -1,11 +1,7 @@
 """Run Faster R-CNN ResNet-50 FPN v2 object detection on a Modalix DevKit.
 
-See docs/getting-started.md for environment setup and package extraction.
-
-Two compiled components share the MLA, and three CPU steps connect them: region proposals, RoIAlign and the final box
-decoding. They run in a C kernel that this script builds once with the DevKit's gcc and that reads and writes the
-components' raw INT8 or BF16 values, because converting 24 million backbone values to float32 costs more than the
-steps themselves.
+See docs/getting-started.md for environment setup and package extraction. The CPU steps are C code that this script
+builds when it starts, so the DevKit needs gcc.
 """
 
 from __future__ import annotations
@@ -36,7 +32,9 @@ except ModuleNotFoundError as error:
     pyneat = None
 
 
-# Torchvision's fasterrcnn_resnet50_fpn_v2 steps outside its two networks, with torchvision's inference defaults.
+# Torchvision's fasterrcnn_resnet50_fpn_v2 steps outside its two networks, with torchvision's inference defaults: region
+# proposals, RoIAlign and the final box decoding. The C code reads and writes the components' raw INT8 or BF16 values in
+# place, so that no frame converts the backbone's 24 million values to float32.
 KERNEL_SOURCE = r"""
 #include <math.h>
 #include <pthread.h>
@@ -576,6 +574,13 @@ class RawFormat:
     def dtype(self) -> type:
         return np.uint16 if self.scale is None else np.int8
 
+    def real(self, values: np.ndarray) -> np.ndarray:
+        """Convert raw values to float32."""
+        if self.scale is None:
+            return (values.astype(np.uint32) << 16).view(np.float32)
+
+        return (values.astype(np.float32) - self.zero_point) * np.float32(1 / self.scale)
+
     def rows(self, values: np.ndarray, count: int) -> RawRows:
         """Describe count equal rows of a contiguous raw array, which must outlive the kernel call."""
         if values.dtype != self.dtype or not values.flags.c_contiguous or values.size % count:
@@ -633,7 +638,7 @@ class DetectionKernel:
     def _build() -> ctypes.CDLL:
         compiler = shutil.which("gcc")
         if compiler is None:
-            raise RuntimeError("Faster R-CNN's CPU steps need gcc, which is not installed here")
+            raise FileNotFoundError("gcc not found: Faster R-CNN builds its CPU steps with gcc on the DevKit")
 
         target = ["-mcpu=cortex-a65"] if platform.machine() == "aarch64" else []
         with tempfile.TemporaryDirectory(prefix="faster_rcnn-") as directory:
@@ -688,6 +693,9 @@ class FasterRcnnResnet50FpnV2:
         self.max_frame_width = max_frame_width
         self.max_frame_height = max_frame_height
 
+        # Before the components load, so that a DevKit without gcc fails at once.
+        self._kernel = DetectionKernel(self.INPUT_HEIGHT, self.INPUT_WIDTH, self.REGIONS, self.GRID_ROWS)
+
         backbone_options = pyneat.ModelOptions()
 
         backbone_options.preprocess.kind = pyneat.InputKind.Image
@@ -713,7 +721,6 @@ class FasterRcnnResnet50FpnV2:
         self.box_head = pyneat.Model(str(box_head), box_head_options)
 
         self._mpks = backbone, box_head
-        self._kernel = DetectionKernel(self.INPUT_HEIGHT, self.INPUT_WIDTH, self.REGIONS, self.GRID_ROWS)
         # Regions the grid holds from its last frame.
         self._grid_regions = 0
         self._backbone_runner: Any | None = None
@@ -805,14 +812,11 @@ class FasterRcnnResnet50FpnV2:
             raise RuntimeError(f"expected the backbone's one output, got {len(outputs)} tensors")
 
         values = self._raw_values(outputs[0])
-        _, backbone_outputs = self._backbone_formats
-        (raw_format,) = backbone_outputs.values()
-        rows = raw_format.rows(values, self._map_cells())
+        rows = self._backbone_format.rows(values, self._map_cells())
 
         _, picture = self.letterbox(width, height)
         proposals = self._kernel.proposals(rows, self.OBJECTNESS_GAIN, self.DELTA_GAIN, picture)
-        regions_format, _ = self._box_head_formats
-        self._kernel.pool(rows, proposals, self._grid, regions_format, self._grid_regions)
+        self._kernel.pool(rows, proposals, self._grid, self._box_head_formats[0], self._grid_regions)
         self._grid_regions = len(proposals)
 
         # PyNeat maps device memory read-only, so the kernel fills a host grid that this call copies. MLA memory,
@@ -823,6 +827,10 @@ class FasterRcnnResnet50FpnV2:
 
         return [tensor], proposals
 
+    def region_values(self) -> np.ndarray:
+        """Return the last frame's pooled regions as the box head's float32 HWC input, before its quantization."""
+        return self._box_head_formats[0].real(self._grid)
+
     def detections(self, outputs: list[Any], proposals: np.ndarray, width: int, height: int) -> np.ndarray:
         """Decode the box head's raw outputs into boxes in the pixels of a width x height frame."""
         if len(outputs) != 2:
@@ -830,9 +838,9 @@ class FasterRcnnResnet50FpnV2:
 
         # Raw outputs may pad their channels, so the box deltas are the output with more of them.
         logits, deltas = sorted((self._raw_values(output) for output in outputs), key=lambda values: values.size)
-        _, raw_formats = self._box_head_formats
-        logit_rows = raw_formats[self.CLASSES].rows(logits, self.REGIONS)
-        delta_rows = raw_formats[4 * self.CLASSES].rows(deltas, self.REGIONS)
+        _, logit_format, delta_format = self._box_head_formats
+        logit_rows = logit_format.rows(logits, self.REGIONS)
+        delta_rows = delta_format.rows(deltas, self.REGIONS)
 
         scale, picture = self.letterbox(width, height)
         detections = self._kernel.detections(logit_rows, delta_rows, proposals, picture)
@@ -841,17 +849,24 @@ class FasterRcnnResnet50FpnV2:
         return detections
 
     @cached_property
-    def _backbone_formats(self) -> tuple[RawFormat, dict[int, RawFormat]]:
-        return self._raw_formats(self._mpks[0])
+    def _backbone_format(self) -> RawFormat:
+        """The raw format of the backbone's one output."""
+        _, outputs = self._raw_formats(self._mpks[0])
+        (raw_format,) = outputs.values()
+
+        return raw_format
 
     @cached_property
-    def _box_head_formats(self) -> tuple[RawFormat, dict[int, RawFormat]]:
-        return self._raw_formats(self._mpks[1])
+    def _box_head_formats(self) -> tuple[RawFormat, RawFormat, RawFormat]:
+        """The raw formats of the box head's regions, class logits and box deltas."""
+        regions, outputs = self._raw_formats(self._mpks[1])
+
+        return regions, outputs[self.CLASSES], outputs[4 * self.CLASSES]
 
     @cached_property
     def _grid(self) -> np.ndarray:
         """The box head's raw input. One serves every frame, because box_head_inputs() copies it to device memory."""
-        raw_format, _ = self._box_head_formats
+        raw_format = self._box_head_formats[0]
         shape = (self.GRID_ROWS * self.PITCH, self.REGIONS // self.GRID_ROWS * self.PITCH, self.CHANNELS)
 
         return np.full(shape, raw_format.zero_point, raw_format.dtype)
