@@ -404,7 +404,7 @@ def test_skills_have_the_required_shape() -> None:
 PULL_REQUEST_FIELDS = (
     "High risk",
     "Architecture review needed",
-    "Executive summary",
+    "Summary",
     "Flow",
     "Verification",
     "Not verified",
@@ -444,8 +444,9 @@ def test_pull_request_guides_require_the_same_fields() -> None:
                 structural.append(f"{name}: missing {marker}")
         if not re.search(r"^- \[[ x]\] \*\*Impact and infra\*\*", text, re.MULTILINE):
             structural.append(f"{name}: missing unified Verification checkboxes")
-    if "**Optimization:**" not in templates["the model template"]:
-        structural.append("the model template: missing **Optimization:**")
+    for marker in ("**Model facts**", "FP32 reference", "**Optimization:**"):
+        if marker not in templates["the model template"]:
+            structural.append(f"the model template: missing {marker}")
     # The GitHub template must never pre-claim safety before anyone checks.
     github_uncommented = re.sub(r"<!--.*?-->", "", templates["the GitHub template"], flags=re.DOTALL)
     if "No high risk" in github_uncommented:

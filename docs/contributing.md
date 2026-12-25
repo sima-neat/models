@@ -135,11 +135,13 @@ Model authors do not invoke those publication steps themselves.
 
 ## Pull request description
 
-The pull request template puts risk, summary, flow, and verification on the first screen so a
-reviewer can judge the change quickly. No CI check restricts pull request body wording, so keep
-human descriptions concise while covering every applicable item:
+The pull request template puts risk, critical changes, model facts, results, and verification on
+the first screen so a reviewer can judge the change quickly. No CI check restricts pull request
+body wording, so keep human descriptions concise while covering every applicable item. Leave out
+the history of intermediate commits, past review discussion, explanations of what does not rerun,
+and facts another section already states.
 
-- **High risk:** replace the opening blue note with a red `> [!CAUTION]` banner whenever the
+- **High risk:** replace the opening placeholder with a red `> [!CAUTION]` banner whenever the
   change touches infrastructure (`tools/`, `scripts/`, `.github/`, `schemas/`,
   `artifact-browser/`, `website/`, or `deps/`), reruns unrelated models (following [what a change
   reruns](adding-a-model.md#9-know-what-a-change-reruns)), breaks a published release, the deployed
@@ -148,15 +150,20 @@ human descriptions concise while covering every applicable item:
 - **Architecture review needed:** add an amber `> [!WARNING]` banner at the top whenever the
   design is new, differs from existing patterns, or has an open trade-off that needs code-owner
   attention, naming the files and the decision to settle. When neither high risk nor architecture
-  review applies, keep the opening blue `> [!NOTE]` stating `No high risk` and
+  review applies, replace the placeholder with a blue `> [!NOTE]` stating `No high risk` and
   `Infrastructure untouched`.
-- **Executive summary:** three or four short bullets stating why the change is needed, what
-  changed, and the key outcome.
+- **Summary:** two to four short bullets with only the critical changes: the architectural shift,
+  the key fix or feature, and the headline outcome.
+- **Model facts:** for a new or changed model, four visible lines under the summary. They give the
+  source and paper, the license with its redistribution terms and whether the model is
+  downloadable, each variant with its calibration method and dataset, and the key graph surgery.
 - **Flow:** a Mermaid flowchart (or text diagram) showing the model pipeline (inputs, MLA
-  components, CPU steps, decoder, outputs, and timing span) or how changed scripts, workflows,
-  tests, and consumers connect, with `(new)` and `(changed)` markers. On a model change, put the
-  per-build performance and accuracy table and a one-line optimization and benchmark evaluation
-  directly below the flowgraph.
+  components, CPU steps, decoder, and outputs) or how changed scripts, workflows, tests, and
+  consumers connect, with `(new)` and `(changed)` markers.
+- **Results:** for a model change, a timing note and a table directly below the flowgraph, with one
+  row per variant. Its columns give the compile status, performance, accuracy, FP32 reference, CI
+  compile time, CI benchmark time, and runner. Below it, add a one-line optimization judgment, the
+  commit the results came from, and a link to the GPU CI run that measured the FP32 reference.
 - **Verification:** unified checkboxes covering impact and infrastructure, host and CI tests, UI
   and README inspection (open affected pages in the
   [local preview](https://github.com/sima-neat/models/blob/develop/artifact-browser/README.md#run-the-browser-locally)
@@ -166,9 +173,9 @@ human descriptions concise while covering every applicable item:
   Check `[x]` only with a short observation of what was verified, and leave pending or
   non-applicable items unchecked `[ ]` with the reason.
 - **Not verified:** each stage or check that did not run, by build and venue, and why.
-- **Details (collapsed):** place provenance (upstream source and revision, paper or where you
-  looked, license and redistribution terms), full surgery and compile parameters, and the test
-  inventory inside a collapsed `<details>` block so the top of the description stays scannable.
+- **Details (collapsed):** place the full list of changes, the test inventory, license file pins,
+  non-default compile parameters, and per-output numerical fidelity inside a collapsed `<details>`
+  block.
 - **Rule, skill, and knowledge updates:** each guide or skill the change corrects or extends,
   or `none` with the reason.
 

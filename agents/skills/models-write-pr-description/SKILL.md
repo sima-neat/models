@@ -5,11 +5,10 @@ description: Write or update the description of a sima-neat/models pull request 
 
 # Write a Models pull request description
 
-A code owner reads the top screen in 30 seconds and knows three things: whether high risk or
-architecture review needs their attention, what changed visually in the flowgraph and results,
-and whether verification ran with real proof. Heavy provenance and file lists stay one click away
-in a collapsed `<details>` block. No CI check restricts pull request body wording, so keep the
-prose direct and never pad a section.
+A code owner reads the top screen in 30 seconds and knows whether high risk or architecture
+review needs their attention, what critically changed, what a model ships and how it scored, and
+whether verification ran with real proof. No CI check restricts pull request body wording, so
+human contributors may write concisely.
 
 ## Before writing
 
@@ -47,51 +46,74 @@ position and color order:
 3. **Blue `> [!NOTE]` (`**No high risk.**`):** include only when neither red nor amber applies.
    Write: `**No high risk.** Infrastructure untouched. No develop to main blocker. Routine review.`
 
+## Signal vs. noise
+
+Keep on the first screen:
+
+- architecture or design changes, infrastructure edits, unrelated reruns, and `develop` to `main`
+  blockers
+- for a model, its variants, license and whether it is downloadable, calibration method and
+  dataset, surgery and optimization judgment, flowgraph with the timing boundary, and results
+  table with the FP32 reference, CI compile time, CI benchmark time, and GPU FP32 run link
+- short verification observations and required proof that did not run
+
+Collapse secondary reference into `<details>`: the full change list, the `Tests` table, license
+file pins, non-default compile options, and per-output numerical fidelity.
+
+Cut completely:
+
+- **Commit archaeology:** what each intermediate commit changed, tried, or fixed.
+- **Reruns that do not happen:** why an untouched or unhashed file reruns nothing. State only what
+  does rerun, or write `none`.
+- **Past discussion:** review threads, investigations of other issues, and the order of earlier
+  pull requests, when they do not change what this diff does.
+- **Repository defaults:** checks a test always runs, routine commands, input hashes, and pinned
+  tool versions.
+- **Repeated facts:** a fact stated in the banner, `Summary`, model facts, or `Verification` does
+  not come back in another section. Link to it or leave it out.
+
 ## Steps
 
 1. Read the linked issue, every commit, and the full diff. List each changed model, each
-   declared build profile, and each changed file outside `models/`. A family that shares one
-   recipe is one block.
-2. Decide the top banners (red `CAUTION`, amber `WARNING`, or blue `NOTE`).
-3. Write `## Executive summary` (3 or 4 short bullets), then `## Flow` using
-   [`flowgraph.md`](../../references/flowgraph.md) with `(new)`, `(changed)`, and `(removed)`
-   markers.
-4. For a model change, put the per-build results table and a one-line **Optimization** evaluation
-   immediately under `## Flow`, and put provenance, license, surgery, and compile details inside
-   the collapsed `<details>` block. For shared tooling or docs, put `What changed` and `Tests`
-   inside `<details>`.
-5. First pass, when the pull request opens: write each stage cell as `running`, `not run`, or
+   declared build profile, and each changed file outside `models/`.
+2. Decide the [top banners](#top-banners).
+3. Write `## Summary` as 2 to 4 bullets that state only critical changes: the architectural
+   shift, the key fix or feature, and the headline outcome.
+4. For a model change, write the four model facts below the summary. Keep all four when only one
+   changed, and mark what changed.
+5. Draw `## Flow` using [`flowgraph.md`](../../references/flowgraph.md) with `(new)`, `(changed)`,
+   and `(removed)` markers. For a model change, put the timing note, the results table with one
+   row of its own values per variant, and the **Optimization** line directly below it.
+6. First pass, when the pull request opens: write each stage cell as `running`, `not run`, or
    `reused`, and leave out published values. Put any local measurements under the table labelled
    `Local:`.
-6. Second pass, after CI publishes: fill each cell from the published results and name the
+7. Second pass, after CI publishes: fill each cell from the published results and name the
    commit they came from. Repeat after each push that changes a result.
-7. Fill every item in the unified `## Verification` checklist. Check `[x]` only with a short
-   observation of what was inspected and seen, never a bare `[x]`. Leave unrun or non-applicable
-   items unchecked `[ ]` with `N/A` or the venue that supplies the proof, and list unrun required
-   proof under `## Not verified`.
-8. Check every claim against a file or a run, then read the draft top to bottom and cut any line
-   the reviewer would not act on.
-9. For a draft, return the text for review. When publication is authorized, use
-   `gh pr edit <number> --body-file <file>` and read the published body back.
+8. Fill every item in `## Verification`. Check `[x]` only with one line that says what was
+   inspected and seen. Leave other items unchecked `[ ]` with `N/A` or the venue that supplies
+   the proof, and list unrun required proof under `## Not verified`.
+9. Check every claim against a file or a run, then cut every line that
+   [Signal vs. noise](#signal-vs-noise) excludes.
+10. For a draft, return the text for review. When publication is authorized, use
+    `gh pr edit <number> --body-file <file>` and read the published body back.
 
 ## Completion checks
 
 The description is done when:
 
 - The top banner follows [Top banners](#top-banners).
-- `## Executive summary` fits in 3 to 4 short bullets and `## Flow` shows the changed path with
-  its timing note on model pull requests.
+- `## Summary` holds 2 to 4 bullets of critical changes, and `## Flow` shows the changed path.
+- A model pull request shows its model facts, timing note, results table, **Optimization**
+  judgment, and GPU `Reference Accuracy` run link (when an ONNX baseline was measured) outside
+  `<details>`.
 - Every declared build profile has its own status across venues (published CI, fresh local
   DevKit, saved-report replay, and host tests), with spot checks distinguished from full
   per-build qualification.
-- Model pull requests include the GPU `Reference Accuracy` CI run link (when an ONNX baseline
-  was measured) and a concise **Optimization** evaluation of MLA placement and benchmark results.
 - Any changed methodology, timing, measured deltas, effects on `expected` values and gates, and
   unresolved stage failures or skips are recorded separately and accurately.
-- Every item in `## Verification` has a concrete observation (`[x]`) or an explicit `N/A` or
-  pending venue (`[ ]`), every skipped stage (`run_tests: false`) and missing proof appears
-  under `## Not verified`, and the closing `Rule, skill, and knowledge updates:` line names each
-  lesson or states `none` with the reason.
+- Every item in `## Verification` has an observation or a reason, every skipped stage
+  (`run_tests: false`) and missing proof appears under `## Not verified`, and the closing
+  `Rule, skill, and knowledge updates:` line names each lesson or `none` with the reason.
 
 ## Model changes
 
@@ -107,10 +129,15 @@ The description is done when:
 > **Architecture review needed** (omit when routine)
 > - <What is new, non-standard, or uncertain, with file/line links and the decision to settle.>
 
-## Executive summary
-- <Why the change is needed, in one plain sentence.>
-- <What changed at a high level.>
-- <Key measured outcome or decision needed.>
+## Summary
+- <Critical change: the architectural shift, key fix, or feature, and why it is needed.>
+- <Headline measured outcome or decision needed.>
+
+**Model facts**
+- **Source & paper:** [<repository>@<short revision>](<repository>/tree/<revision>) · [<title>](<`upstream.paper_url`>) | none
+- **License:** <spdx>, redistribution <allowed, restricted, prohibited, or unknown>, <downloadable or not available for download>
+- **Variants & calibration:** <profile>: <precision>, <calibration method, dataset, and image or sample count, or no calibration>. <Next profile.>
+- **Surgery:** <key rewrites and why the compiler or the MLA needs them, or none>
 
 ## Flow
 
@@ -118,22 +145,22 @@ The description is done when:
 <flowgraph drawn with agents/references/flowgraph.md, with (new)/(changed)/(removed) markers>
 ```
 
-- <Timing boundary note: which steps timing covers and which CPU steps it leaves out.>
+- **Timing:** <which steps timing covers and which CPU steps it leaves out.>
 
-| Build | Compile | Performance | Accuracy | Reference | Compile time | Benchmark time | Runner |
+| Build | Compile | Performance | Accuracy | FP32 reference | Compile time (CI) | Benchmark time (CI) | Runner |
 |---|---|---|---|---|---|---|---|
-| <profile> | passed | passed, 32.1 fps (+0.4%) | passed, coco_map 0.442 (-0.001) | 0.451 published, 0.447 FP32 | 41 min | 12 min + 38 min | expensive, spot |
+| <profile> | passed | passed, 32.1 fps (+0.4%) | passed, coco_map 0.442 (-0.001) | 0.447 | 41 min | 12 min + 38 min | expensive, spot |
 
-**Optimization:** <MLA placement from compile log, surgery/quantization confirmed against `sima-compile-model`, and whether speed and accuracy make sense or leave room for optimization.>
-Results from commit <sha>.
+**Optimization:** <MLA placement from compile log, surgery and quantization confirmed against `sima-compile-model`, and whether speed and accuracy make sense or leave room for optimization.>
+Results from commit <sha>. FP32 reference from the [GPU Reference Accuracy run](<run URL>).
 
 ## Verification
-- [x] **Impact and infra** - <reruns, infrastructure untouched or listed above, develop to main check>
+- [x] **Impact and infra** - <what reruns, or none, and how infrastructure and develop to main were checked>
 - [x] **Host and CI tests** - <ruff, format, pytest, model-registry validate, and any skipped tests>
 - [x] **UI and README** - <pages/widths/themes inspected and what was seen, minimal UI, human-readable README (leave unchecked `[ ]` with N/A when no visitor-facing file changed)>
 - [x] **Code and references** - <coding-style.md, script/test reference guides, repo structure, graph topology>
 - [x] **Compile and optimization** - <compiled, verify-artifact, compile tests, MLA placement checked>
-- [x] **Benchmarks and FP32 baseline** - <DevKit performance/accuracy, GPU CI FP32 run link, results evaluated>
+- [x] **Benchmarks and FP32 baseline** - <DevKit performance and accuracy runs, and the comparison with the FP32 reference>
 - [x] **Self-review and lessons** - <fresh models-review-pr cleared, lessons recorded>
 
 ## Not verified
@@ -142,16 +169,14 @@ Results from commit <sha>.
 <details>
 <summary>Details: &lt;model_id&gt; provenance, recipe, and other changes</summary>
 
-- **Source:** [<repository>@<short revision>](<repository>/tree/<revision>)
-- **Paper:** [<title>](<`upstream.paper_url`>) | none. <Where you looked, and why nothing there counts.>
-- **License:** <spdx>, redistribution <allowed, restricted, prohibited, or unknown>, <downloadable or not available for download>. <License files pinned, plus `NOTICE` and `CREDITS.md` for SiMa.ai fine-tuned weights.>
+- **Paper search:** <only when no paper is linked: where you looked, and why nothing there counts>
+- **License files:** <files pinned and their repository, plus `NOTICE` and `CREDITS.md` for SiMa.ai fine-tuned weights>
 - **Components:** <each component in run order, where it runs, and the host step between them>
 - **Conversion:** <the run or pull request that published it, or unchanged>
-- **Surgery:** <each rewrite and why the compiler or the MLA needs it, or none>
+- **Other rewrites:** <each rewrite the model facts leave out, with its reason, or none>
 - **Numerical fidelity:** <each build's worst output: its metric, value, and limit, or none declared>
-- **Compile:** <weights, activations, calibration per profile, and non-default options with reasons>
-- **Variants:** <each build profile and what sets it apart, plus any commented-out profile with its reason>
-- **Accuracy:** <dataset and split scored>, judged against <baseline (GPU CI run link + reviewed `reference-metrics.yaml`) | published score (not ONNX) | no reference>.
+- **Compile:** <non-default options with reasons, and any commented-out profile with its reason>
+- **Accuracy:** <dataset and split scored>, judged against <baseline from the reviewed `reference-metrics.yaml` | published score (not ONNX) | no reference>.
 - **Builds:** every push | when it changes | on demand
 - **Other changes:** <changed files outside `models/` and why, or none>
 
@@ -162,8 +187,7 @@ Refs #<issue>
 ````
 
 Add a `Links:` line above `Refs` only when the change has a conversion pull request or a Dataset
-Registry change. Omit input hashes, pinned tool versions, and routine commands. `model.yaml` and
-`deps/manifest.json` pin the first two, and the runner scripts fix the third.
+Registry change.
 
 `Results from commit` names one commit per group of builds when the builds came from different
 commits.
@@ -205,7 +229,7 @@ evidence:
   and sample, then list each build without the pair under `Not verified`:
   `Local: w8a8 on a Modalix DevKit (paired with the synchronous control, MLA 1 GHz, CPU 1.4 GHz, commit 0123abc, 5,000 images): ordered predictions and all metrics identical. Accuracy wall time 24.1 → 15.3 min, prediction 20.2 → 11.8 min, peak memory 1.1 → 1.3 GB`
 
-A family that shares one recipe gets one block headed by every model ID, and one graph whose
+A family that shares one recipe gets one set of model facts naming every model ID, and one graph whose
 question names every model ID. A new model's component boxes carry `(new)`. Its table has one
 row per `<model_id>/<profile>`, and a field that differs per size gives each size's value on
 its line.
@@ -215,24 +239,24 @@ its line.
 | Field | Source |
 |---|---|
 | Source | `upstream.repository` and `upstream.revision` in `model.yaml`. When `upstream` is absent, the file-set source's `repository` as `https://huggingface.co/<repository>` and its `revision` ([product identity](../../../docs/metadata-schema.md#product-identity-and-provenance)) |
-| Paper | `upstream.paper_url` in `model.yaml`, as a link with the document's title. When the field is absent, `none`, then where you looked and why nothing there counts ([paper links](../../../docs/metadata-schema.md#paper-links)) |
-| License | `license.spdx` and `license.redistribution` in `model.yaml`, and the `downloadable` value of that ID in `artifact-browser/licenses.json`. How it is handled: each `license` resource under `resources`, with the repository and commit that its `uri`, or its `repository` and `revision`, pin, and where its files install. Say so when the weights carry a second license, when the text is pinned from another repository, when the change adds the license to `licenses.json`, when no file ships because the license forbids redistribution, and, for weights SiMa.ai fine-tuned, which `NOTICE` and `CREDITS.md` ship or why no `CREDITS.md` is needed ([license](../../../docs/metadata-schema.md#license), [license files in the package](../../../docs/metadata-schema.md#license-files-in-the-package), [models SiMa.ai fine-tuned](../../../docs/metadata-schema.md#models-simaai-fine-tuned)) |
-| Reference | the `reference_metrics` values for the metric and dataset the Accuracy cell reports: the `published` score of the source model's authors and the `baseline` score on the package's own inputs, each labelled ([reference metrics](../../../docs/metadata-schema.md#reference-metrics)). Give both when the model declares both. Write `none` when it declares neither, and say so under `Not verified`, because the accuracy then has nothing to be judged against |
-| Variants | `build_profiles` in `model.yaml`, each with the parameters that differ from the others, and each commented-out profile with the reason in its comment |
+| Paper | `upstream.paper_url` in `model.yaml`, as a link labelled with the document's title or arXiv ID. When the field is absent, `none`, with where you looked and why nothing there counts in `Details` ([paper links](../../../docs/metadata-schema.md#paper-links)) |
+| License | `license.spdx` and `license.redistribution` in `model.yaml`, and the `downloadable` value of that ID in `artifact-browser/licenses.json`. `License files` in `Details` says how it is handled: each `license` resource under `resources`, with the repository and commit that its `uri`, or its `repository` and `revision`, pin, and where its files install. Say so when the weights carry a second license, when the text is pinned from another repository, when the change adds the license to `licenses.json`, when no file ships because the license forbids redistribution, and, for weights SiMa.ai fine-tuned, which `NOTICE` and `CREDITS.md` ship or why no `CREDITS.md` is needed ([license](../../../docs/metadata-schema.md#license), [license files in the package](../../../docs/metadata-schema.md#license-files-in-the-package), [models SiMa.ai fine-tuned](../../../docs/metadata-schema.md#models-simaai-fine-tuned)) |
+| FP32 reference | the `reference_metrics` values for the metric and dataset the Accuracy cell reports: the `published` score of the source model's authors and the `baseline` score on the package's own inputs, as a bare number for an FP32 baseline and labelled `published` for the authors' score. A baseline measured in another precision, as LLM and VLM baselines often are, carries its precision label, for example `0.712 BF16` ([reference metrics](../../../docs/metadata-schema.md#reference-metrics)). Give both when the model declares both. Write `none` when it declares neither, and say so under `Not verified`, because the accuracy then has nothing to be judged against |
+| Variants & calibration | `build_profiles` in `model.yaml`, each with its precision, the calibration method `quantization_config` in `quantize.py` sets, and the profile's `calibration_dataset` with its sample count. `Details` names each commented-out profile with the reason in its comment |
 | Accuracy | the model's first `accuracy` dataset and its split. The published score's page and conditions are the `source` and `conditions` of its `reference_metrics` entry ([reference metrics](../../../docs/metadata-schema.md#reference-metrics)). The reference is the baseline when `reference_metrics` declares one for that dataset (include the GPU **Reference Accuracy** CI run link when produced or updated). Otherwise an ONNX model has none and another format uses the published score ([comment out a variant far below its reference score](../../../docs/adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)). Compare the dataset with the one the source's paper or model card reports its score on, and say so when they differ |
 | Optimization | compile log MLA placement (confirming no unintended CPU fallback), surgery and quantization confirmation against [`sima-compile-model`](../../../skills/sima-compile-model/SKILL.md), and a short judgment of whether measured throughput, latency, and accuracy make sense or leave room for further optimization |
 | Other changes | each changed file outside `models/`, from the diff |
 | Conversion | the **Vulcan Model Convert** run or the pull request that published the files `conversion.outputs` lists ([publish a conversion](../../../docs/conversion-artifacts.md#publish-a-conversion)). `unchanged` when the conversion fingerprint is the target branch's |
 | Numerical fidelity | the compile's comparison of the build's outputs with ONNX, from its `numerical-fidelity.json`, against the limits `numerical_fidelity` in `model.yaml` declares |
-| Surgery | the rewrites `prepare_model` in `surgery.py` runs, each with the purpose its docstring or comment states |
+| Surgery, Other rewrites | the rewrites `prepare_model` in `surgery.py` runs, each with the purpose its docstring or comment states |
 | Components | `components` and `pipeline` in `model.yaml`. Trace host steps in the scripts that run them, including `inference.py` when present, and note under the flowgraph which steps timing covers and which CPU steps it leaves out. |
-| Compile | each component's `parameters` in the build profile and the quantization configuration `quantization_config` in `quantize.py` builds from them, the regions `apply_mixed_precision` marks for that profile, and the profile's `calibration_dataset` |
+| Compile | each component's `parameters` in the build profile, the options `quantization_config` in `quantize.py` builds from them, and the regions `apply_mixed_precision` marks for that profile |
 | Builds | `build-on-demand: true` in `model.yaml` is `on demand`. Otherwise `every push` when `representative-models.yaml` lists the model, and `when it changes` when it does not ([which models a push plans](../../references/branch-catalogs.md#which-models-a-push-plans)) |
-| Compile time | **Compile recipe duration** in the build's Details in the [model browser](../../../docs/model-browser.md)'s developer view. It shows the compile run's `compile_timing`, which `scripts/run_model_compilation.sh` records around the recipe alone ([duration reporting](../../../artifact-browser/README.md#duration-reporting)). Components compiled together share one value. |
+| Compile time (CI) | **Compile recipe duration** in the build's Details in the [model browser](../../../docs/model-browser.md)'s developer view. It shows the compile run's `compile_timing`, which `scripts/run_model_compilation.sh` records around the recipe alone ([duration reporting](../../../artifact-browser/README.md#duration-reporting)). Components compiled together share one value. |
 | Runner | the build's Compile job in the Actions tab: its runner labels name the class, and its **Compile runner** summary names the requested, selected, and actual market. The package manifest's `provenance` keeps the same fields ([verify the result](../../../docs/runner-class-requests.md#verify-the-result-and-diagnose-failures)). Write `<class>, <actual market>`, and add the requested one in parentheses when it differs. |
 | Performance | the published `throughput_fps` in the model browser's developer view with the branch selected, plus each component's `throughput_fps` measured alone for a model of several components, or one value per component for `scope: components`. For a speech recognition model, the published `rtfx` with the step latency: `passed, RTFx 8.2, 61.5 ms per step` |
 | Accuracy | the published value of the first metric `datasets/<id>.yaml` requires for the model's task, on its first accuracy dataset, with the digits `tools/model_report/metrics.json` gives |
-| Benchmark time | the durations of the `Measure performance on DevKit` and `Measure accuracy on DevKit` steps of the build's `Benchmark on DevKit` job, as `<performance> + <accuracy>`. No registry run records them. The job's own duration adds the DevKit setup: tooling, the build's download from the registry, the dataset unpacked for the job, Core, and MoLE for a model it measures ([benchmark workflow](../../references/ci-flow.md#benchmark-workflow)). |
+| Benchmark time (CI) | the durations of the `Measure performance on DevKit` and `Measure accuracy on DevKit` steps of the build's `Benchmark on DevKit` job, as `<performance> + <accuracy>`. No registry run records them. The job's own duration adds the DevKit setup: tooling, the build's download from the registry, the dataset unpacked for the job, Core, and MoLE for a model it measures ([benchmark workflow](../../references/ci-flow.md#benchmark-workflow)). |
 | Reruns (`CAUTION` banner, or `Impact and infra` when routine) | [`rules.md` "Stages and fingerprints"](../../rules.md#stages-and-fingerprints) and [what a change reruns](../../../docs/adding-a-model.md#9-know-what-a-change-reruns), per model and build profile, with the input that causes each. Distinguish invalidated stage fingerprints (such as zero conversion or compile reruns for an inference-only change) from dispatched CI jobs. When a shared file reruns models the pull request is not about, open `Reruns` in the `CAUTION` banner with the file, the stages, and all models or how many ([`rules.md` "Before a push"](../../rules.md#before-a-push)). Name the [models the push plans](../../references/branch-catalogs.md#which-models-a-push-plans) and any builds that need a separate request. |
 | `sima-cli` (`CAUTION` banner or `Details`) | for a change to a catalog field, a published run or report, or a package's files: the code in `sima_cli/models/` of [`sima-cli`](https://github.com/sima-neat/sima-cli) the author read, what the installed release and an older catalog do with the change, and the `sima-cli` pull request when one is needed ([`rules.md` "Publication and approval"](../../rules.md#publication-and-approval)) |
 | Verification checklist | the seven unified checkboxes in `## Verification`, separating host checks ([Ruff lint and formatting](../../../docs/local-development.md#check-python-formatting), `python -m pytest` with any skipped tests explained, `model-registry validate`, and browser or docs checks), UI and README inspection, code and reference review, compile (`verify-artifact` and compile tests), saved-report replays, fresh DevKit performance and accuracy runs, and self-review |
@@ -290,10 +314,9 @@ graph showing how the changed components connect:
 > **Architecture review needed** (omit when routine)
 > - <What is new, non-standard, or uncertain, with file/line links and the decision to settle.>
 
-## Executive summary
-- <Why the change is needed, in one plain sentence.>
-- <What changed at a high level.>
-- <Key outcome or decision needed.>
+## Summary
+- <Critical change: the architectural shift, key fix, or feature, and why it is needed.>
+- <Headline outcome or decision needed.>
 
 ## Flow
 
@@ -302,7 +325,7 @@ graph showing how the changed components connect:
 ```
 
 ## Verification
-- [x] **Impact and infra** - <reruns, infrastructure untouched or listed above, develop to main check>
+- [x] **Impact and infra** - <what reruns, or none, and how infrastructure and develop to main were checked>
 - [x] **Host and CI tests** - <ruff, format, pytest, sima-cli / portal smoke, and any skipped tests>
 - [x] **UI and README** - <pages/widths/themes inspected and what was seen, minimal UI, human-readable docs (leave unchecked `[ ]` with N/A when no visitor-facing file changed)>
 - [x] **Code and references** - <coding-style.md, verification.md, repo test guides, repo structure>
@@ -338,10 +361,15 @@ A change that raises `calibration_samples` of the `w8a8` profile. The numbers ar
 > [!NOTE]
 > **No high risk.** Infrastructure untouched. No `develop` to `main` blocker. Routine review.
 
-## Executive summary
-- The yolo26n `w8a8` build lost more COCO mAP to quantization than `w8a16` did.
-- `w8a8` now calibrates on 20 `coco-2017-cal` images instead of 10 (`w8a16` and `w16a16` unchanged).
-- Raises `w8a8` COCO mAP by +0.002 to 0.383 while throughput stays at 966.4 fps (+0.2%).
+## Summary
+- `w8a8` calibrates on 20 images instead of 10, because it lost more COCO mAP to quantization than `w8a16` did.
+- COCO mAP rises by 0.002 to 0.383 with throughput unchanged.
+
+**Model facts**
+- **Source & paper:** [Ultralytics/YOLO26@070ac3c](https://huggingface.co/Ultralytics/YOLO26/tree/070ac3c51435984d992ba92eb3f234daf4e4500d) · [arXiv 2606.03748](https://arxiv.org/abs/2606.03748)
+- **License:** AGPL-3.0-only, redistribution restricted, downloadable
+- **Variants & calibration:** `w8a8`: INT8 weights and activations, histogram MSE on 20 `coco-2017-cal` images (changed). `w8a16`: INT8 weights, BF16 activations, no calibration. `w16a16`: BF16, no calibration.
+- **Surgery:** cuts the graph at the raw one-to-one Detect heads, so box decode and TopK run after the MLA in `BoxDecode`.
 
 ## Flow
 
@@ -355,25 +383,25 @@ flowchart TD
   dec -->|"boxes, classes, scores"| out["Boxes and class scores"]
 ```
 
-- Timing runs from the 720p frame through `BoxDecode YoloV26`. Accuracy maps frame corners to COCO boxes outside the timed path.
+- **Timing:** from the 720p frame through `BoxDecode YoloV26`. Accuracy maps frame corners to COCO boxes outside the timed path.
 
-| Build | Compile | Performance | Accuracy | Reference | Compile time | Benchmark time | Runner |
+| Build | Compile | Performance | Accuracy | FP32 reference | Compile time (CI) | Benchmark time (CI) | Runner |
 |---|---|---|---|---|---|---|---|
-| w8a8 | passed | passed, 966.4 fps (+0.2%) | passed, coco_map 0.383 (+0.002) | 0.409 FP32 baseline | 19 min | 6 min + 24 min | default, spot |
-| w8a16 | reused | reused, 610.2 fps | reused, coco_map 0.386 | 0.409 FP32 baseline | reused | reused | default, spot |
-| w16a16 | reused | reused, 315.5 fps | reused, coco_map 0.403 | 0.409 FP32 baseline | reused | reused | default, spot |
+| w8a8 | passed | passed, 966.4 fps (+0.2%) | passed, coco_map 0.383 (+0.002) | 0.409 | 19 min | 6 min + 24 min | default, spot |
+| w8a16 | reused | reused, 610.2 fps | reused, coco_map 0.386 | 0.409 | reused | reused | default, spot |
+| w16a16 | reused | reused, 315.5 fps | reused, coco_map 0.403 | 0.409 | reused | reused | default, spot |
 
-**Optimization:** all model layers run on MLA, surgery and `w8a8` calibration match `sima-compile-model`, and 966.4 fps / 0.383 mAP (within 6.4% of 0.409 FP32 baseline) is expected for INT8 with no further cheap gain.
+**Optimization:** all model layers run on the MLA, and the surgery and calibration match `sima-compile-model`. `w8a8` stays within 6.4% of FP32, which is expected for INT8, and no cheap gain remains.
 Local: w8a8 on a Modalix DevKit (fresh run, MLA 1 GHz, CPU 1.4 GHz, commit 0123abc): 964.9 fps, coco_map 0.383
-Results from commit 0123abc.
+Results from commit 0123abc. FP32 reference from the [GPU Reference Accuracy run](https://github.com/sima-neat/models/actions/runs/123456789).
 
 ## Verification
-- [x] **Impact and infra** - Only yolo26n `w8a8` compile, performance, and accuracy rerun. Infrastructure untouched. No `develop` to `main` blocker.
+- [x] **Impact and infra** - yolo26n `w8a8` compile, performance, and accuracy rerun. The diff holds only files under `models/yolo26n/`.
 - [x] **Host and CI tests** - Ruff lint and format, `python -m pytest`, and `model-registry validate models/yolo26n` passed.
 - [ ] **UI and README** - N/A (no name, text, reference score, or browser code changed).
-- [x] **Code and references** - Checked `coding-style.md` and `compile.md`. Only `calibration_samples` changed.
-- [x] **Compile and optimization** - `w8a8` compiled, `verify-artifact` and compile tests passed, compile log confirms full MLA placement.
-- [x] **Benchmarks and FP32 baseline** - Fresh DevKit `w8a8` performance and accuracy passed against GPU CI FP32 baseline 0.409 ([Reference Accuracy run](https://github.com/sima-neat/models/actions/runs/123456789)).
+- [x] **Code and references** - The recipe follows `compile.md` and `calibration.md`, and the graph topology is unchanged.
+- [x] **Compile and optimization** - `w8a8` compiled, `verify-artifact` and its compile tests passed, and the compile log lists no CPU fallback.
+- [x] **Benchmarks and FP32 baseline** - A fresh DevKit run of `w8a8` reproduced the CI scores, and accuracy passed the 8% check against FP32.
 - [x] **Self-review and lessons** - Fresh `models-review-pr` cleared, no new skill lesson needed.
 
 ## Not verified
@@ -382,8 +410,8 @@ No second DevKit was tested.
 <details>
 <summary>Details: yolo26n recipe change</summary>
 
-- **Compile:** `w8a8` now calibrates on 20 `coco-2017-cal` images (was 10). `w8a16` and `w16a16` are unchanged.
-- **Accuracy:** COCO 2017 val, judged against existing GPU CI FP32 baseline 0.409 ([Reference Accuracy run](https://github.com/sima-neat/models/actions/runs/123456789)).
+- **Accuracy:** COCO 2017 val, 5,000 images, judged against the reviewed baseline.
+- **Builds:** every push
 
 </details>
 
@@ -402,11 +430,6 @@ Refs #<issue>
 
 ## Writing
 
-- **Start with the banners and 3 to 4 summary bullets.** Apply [Top banners](#top-banners), then
-  open `## Executive summary` with why the change is needed, what changed, and the key outcome.
-- **Show the flow visually and collapse reference detail.** Draw `## Flow` for every non-trivial
-  change, keep `## Verification` concrete, and move provenance, full recipes, and file
-  inventories inside `<details>` so the visible page fits on one screen.
 - **A `What changed` line says what is different and why.** A reader who has not opened the
   diff knows from it what was added, changed, or removed, what was there before, and the
   reason. Naming the file and its topic is not enough:
@@ -415,21 +438,10 @@ Refs #<issue>
     holds a `NOTICE` file. No test checks this, so an author has to read it there."
 
   Files that only link to or repeat a change share one line that says so.
-- **The table has one row per variant**, with that variant's own performance and accuracy. A
-  value never stands for several variants.
-- **Keep only what the reviewer needs to judge the change:** what changed, what it measured,
-  what reran, and what can break. For a change to an existing model, a field line that did not
-  change is left out of `Details`. A new model gets every line.
-- **Leave out the rest.** How the work went, what was tried, failures on earlier commits,
-  investigations of other issues, and anything the diff already shows stay in commit messages
-  or issue comments. Commands, file hashes, and tool versions stay out, because the repository
-  already pins them.
+- **Leave unchanged fields out of `Details`** when the change is to an existing model. A new model
+  gets every line.
 - **A Tests row names the behaviors its file covers in one short sentence.** The test names
   hold the inputs, edge cases, and messages. Give a threshold only when the reviewer must
   judge it.
-- **State each fact once.** A fact in `Executive summary` does not come back in `Details` or
-  `Not verified`.
 - **Use the model README's name for each thing** and keep it the same in every section. Give a
   number with its unit, and a link with a short label where a bare URL or hash would run long.
-- **Follow the [language rules](../../references/writing-docs.md#language):** full sentences,
-  the condition first, active voice, and the plain word.
