@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import tarfile
 from collections.abc import Callable
 from pathlib import Path
@@ -44,6 +45,33 @@ def test_each_component_quantizes_to_bf16_without_calibration(
     assert (
         calls["audit"]["output_kernel"] == {"text_encoder": "cast_transform", "image_model": "pass_through"}[component]
     )
+
+
+@pytest.mark.parametrize(("environment", "threads"), [(None, "1"), ("4", "4")])
+def test_the_mla_simulator_runs_on_one_thread_unless_the_environment_sets_a_count(
+    environment: str | None,
+    threads: str,
+    load_script: Callable[[str], ModuleType],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    # One thread per CPU used up the memory of a 16-CPU, 32 GiB machine.
+    recipe = load_script("compile")
+    monkeypatch.setenv("SIMA_MLA_SIM_PARALLEL", environment or "")
+    if environment is None:
+        monkeypatch.delenv("SIMA_MLA_SIM_PARALLEL")
+    seen = []
+
+    quantized = SimpleNamespace(compile=lambda **_: seen.append(os.environ["SIMA_MLA_SIM_PARALLEL"]))
+    monkeypatch.setattr(recipe, "onnx_source", lambda *_, **options: options)
+    monkeypatch.setattr(recipe, "load_model", lambda *_, **__: SimpleNamespace(quantize=lambda **_: quantized))
+    monkeypatch.setattr(recipe, "quantization_config", lambda _: None)
+    monkeypatch.setattr(recipe, "find_one_mpk", lambda directory: directory)
+    monkeypatch.setattr(recipe, "audit_float32_single_mla_mpk", lambda *_, **__: None)
+
+    recipe.compile_component("image_model", tmp_path / "graph.onnx", "w16a16", tmp_path)
+
+    assert seen == [threads]
 
 
 def test_position_encoding_keeps_normalized_coordinates_at_the_reduced_grid(

@@ -7,6 +7,7 @@ See docs/getting-started.md for compile setup and docs/local-development.md to a
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 from typing import Any
 
@@ -92,6 +93,9 @@ def compile_component(component: str, graph: Path, profile_id: str, work: Path) 
         model_name=name,
         log_level=compiler_log_level(),
     )
+
+    # Every MLA simulator thread needs memory, and the simulator starts one per CPU unless this sets another count.
+    os.environ.setdefault("SIMA_MLA_SIM_PARALLEL", "1")
     quantized.compile(
         output_path=str(work / name),
         log_level=compiler_log_level(),
