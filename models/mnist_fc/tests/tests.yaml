@@ -13,8 +13,7 @@ accuracy:
         top1_accuracy: 0.9656
 performance:
   run_tests: true
-  expected:
-    w16a16:
-      throughput_fps: 3719.6
-    w8a8:
-      throughput_fps: 3724.4
+  expected: {}
+  pending:
+    w16a16: the benchmark input changed from a 720p frame to one 28x28 digit (#547); set the value from its first CI run
+    w8a8: the benchmark input changed from a 720p frame to one 28x28 digit (#547); set the value from its first CI run

@@ -43,6 +43,8 @@ host: baseline_accuracy.py → original FP32 model, equivalent preprocessing and
 ```
 
 - **Count one input as one sample.** For an image model, that is one 1280x720 RGB frame.
+  For a model of a small crop, such as one 28x28 handwritten digit, it is one crop: a whole frame
+  shrunk that far shows nothing the model was trained on. Name the cropping under `Not timed:`.
 - **Prefer Neat operations.** Use the class's native resize, crop, normalization and
   BoxDecode where supported. Use a CPU fallback only when a native operation is missing,
   or when a matched comparison on the same DevKit, package and inputs shows that moving

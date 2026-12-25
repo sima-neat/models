@@ -4,34 +4,32 @@
 
 ## Overview
 
-MNIST CNN recognizes a handwritten digit. It is the ONNX Model Zoo's small
-convolutional network, trained in CNTK on the MNIST dataset of handwritten
-digits. It takes one 28×28 grayscale image of a single digit, white on a black
-background, and returns one score for each of the ten digits, 0 to 9. Your
-application takes the highest score as the digit, or applies a softmax for
-probabilities. The model runs as one component.
+MNIST CNN recognizes one handwritten digit, 0 to 9, in an image cropped to that digit.
+Use it to read digits from forms, meter sheets, or a touch screen, or as a first
+small model to try on the board. It returns one score for each digit, and your
+application reports the highest. It does not find digits in a larger image, so
+crop each one first. It has no class for "not a digit", so any image gets one.
 
 ## Inputs
 
-One input, `Input3`: a 28×28×1 (height, width, channel) grayscale digit image with values from 0 to 1.
+One input, `Input3`: a 28×28×1 (height, width, channel) grayscale image of one digit, white on black, with values from 0 to 1.
 
 Preprocessing:
 
-1. Crop the digit.
-2. Convert it to grayscale, with the digit white on a black background as in MNIST.
-3. Resize it to 28×28.
-4. Divide the pixel values by 255; the model applies no other normalization.
+1. Crop a square around one digit, with a margin of about a fifth of the digit's height on each side.
+2. Convert the crop to grayscale.
+3. Invert it if the digit is darker than its background.
+4. Resize it to 28×28, averaging the pixels it merges.
+5. Divide by 255.
 
 ## Outputs
 
-One output, `Plus214_Output_0`, with 10 digit scores before a softmax.
+One output, `Plus214_Output_0`, with one score for each of the 10 digits.
 
 Postprocessing:
 
-1. Take the index of the highest score as the digit.
-2. Apply a softmax to the scores when the application needs a confidence.
-
-Score index i is the digit i, from 0 to 9.
+1. Take the index of the highest score. Index i is the digit i.
+2. Apply softmax only if you need a probability.
 
 ## Building applications
 

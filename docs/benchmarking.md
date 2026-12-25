@@ -270,7 +270,10 @@ These environment variables set the locations:
 
 `NVME_MOUNT`, by default `/media/nvme`, moves `DATASET_CACHE` and `DATASET_LOCK` together.
 
-A new image benchmark starts from one 1280×720 RGB frame and repeats it. The script
+A new image benchmark starts from one 1280×720 RGB frame and repeats it. The one exception
+is a model of a small crop, such as MNIST CNN: a whole frame shrunk to 28×28 shows no digit,
+so it repeats one 28×28 test digit, names cropping under `Not timed:` and sets
+`input_max_width` and `input_max_height` to the crop. For every other image model, the script
 prepares and submits the frame as follows.
 
 1. The script picks one image from the dataset's validation split with

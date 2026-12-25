@@ -3,11 +3,14 @@ compile:
 accuracy:
   run_tests: true
   expected:
+    w16a16:
+      mnist-default:
+        top1_accuracy: 0.9892
     w8a8:
       mnist-default:
         top1_accuracy: 0.9888
 performance:
   run_tests: true
-  expected:
-    w8a8:
-      throughput_fps: 3821.2
+  expected: {}
+  pending:
+    w8a8: the benchmark input changed from a 720p frame to one 28x28 digit (#547); set the value from its first CI run

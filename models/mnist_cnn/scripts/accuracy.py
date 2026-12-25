@@ -1,80 +1,93 @@
-"""Measure MNIST CNN top-1 accuracy on the 10,000 MNIST test digits with its MPK on a Modalix board."""
+"""Measure MNIST CNN top-1 accuracy on the MNIST test digits with its MPK on a Modalix board.
+
+See docs/getting-started.md for DevKit setup and commands.
+
+Every one of the 10,000 test digits is one sample. They are already 28x28, white on black, so the CPU leaves them
+unchanged and Neat scales them to 0-1. A digit counts when its highest score is its label.
+"""
 
 from __future__ import annotations
 
-import argparse
-import json
-import sys
 import time
+from collections.abc import Sequence
 from pathlib import Path
 
-import model_report
 import numpy as np
-import pyneat
-from calibration import CLASSES, preprocess, read_split
+from calibration import read_split
+from model_inputs import subset
+from model_inputs.package import model_package
+from model_report.accuracy import RunnerQueue, log_progress, parse_accuracy_args, parse_mpk, save_accuracy_report
+
+# Host scoring can load without the DevKit runtime.
+try:
+    import pyneat
+    from inference import MnistCnn
+except ModuleNotFoundError as error:
+    if error.name != "pyneat" or __name__ == "__main__":
+        raise
 
 SPLIT = "test"
+# Digits on the board at once. At the bound, the oldest result is pulled before the next push.
+QUEUE_DEPTH = 4
 
 
-def tensor_options() -> pyneat.ModelOptions:
-    options = pyneat.ModelOptions()
-    options.preprocess.kind = pyneat.InputKind.Tensor
-    # The script already scaled the digit to [0, 1]; Neat still quantizes and tessellates.
-    options.preprocess.resize.enable = pyneat.AutoFlag.Off
-    options.preprocess.color_convert.enable = pyneat.AutoFlag.Off
-    options.preprocess.normalize.enable = pyneat.AutoFlag.Off
-    return options
+def load_dataset(dataset: Path, limit: int | None) -> tuple[np.ndarray, np.ndarray, list[int], int]:
+    digits, labels = read_split(dataset, SPLIT)
+    selected = subset.sample(range(len(digits)), limit)
+
+    return digits, labels, selected, len(digits)
 
 
-def parse_mpks(values: list[str]) -> Path:
-    mpks = dict(value.split("=", 1) for value in values)
-    if set(mpks) != {"model"}:
-        raise SystemExit("--mpk must name exactly model=<path>")
-    return Path(mpks["model"])
+def score(predictions: Sequence[int], labels: np.ndarray, selected: Sequence[int]) -> dict[str, float]:
+    return {"top1_accuracy": float(np.mean(np.asarray(predictions) == labels[selected]))}
 
 
-def log(*values: object) -> None:
-    print(*values, file=sys.stderr, flush=True)
+def predict(model: MnistCnn, digits: np.ndarray, selected: Sequence[int]) -> tuple[list[int], float]:
+    def collect() -> None:
+        _, sample = queue.pull()
+        predictions.append(model.prediction(sample.tensors).digit)
+        log_progress(len(predictions), len(selected), started, every=1000)
+
+    options = pyneat.RunOptions()
+    options.queue_depth = QUEUE_DEPTH
+
+    predictions: list[int] = []
+    started = time.monotonic()
+    with RunnerQueue(model.model, options, timeout_ms=model.INFERENCE_TIMEOUT_MS) as queue:
+        for index in selected:
+            if queue.full:
+                collect()
+            queue.push(model.image_inputs(digits[index]), index)
+
+        queue.close_input()
+        while queue.in_flight:
+            collect()
+
+    return predictions, time.monotonic() - started
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mpk", action="append", required=True, help="model=<path>")
-    parser.add_argument("--dataset", required=True, help="mnist-default=<extracted directory>")
-    parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--limit", type=int, help="measure the first digits only (local runs only)")
-    args = parser.parse_args(argv)
-    dataset_id, dataset_dir = args.dataset.split("=", 1)
+    args = parse_accuracy_args(__doc__, argv)
+    mpk = parse_mpk(args.mpk)
 
-    images, labels = read_split(Path(dataset_dir), SPLIT)
-    count = min(args.limit, len(images)) if args.limit else len(images)
-    inputs = preprocess(images[:count])
+    digits, labels, selected, available = load_dataset(args.dataset_dir, args.limit)
 
-    model = pyneat.Model(str(parse_mpks(args.mpk)), tensor_options())
-    runner = None
-    correct = 0
-    started = time.monotonic()
-    for index in range(count):
-        tensor = pyneat.Tensor.from_numpy(inputs[index], copy=False, layout=pyneat.TensorLayout.HWC)
-        if runner is None:
-            runner = model.build([tensor])
-        logits = runner.run([tensor], timeout_ms=120000)[0].to_numpy(copy=False).reshape(-1)
-        if logits.shape != (CLASSES,) or not np.isfinite(logits).all():
-            raise ValueError(f"unexpected scores for test digit {index}: shape {logits.shape}")
-        correct += int(np.argmax(logits) == labels[index])
-        if index == 0 or (index + 1) % 2000 == 0 or index + 1 == count:
-            log(f"{index + 1}/{count} digits, {(time.monotonic() - started) / (index + 1) * 1000:.2f} ms/digit")
+    with (
+        model_package("mnist_cnn", {"model": mpk}) as model_package_dir,
+        MnistCnn(model_package_dir) as model,
+    ):
+        predictions, inference_seconds = predict(model, digits, selected)
 
-    report = model_report.from_accuracy({
-        dataset_id: {
-            "metrics": {"top1_accuracy": correct / count},
-            "split": SPLIT, "evaluated_samples": count, "available_samples": len(images),
-            "details": {"inference_seconds": round(time.monotonic() - started, 1)},
-        },
-    })
-    report.save(args.output)
-    measured = report.document["datasets"][dataset_id]["metrics"]
-    print(json.dumps({name: round(value, 4) for name, value in measured.items()}))
+    save_accuracy_report(
+        args.output,
+        args.dataset_id,
+        score(predictions, labels, selected),
+        split=SPLIT,
+        evaluated_samples=len(predictions),
+        available_samples=available,
+        details={"inference_seconds": round(inference_seconds, 1)},
+    )
+
     return 0
 
 

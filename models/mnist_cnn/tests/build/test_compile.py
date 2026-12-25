@@ -1,156 +1,108 @@
 from __future__ import annotations
 
-import io
 import sys
-import tarfile
 from collections.abc import Callable
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
 
 
-def test_compile_reads_each_declared_build_profile(load_script: Callable[[str], ModuleType]) -> None:
-    recipe = load_script("compile")
-    metadata = recipe._metadata()
-    profiles = [profile["id"] for profile in metadata["build_profiles"]]
-    assert profiles == ["w8a8"]
+def test_calibration_data_is_a_seeded_draw_of_scaled_training_digits(
+    tmp_path: Path, load_script: Callable[[str], ModuleType]
+) -> None:
+    calibration = load_script("calibration")
+    # Digit i is filled with the value 40 * i, which identifies it after scaling.
+    digits = np.repeat(np.arange(6, dtype=np.uint8) * 40, 28 * 28)
+    (tmp_path / "train-images-idx3-ubyte").write_bytes(bytes(16) + digits.tobytes())
+    (tmp_path / "train-labels-idx1-ubyte").write_bytes(bytes(8) + bytes(range(6)))
 
-    for profile_id in profiles:
-        variant = recipe._variant(metadata, profile_id)
-        assert variant["parameters"]["precision"] == profile_id
-        assert variant["parameters"]["input_shape"] == [1, 1, 28, 28]
-        if profile_id == "w8a8":
-            assert variant["parameters"]["calibration_samples"] == 500
+    samples = calibration.prepare_calibration_data(tmp_path, 4)
 
-
-def test_compile_rejects_an_undeclared_build_profile(load_script: Callable[[str], ModuleType]) -> None:
-    recipe = load_script("compile")
-
-    with pytest.raises(ValueError, match="exactly one build profile named 'w16a16'"):
-        recipe._variant(recipe._metadata(), "w16a16")
+    assert (samples.shape, samples.dtype) == ((4, 28, 28, 1), np.float32)
+    # The seed-0 draw of four from six; a fixed prefix would return 0, 1, 2, 3.
+    np.testing.assert_allclose(samples[:, 14, 14, 0] * 255 / 40, [3, 5, 0, 1], rtol=1e-6)
+    with pytest.raises(ValueError, match="calibration requires 7 digits, but .* has 6"):
+        calibration.prepare_calibration_data(tmp_path, 7)
 
 
-@pytest.mark.parametrize(("field", "value", "message"), [
-    ("precision", "w16a16", "only the declared Modalix INT8 variant"),
-    ("input_shape", [1, 1, 32, 32], "unsupported MNIST input shape"),
-])
-def test_compile_rejects_an_undeclared_precision_or_shape_before_compiling(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    load_script: Callable[[str], ModuleType],
-    field: str,
-    value: object,
-    message: str,
+def test_digits_without_a_label_each_are_rejected(tmp_path: Path, load_script: Callable[[str], ModuleType]) -> None:
+    (tmp_path / "t10k-images-idx3-ubyte").write_bytes(bytes(16 + 2 * 28 * 28))
+    (tmp_path / "t10k-labels-idx1-ubyte").write_bytes(bytes(8 + 3))
+
+    with pytest.raises(ValueError, match="2 digits and 3 labels"):
+        load_script("calibration").read_split(tmp_path, "test")
+
+
+INT8 = {
+    "calibration_method": "mse",
+    "activation_quantization_scheme": {"asymmetric": True, "per_channel": False, "bits": 8},
+    "weight_quantization_scheme": {"asymmetric": False, "per_channel": True, "bits": 8},
+}
+
+
+@pytest.mark.parametrize(("profile_id", "expected"), [("w8a8", INT8)])
+def test_each_declared_profile_quantizes_with_its_scheme(
+    monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType], profile_id: str, expected: dict
 ) -> None:
     recipe = load_script("compile")
-    metadata = recipe._metadata()
-    profile = metadata["build_profiles"][0]
-    profile["components"][0]["parameters"][field] = value
-    monkeypatch.setattr(recipe, "_metadata", lambda: metadata)
+    # The compiler's settings as plain data, so the configuration compares as a dictionary.
+    defines = SimpleNamespace(
+        QuantizationParams=dict,
+        CalibrationMethod=SimpleNamespace(from_str=lambda name: name),
+        SkipCalibration=lambda: "skip",
+        bfloat16_scheme=lambda: "bfloat16",
+        quantization_scheme=lambda **scheme: scheme,
+    )
+    monkeypatch.setitem(sys.modules, "afe.apis.defines", defines)
+    parameters = recipe.component_parameters(recipe.MODEL_DIR, profile_id, recipe.COMPONENT_ID)
 
-    with pytest.raises(ValueError, match=message):
-        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "model", profile["id"], None)
-    assert not (tmp_path / "model").exists()
+    config = recipe.quantization_config(parameters)
+
+    assert config == expected
+    # Calibration digits are read only for a scheme that calibrates.
+    assert ("calibration_samples" in parameters) is (config["calibration_method"] != "skip")
 
 
-def test_int8_requires_the_calibration_dataset(tmp_path: Path, load_script: Callable[[str], ModuleType]) -> None:
-    recipe = load_script("compile")
-
-    with pytest.raises(ValueError, match="requires --dataset"):
-        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "model", "w8a8", None)
-    assert not (tmp_path / "model").exists()
-
-
-def test_compile_main_rejects_an_invocation_named_otherwise(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    load_script: Callable[[str], ModuleType],
+def test_int8_build_requires_a_calibration_dataset_before_writing(
+    tmp_path: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
     recipe = load_script("compile")
-    source = tmp_path / "model.onnx"
-    source.touch()
-    monkeypatch.setattr(sys, "argv", [
-        "compile.py", "--model", str(source), "--output-dir", str(tmp_path / "out"),
-        "--build-profile", "w16a16", "--compile-invocation", "model",
-    ])
 
-    with pytest.raises(SystemExit) as stopped:
-        recipe.main()
+    with pytest.raises(ValueError, match="w8a8 requires --dataset"):
+        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "out", "w8a8", None)
 
-    assert stopped.value.code == 2
-    assert "a build profile compiles in one invocation named after it" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
 
 
-# calibration.py, the MNIST reader compile.py and accuracy.py share.
-
-
-def _idx(images: np.ndarray, labels: np.ndarray) -> tuple[bytes, bytes]:
-    image_header = np.array([0x803, len(images), 28, 28], dtype=">u4").tobytes()
-    label_header = np.array([0x801, len(labels)], dtype=">u4").tobytes()
-    return image_header + images.astype(np.uint8).tobytes(), label_header + labels.astype(np.uint8).tobytes()
-
-
-@pytest.fixture
-def calibration(load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch) -> ModuleType:
-    module = load_script("calibration")
-    # Small splits keep the fixtures tiny; the reader checks every count against SPLITS.
-    monkeypatch.setitem(module.SPLITS, "train", ("train-images-idx3-ubyte", "train-labels-idx1-ubyte", 6))
-    monkeypatch.setitem(module.SPLITS, "test", ("t10k-images-idx3-ubyte", "t10k-labels-idx1-ubyte", 4))
-    return module
-
-
-def _write(directory: Path, split: str, images: np.ndarray, labels: np.ndarray, calibration: ModuleType) -> None:
-    image_bytes, label_bytes = _idx(images, labels)
-    image_name, label_name, _ = calibration.SPLITS[split]
-    (directory / image_name).write_bytes(image_bytes)
-    (directory / label_name).write_bytes(label_bytes)
-
-
-def test_read_split_returns_images_and_labels_from_a_directory_or_the_archive(
-    calibration: ModuleType, tmp_path: Path
+def test_a_failed_audit_publishes_no_mpk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
 ) -> None:
-    images = np.arange(4 * 28 * 28).reshape(4, 28, 28) % 256
-    labels = np.array([7, 2, 1, 0])
-    _write(tmp_path, "test", images, labels, calibration)
+    recipe = load_script("compile")
+    monkeypatch.setattr(recipe, "prepare_calibration_data", MagicMock())
+    monkeypatch.setattr(recipe, "audit_float32_single_mla_mpk", MagicMock(side_effect=RuntimeError("invalid MPK")))
+    compile = recipe.load_model.return_value.quantize.return_value.compile
+    compile.side_effect = lambda output_path, log_level: (Path(output_path) / "w8a8_mpk.tar.gz").touch()
 
-    read_images, read_labels = calibration.read_split(tmp_path, "test")
-    np.testing.assert_array_equal(read_images, images)
-    np.testing.assert_array_equal(read_labels, labels)
+    with pytest.raises(RuntimeError, match="invalid MPK"):
+        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "out", "w8a8", tmp_path)
 
-    archive = tmp_path / "mnist.tgz"
-    with tarfile.open(archive, "w:gz") as tar:
-        for name in calibration.SPLITS["test"][:2]:
-            content = (tmp_path / name).read_bytes()
-            member = tarfile.TarInfo(name)
-            member.size = len(content)
-            tar.addfile(member, io.BytesIO(content))
-    np.testing.assert_array_equal(calibration.read_split(archive, "test")[1], labels)
+    assert not list((tmp_path / "out").rglob("*_mpk.tar.gz"))
 
 
-def test_read_split_rejects_a_wrong_count_or_label(calibration: ModuleType, tmp_path: Path) -> None:
-    _write(tmp_path, "test", np.zeros((3, 28, 28)), np.zeros(3), calibration)
-    with pytest.raises(ValueError, match="is not 4 28x28 MNIST images"):
-        calibration.read_split(tmp_path, "test")
-    _write(tmp_path, "test", np.zeros((4, 28, 28)), np.array([1, 2, 3, 10]), calibration)
-    with pytest.raises(ValueError, match="label outside 0-9"):
-        calibration.read_split(tmp_path, "test")
+def test_compiled_mpk_has_the_declared_interface(
+    compiled: Path, build_profile: str, load_script: Callable[[str], ModuleType]
+) -> None:
+    recipe = load_script("compile")
+    parameters = recipe.component_parameters(recipe.MODEL_DIR, build_profile, recipe.COMPONENT_ID)
+    archive = recipe.find_one_mpk(compiled / recipe.COMPONENT_ID)
 
-
-def test_preprocessing_scales_to_unit_range_in_nhwc(calibration: ModuleType) -> None:
-    result = calibration.preprocess(np.array([[[0, 255] * 14] * 28], dtype=np.uint8))
-    assert result.shape == (1, 28, 28, 1) and result.dtype == np.float32
-    assert (result.min(), result.max()) == (0.0, 1.0)
-
-
-def test_calibration_takes_the_first_training_images(calibration: ModuleType, tmp_path: Path) -> None:
-    images = np.stack([np.full((28, 28), value) for value in range(6)])
-    _write(tmp_path, "train", images, np.arange(6), calibration)
-
-    samples = calibration.calibration_samples(tmp_path, 3)
-    assert samples.shape == (3, 28, 28, 1)
-    np.testing.assert_allclose(samples[:, 0, 0, 0], np.arange(3) / 255, rtol=1e-6)
-    with pytest.raises(ValueError, match="calibration requires 7 images"):
-        calibration.calibration_samples(tmp_path, 7)
+    output_kernel = "dequantization_transform" if parameters["precision"] == "w8a8" else "cast_transform"
+    recipe.audit_float32_single_mla_mpk(
+        archive,
+        {parameters["input_name"]: parameters["input_shape"]},
+        [(1, recipe.CLASSES)],
+        output_kernel=output_kernel,
+    )

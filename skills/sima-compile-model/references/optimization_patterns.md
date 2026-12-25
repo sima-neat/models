@@ -73,12 +73,15 @@ Choose a rewrite by the computation it preserves.
 ## `flattened-feature-projection`
 
 - **Match:** A speech encoder flattens the channels and frequency bins of each
-  frame and applies the same linear projection to every frame.
+  frame and applies the same linear projection to every frame. Or a classifier
+  flattens a whole fixed-size image `[batch, C, H, W]` into its first linear layer.
 - **Rewrite:** For input `[batch, C, time, F]` and flattened index `c * F + f`,
   reshape the linear weights from `[out, C * F]` to `[out, C, 1, F]`. Apply a
   convolution with the original bias, unit stride and no padding. Its kernel
   spans the frequency axis. Remove the singleton frequency axis and transpose
-  the result to `[batch, time, out]`.
+  the result to `[batch, time, out]`. For a whole image, reshape the weights to
+  `[out, C, H, W]`, so the kernel covers the image, and turn the linear layers
+  after it into 1x1 convolutions. MNIST FC becomes three convolutions this way.
 - **Guards:** Check the flatten order with distinct values in each channel and
   bin. If the index is `f * C + c`, reshape the weights to `[out, F, C]` and
   transpose the last two axes before adding the singleton axis. Keep the
