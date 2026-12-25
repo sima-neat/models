@@ -70,11 +70,13 @@ class _Runner:
         self.closed = False
 
     def run(self, tensors, timeout_ms):
-        assert not self.closed
-        return [_Tensor(self.predict(*(tensor.value for tensor in tensors)))]
+        # Like Neat's runner, this returns the oldest result, which another caller may have queued.
+        self.push(tensors)
+        return self.queued.popleft()
 
     def push(self, tensors) -> bool:
-        self.queued.append(self.run(tensors, 0))
+        assert not self.closed
+        self.queued.append([_Tensor(self.predict(*(tensor.value for tensor in tensors)))])
         return True
 
     def pull(self, timeout_ms):
@@ -287,12 +289,25 @@ def test_throughput_counts_only_complete_audio_in_the_measured_cycles(load_scrip
     monkeypatch.setattr(performance, "MIN_DURATION_S", 1)
     monkeypatch.setattr(performance, "MEASURED_SENTENCES", 3)
 
-    result = performance.measure_throughput(SimpleNamespace(SAMPLE_RATE_HZ=10), [[1], [2]])
+    result = performance.measure_throughput(SimpleNamespace(SAMPLE_RATE_HZ=10, close=Mock()), [[1], [2]])
 
     assert (result.sentences, result.audio_seconds, result.seconds) == (4, 1.0, 2)
     assert result.telemetry is monitor.stop.return_value
     monitor.start.assert_called_once()
     monitor.stop.assert_called_once()
+
+
+def test_component_inputs_ignore_steps_the_throughput_pass_left_queued(tts, load_script, monkeypatch) -> None:
+    performance = load_script("performance")
+    monkeypatch.setattr(performance.pyneat, "TelemetryMonitor", Mock, raising=False)
+    monkeypatch.setattr(performance, "MIN_DURATION_S", 0)
+    monkeypatch.setattr(performance, "MEASURED_SENTENCES", 1)
+    prompts = [[2, 5, 3], [4, 1], [7, 7, 7, 7]]
+    expected = performance.component_inputs(tts, prompts[1])["vocoder"][0].value
+
+    performance.measure_throughput(tts, prompts)
+
+    np.testing.assert_array_equal(performance.component_inputs(tts, prompts[1])["vocoder"][0].value, expected)
 
 
 def test_each_component_is_measured_on_one_sentences_real_inputs(tts, load_script, monkeypatch) -> None:

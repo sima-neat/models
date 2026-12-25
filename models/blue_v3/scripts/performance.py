@@ -119,7 +119,8 @@ def overlapped_audio(tts: BlueV3, prompts: list[list[int]]) -> Iterator[int]:
 def measure_throughput(tts: BlueV3, prompts: list[list[int]]) -> Throughput:
     """Count finished sentences and their valid audio over whole prompt cycles, after one cycle."""
     monitor = pyneat.TelemetryMonitor()
-    with closing(overlapped_audio(tts, prompts)) as audio:
+    # Stopping leaves steps in the estimator's queue, so whatever runs next needs new runners.
+    with closing(tts), closing(overlapped_audio(tts, prompts)) as audio:
         for _ in prompts:
             next(audio)
 
