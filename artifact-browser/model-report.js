@@ -31,10 +31,14 @@ const TELEMETRY_METRICS = {
   peak_linux_memory_mib: ["linux_memory_used_mib", "maximum"],
 };
 
-// The customer view leaves the board's Linux memory out of a performance report: every process on the board
-// uses it, so it describes the board, not the model.
-export const CUSTOMER_HIDDEN_METRICS = ["avg_linux_memory_mib", "peak_linux_memory_mib"];
-// The Sentinel reading behind those metrics.
+// The readings the customer view leaves out of a performance report: MLA power, because customers see only total
+// SoC and SoM power, SoM temperature, and the board's Linux memory, which every process on the board uses. The SoM
+// rails stay, because the page adds up SoC power from them.
+export const CUSTOMER_HIDDEN_METRICS = [
+  "avg_mla_power_watts", "peak_mla_power_watts", "avg_board_temperature_c", "peak_board_temperature_c",
+  "avg_linux_memory_mib", "peak_linux_memory_mib",
+];
+// The Sentinel readings behind those metrics.
 const CUSTOMER_HIDDEN_TELEMETRY = [...new Set(CUSTOMER_HIDDEN_METRICS.map((key) => TELEMETRY_METRICS[key][0]))];
 
 function withoutKeys(record, keys) {
@@ -55,7 +59,7 @@ function customerWorkload(workload) {
 }
 
 // A performance report as the customer view may show it. Every reader of the page receives this report, so
-// the Memory card and the CSV leave the same readings out.
+// the cards and the CSV leave the same readings out.
 export function customerPerformanceReport(report) {
   const components = Object.entries(report.components || {}).map(([id, component]) => [id, customerReadings(component)]);
   return {
@@ -168,9 +172,19 @@ function performanceReadings(report) {
   };
 }
 
+// The sum of the MLA stages' latency_us (mla-rt tile.lat) in ms, and batch / that sum in inferences/s.
+function mlaOnlyLatency(stageStats, batch) {
+  const stages = stageStats?.status === "ok" ? stageStats.stages : [];
+  if (!stages.length || !stages.every((stage) => stage.latency_us > 0)) return null;
+  const ms = stages.reduce((total, stage) => total + stage.latency_us, 0) / 1000;
+  return { ms, inferencesPerSecond: batch > 0 ? (batch * 1000) / ms : null };
+}
+
 // A performance report measures the whole model, however many components it runs, and records each
-// component's layer timings and execution plan. The registry stores the report as PostgreSQL jsonb, which
-// reorders its keys, so `order` gives the component IDs in the order the model runs them.
+// component's layer timings and execution plan. A model of several components also measures each one alone,
+// beside the whole model; independent components (scope: components) have only their own readings. The registry
+// stores the report as PostgreSQL jsonb, which reorders its keys, so `order` gives the component IDs in the order
+// the model runs them.
 export function readPerformance(benchmarkRun, order = []) {
   return read(benchmarkRun, "performance", ({ run, report }) => {
     return {
@@ -180,15 +194,18 @@ export function readPerformance(benchmarkRun, order = []) {
       generation: report.generation || null,
       workloads: generationWorkloads(report.generation),
       timestamp: run?.finished_at || run?.created_at || null,
+      // The MLA clock, CPU clock, and SoM memory the result ran at. A result from before results recorded them has none.
+      devkit: report.devkit || null,
       modelId: run?.metadata?.model_id,
       buildProfileId: run?.metadata?.build_profile_id,
       components: inRunOrder(Object.entries(report.components || {}), order).map(([id, component]) => ({
         id,
-        ...(report.scope === "components" ? performanceReadings(component) : {}),
+        ...(report.scope === "components" || component?.metrics ? performanceReadings(component) : {}),
         layerAnalysis: analyzeLayers(component?.mla_layer_stats?.layers),
         mlaStageStats: component?.mla_stage_stats || null,
         // Inferences in each MLA run, which Core's execution plan records for every model.
         batch: component?.execution_plan?.model?.batch,
+        mlaOnlyLatency: mlaOnlyLatency(component?.mla_stage_stats, component?.execution_plan?.model?.batch),
         executionGraph: executionGraph(component?.execution_plan),
       })),
     };
@@ -231,6 +248,9 @@ function quantText(value, format) {
   return Number.isFinite(value) ? format(value) : "—";
 }
 
+// Core's execution plan writes the DSP as EV74 and the CPU as A65, and stored reports keep those names.
+const PROCESSORS = new Map([["EV74", "DSP"], ["A65", "CPU"]]);
+
 // The steps the benchmarked Model ran, in order, and the tensors on each connection, read from the
 // Core execution plan the performance script records. Input and Output are the graph's ends; the MLA
 // step is the compiled model. Another plan schema shows no graph.
@@ -239,7 +259,10 @@ export function executionGraph(plan) {
     || !Array.isArray(plan.nodes) || !Array.isArray(plan.edges)) return null;
   const steps = plan.nodes.map((node) => (["Input", "Output"].includes(node.kind)
     ? { name: node.kind, runsOn: null }
-    : { name: node.runs_on === "MLA" ? "Compiled Model" : String(node.kind), runsOn: String(node.runs_on) }));
+    : {
+      name: node.runs_on === "MLA" ? "Compiled Model" : String(node.kind),
+      runsOn: PROCESSORS.get(node.runs_on) ?? String(node.runs_on),
+    }));
   const names = new Map(plan.nodes.map((node, index) => [node.id, steps[index].name]));
   const tensors = plan.edges.flatMap((edge) => (Array.isArray(edge.tensors) ? edge.tensors : []).map((tensor, index) => ({
     connection: index === 0 ? `${names.get(edge.from) ?? edge.from} → ${names.get(edge.to) ?? edge.to}` : "",

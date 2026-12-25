@@ -1,45 +1,56 @@
-"""Publish DINOv3 ViT-L/16 from the pinned timm checkpoint as the weights.pth surgery.py rebuilds the encoder from,
-and as reference.onnx, timm's own forward pass at 1x3x224x224.
+"""Export DINOv3 ViT-L/16 from its pinned timm checkpoint with surgery.py and check it against timm.
 
-Conversion changes no computation. weights.pth holds timm's state dict and, as its own entry, the rotary sines and
-cosines of the 14x14 patch grid of a 224x224 image, which timm computes from the input shape. reference.onnx is timm's
-DINOv3 with exact GELU, folded with onnxsim, returning the final-norm class token and the 196 patch tokens without
-the 4 register tokens, as Meta's DINOv3 returns them. Numerical fidelity compares each build against it.
+See docs/getting-started.md for conversion setup and commands.
 """
 
-import argparse
-import json
+import shutil
+import tempfile
 from pathlib import Path
 
-import numpy as np
-import onnx
-from model_registry.conversion import conversion_outputs
-from model_registry.fetch import Fetcher
-from model_registry.model import load_and_validate_model
+from model_utils.convert import fetch_source, parse_arguments
+from surgery import HIDDEN_SIZE, IMAGE_SIZE, INPUTS, OUTPUTS, REGISTERS, prepare_model
+from utils.convert_helpers import compare_graph_with_timm, validate_config
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
-
 ARCHITECTURE = "vit_large_patch16_dinov3"
 SOURCE = ("file_set", "model.safetensors", ["model.safetensors", "config.json", "LICENSE.md"])
-IMAGE_SIZE = 224
-PATCH_SIZE = 16
-PATCHES = (IMAGE_SIZE // PATCH_SIZE) ** 2
-HIDDEN_SIZE = 1024
-HEAD_SIZE = 64
-REGISTERS = 4
-INTERFACE = {
-    "pixel_values": [1, 3, IMAGE_SIZE, IMAGE_SIZE],
-    "class_embedding": [1, HIDDEN_SIZE],
-    "patch_embeddings": [1, PATCHES, HIDDEN_SIZE],
-}
-OUTPUTS = ("class_embedding", "patch_embeddings")
-OPSET = 17
-# The weights.pth entry with timm's rotary embedding of the 14x14 grid: [196, 2 * head size], sines then cosines.
-ROTARY_EMBEDDING = "rope.embedding"
+# Standard-normal inputs the export is compared with timm on.
 SEEDS = range(123, 127)
-# ONNX Runtime and PyTorch order their float32 sums differently, which moves a few output values by up to about 5e-4;
-# nothing else may differ.
-TOLERANCE = 1e-3
+# The export's least cosine with timm's DINOv3 per output on the seeded inputs, just under the 0.9999595 the patch
+# embeddings measured: the tanh form is not exact GELU.
+MIN_COSINE = 0.99995
+
+
+def convert(checkpoint, output_dir):
+    import torch
+
+    validate_config(checkpoint.parent, ARCHITECTURE, HIDDEN_SIZE)
+    output_dir.mkdir(parents=True, exist_ok=False)
+    output_graph = output_dir / "model.onnx"
+
+    torch.set_num_threads(4)
+
+    with tempfile.TemporaryDirectory(prefix=f"{output_dir.name}-", dir=output_dir.parent) as temporary:
+        reference = embedding_model(load_model(checkpoint))
+
+        graph = prepare_model(checkpoint, Path(temporary))
+        similarity = compare_graph_with_timm(
+            reference,
+            graph,
+            seeds=SEEDS,
+            min_cosine=MIN_COSINE,
+            inputs=INPUTS,
+            outputs=OUTPUTS,
+        )
+
+        # Only a graph that passed the check reaches the output directory.
+        shutil.move(graph, output_graph)
+
+    print(
+        f"timm check passed on {len(SEEDS)} synthetic inputs, least cosine similarity {similarity:.6f}: {output_graph}"
+    )
+
+    return output_graph
 
 
 def validate_source(source):
@@ -48,47 +59,7 @@ def validate_source(source):
         raise ValueError(f"Expected the Hugging Face file set {SOURCE}, model.yaml declares {declared}")
 
 
-def validate_config(directory):
-    config = json.loads((directory / "config.json").read_text(encoding="utf-8"))
-    declared = (config.get("architecture"), config.get("num_features"))
-    if declared != (ARCHITECTURE, HIDDEN_SIZE):
-        raise ValueError(f"config.json declares {declared}, expected {(ARCHITECTURE, HIDDEN_SIZE)}")
-
-
-def validate_export(path):
-    model = onnx.load(path, load_external_data=False)
-    onnx.checker.check_model(model)
-    if [item.version for item in model.opset_import if not item.domain] != [OPSET]:
-        raise ValueError(f"The export requires opset {OPSET}")
-    values = [*model.graph.input, *model.graph.output]
-    if [value.name for value in values] != list(INTERFACE):
-        raise ValueError(f"Expected the input and outputs {list(INTERFACE)}")
-    for value in values:
-        tensor = value.type.tensor_type
-        shape = [d.dim_value for d in tensor.shape.dim]
-        if tensor.elem_type != onnx.TensorProto.FLOAT or shape != INTERFACE[value.name]:
-            raise ValueError(f"Unexpected dtype or shape for {value.name}")
-    if any(tensor.data_location == onnx.TensorProto.EXTERNAL for tensor in model.graph.initializer):
-        raise ValueError("This conversion workflow requires one self-contained ONNX file")
-
-
-def compare_outputs(expected, actual):
-    for name, want, got in zip(OUTPUTS, expected, actual, strict=True):
-        if list(got.shape) != INTERFACE[name] or not np.isfinite(got).all():
-            raise ValueError(f"{name} has shape {list(got.shape)} or non-finite values")
-        np.testing.assert_allclose(got, want, rtol=0, atol=TOLERANCE, err_msg=name)
-
-
-def fold_constants(path):
-    from onnxsim import simplify
-
-    model, valid = simplify(onnx.load(path), perform_optimization=False)
-    if not valid:
-        raise RuntimeError("onnxsim could not validate the folded export")
-    onnx.save(model, path)
-
-
-def load_dinov3(checkpoint):
+def load_model(checkpoint):
     import timm
     import torch
     from safetensors.torch import load_file
@@ -104,20 +75,7 @@ def load_dinov3(checkpoint):
     return model.to(torch.float32).eval()
 
 
-def save_weights(dinov3, path):
-    """Write timm's state dict with the rotary embedding of the 224x224 input as its own entry."""
-    import torch
-
-    with torch.inference_mode():
-        rotary = dinov3.rope.get_embed()
-    if list(rotary.shape) != [PATCHES, 2 * HEAD_SIZE]:
-        raise ValueError(f"timm's rotary embedding has shape {list(rotary.shape)}, not one row per patch")
-    torch.save({**dinov3.state_dict(), ROTARY_EMBEDDING: rotary.clone()}, path)
-    print(f"Wrote {path}")
-
-
 def embedding_model(dinov3):
-    """timm's DINOv3 returning the package outputs: the final-norm class token and the patch tokens."""
     from torch import nn
 
     prefix = dinov3.num_prefix_tokens
@@ -134,60 +92,10 @@ def embedding_model(dinov3):
     return Embeddings().eval()
 
 
-def synthetic_pixels(seed):
-    return np.random.RandomState(seed).standard_normal(INTERFACE["pixel_values"]).astype(np.float32)
-
-
-def export_reference(dinov3, path):
-    """Export timm's forward pass, fold it and require ONNX Runtime to reproduce timm on seeded inputs."""
-    import onnxruntime as ort
-    import torch
-
-    model = embedding_model(dinov3)
-    with torch.inference_mode():
-        torch.onnx.export(
-            model, (torch.from_numpy(synthetic_pixels(SEEDS.start)),), str(path), input_names=["pixel_values"],
-            output_names=list(OUTPUTS), opset_version=OPSET, dynamo=False,
-        )
-    fold_constants(path)
-    validate_export(path)
-
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 4
-    session = ort.InferenceSession(str(path), sess_options=options, providers=["CPUExecutionProvider"])
-    for seed in SEEDS:
-        pixels = synthetic_pixels(seed)
-        with torch.inference_mode():
-            expected = [output.numpy() for output in model(torch.from_numpy(pixels))]
-        compare_outputs(expected, session.run(list(OUTPUTS), {"pixel_values": pixels}))
-    print(f"timm/ONNX check passed within {TOLERANCE} on {len(SEEDS)} synthetic inputs: {path}")
-
-
-def convert(checkpoint, output_dir):
-    import torch
-
-    validate_config(checkpoint.parent)
-    output_dir.mkdir(parents=True, exist_ok=False)
-    weights, reference = (output_dir / name for name in conversion_outputs(MODEL_DIR))
-    torch.set_num_threads(4)
-    dinov3 = load_dinov3(checkpoint)
-    save_weights(dinov3, weights)
-    export_reference(dinov3, reference)
-    return weights, reference
-
-
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--conversion", default="default", help="conversion entry in model.yaml")
-    parser.add_argument("--output-dir", type=Path, required=True)
-    args = parser.parse_args()
-    conversions = load_and_validate_model(MODEL_DIR).get("conversion", {})
-    if args.conversion not in conversions:
-        parser.error(f"unknown conversion {args.conversion!r}; model.yaml declares: {', '.join(sorted(conversions))}")
-    source = conversions[args.conversion]["source"]
+    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
     validate_source(source)
-    path, *_ = Fetcher().fetch_source(source)
-    convert(path, args.output_dir.resolve())
+    convert(fetch_source(source), output_dir)
 
 
 if __name__ == "__main__":

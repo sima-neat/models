@@ -51,7 +51,7 @@ build_profiles:
     calibration_dataset: coco-2017-cal
     components:
       model:
-        parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 50}
+        parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
 
   w8a16:
     components:
@@ -59,13 +59,33 @@ build_profiles:
         parameters: {precision: w8a16}
 
 accuracy:
-  # The reference uses padded rectangular batches; accuracy.py runs a square 640x640 input.
+  # The published score uses padded rectangular batches. Both benchmarks here use square 640x640 inputs.
   datasets:
   - {id: coco-2017, variant: val, sha256: a40de1caf42b47c5a8976eb97efe3c83f3a41337c4d16d318eb15d65c293f2da, size_bytes: 898368520}
 
 performance: {}
 
 reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: coco-2017
+    split: val
+  conditions: FP32 ONNX Runtime, 5000 samples, 640x640 letterbox, best class per cell,
+    score at least 0.001, class-wise NMS IoU 0.7, top 300
+  metrics:
+    coco_map: 0.5215091185878983
+    coco_ap50: 0.6870218518512361
+    coco_ap75: 0.5673090565609743
+    coco_ap_small: 0.3479397441188019
+    coco_ap_medium: 0.5742212924645693
+    coco_ap_large: 0.6887442320371777
+    coco_ar1: 0.3834592019375374
+    coco_ar10: 0.6292850843026544
+    coco_ar100: 0.6741283038489013
+    coco_ar_small: 0.5000895292337222
+    coco_ar_medium: 0.7317675824222779
+    coco_ar_large: 0.8181093382667535
 - source: https://github.com/ultralytics/ultralytics/blob/f2d3aed634a5b0e4828024718d4a61ab2f83fb19/docs/en/models/yolov8.md
   dataset: {id: coco-2017, split: val}
   conditions: 640x640, NMS at IoU 0.7

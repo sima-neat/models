@@ -7,6 +7,9 @@ from types import ModuleType
 import numpy as np
 import onnx
 import pytest
+from model_registry.dependencies import onnx_opset_version
+
+OPSET = onnx_opset_version()
 
 
 @pytest.fixture
@@ -69,7 +72,7 @@ def test_descriptors_sample_bilinearly_between_cells(keypoints: ModuleType) -> N
 
     sampled = keypoints.sample_descriptors(halfway, dense)
 
-    np.testing.assert_allclose(sampled, [[2 ** -0.5, 2 ** -0.5]], atol=1e-3)
+    np.testing.assert_allclose(sampled, [[2**-0.5, 2**-0.5]], atol=1e-3)
 
 
 def test_preprocess_makes_a_640x480_grayscale_input(keypoints: ModuleType) -> None:
@@ -96,10 +99,12 @@ def test_fixed_onnx_interface(tmp_path: Path, case: str, converter: ModuleType) 
     names = list(interface)
     if case == "names":
         names[1] = "scores"
-    values = [helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape)
-              for name, shape in zip(names, interface.values())]
+    values = [
+        helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape)
+        for name, shape in zip(names, interface.values())
+    ]
     nodes = [helper.make_node("Identity", [names[0]], [name]) for name in names[1:]]
-    opset = 13 if case == "opset" else converter.OPSET
+    opset = OPSET + 1 if case == "opset" else OPSET
     model = helper.make_model(
         helper.make_graph(nodes, "fixture", values[:1], values[1:]), opset_imports=[helper.make_opsetid("", opset)]
     )
@@ -107,10 +112,10 @@ def test_fixed_onnx_interface(tmp_path: Path, case: str, converter: ModuleType) 
     onnx.save(model, path)
 
     if case == "valid":
-        converter.validate_export(path)
+        converter.validate_export(path, {converter.INPUT: converter.INPUT_SHAPE}, converter.OUTPUT_SHAPES)
     else:
         with pytest.raises(ValueError):
-            converter.validate_export(path)
+            converter.validate_export(path, {converter.INPUT: converter.INPUT_SHAPE}, converter.OUTPUT_SHAPES)
 
 
 def test_source_must_be_the_pinned_checkpoint(converter: ModuleType) -> None:
@@ -119,11 +124,14 @@ def test_source_must_be_the_pinned_checkpoint(converter: ModuleType) -> None:
         converter.validate_source({"uri": "hf://models/magic-leap-community/superpoint@rev/pytorch_model.bin"})
 
 
-def test_exported_heads_decode_to_the_transformers_keypoints(converter: ModuleType) -> None:
+def test_exported_heads_decode_to_the_transformers_keypoints(
+    converter: ModuleType, load_script: Callable[[str], ModuleType]
+) -> None:
     torch = pytest.importorskip("torch")
     transformers = pytest.importorskip("transformers")
+    surgery = load_script("surgery")
     torch.manual_seed(0)
-    model = transformers.SuperPointForKeypointDetection(transformers.SuperPointConfig(**converter.CONFIG)).eval()
+    model = transformers.SuperPointForKeypointDetection(transformers.SuperPointConfig(**surgery.CONFIG)).eval()
     # transformers' initialization scores nearly every pixel 1/65, where float rounding breaks NMS ties differently
     # in torch and NumPy. Larger weights give a confident head, like a trained one; compare keypoints above 1/65.
     with torch.no_grad():
@@ -131,7 +139,7 @@ def test_exported_heads_decode_to_the_transformers_keypoints(converter: ModuleTy
             if isinstance(layer, torch.nn.Conv2d):
                 torch.nn.init.normal_(layer.weight, 0, 3 / layer.weight[0].numel() ** 0.5)
     model.keypoint_decoder.keypoint_threshold = 0.02
-    heads = converter.build_heads(model)
+    heads = surgery.build_heads(model)
     image = converter.synthetic_image(converter.SEEDS.start)
 
     with torch.inference_mode():
@@ -142,4 +150,4 @@ def test_exported_heads_decode_to_the_transformers_keypoints(converter: ModuleTy
 
 
 def test_converted_model_has_the_declared_interface(converted: Path, converter: ModuleType) -> None:
-    converter.validate_export(converted)
+    converter.validate_export(converted, {converter.INPUT: converter.INPUT_SHAPE}, converter.OUTPUT_SHAPES)

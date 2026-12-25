@@ -1,0 +1,60 @@
+name: Vulcan Model Benchmark Batch
+
+# Calls vulcan-model-benchmarking.yml once per build of one batch (agents/references/ci-flow.md#matrix-batches).
+
+on:
+  workflow_call:
+    inputs:
+      builds:
+        description: One batch of the plan's benchmark matrix as JSON, {"include":[<entry>, ...]}
+        required: true
+        type: string
+      environment:
+        required: true
+        type: string
+      source_sha:
+        required: true
+        type: string
+      source_branch:
+        required: true
+        type: string
+      deployment_branch:
+        required: false
+        default: ""
+        type: string
+      vulcan_config:
+        required: false
+        default: ""
+        type: string
+      devkit_runner:
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    name: ${{ matrix.model_id }}/${{ matrix.compile_invocation_id }} (${{ matrix.build_profile_id }})
+    # The called workflow's jobs get at most what this job grants.
+    permissions:
+      actions: write
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(inputs.builds) }}
+    uses: ./.github/workflows/vulcan-model-benchmarking.yml
+    with:
+      environment: ${{ inputs.environment }}
+      source_sha: ${{ inputs.source_sha }}
+      source_branch: ${{ inputs.source_branch }}
+      deployment_branch: ${{ inputs.deployment_branch }}
+      model_id: ${{ matrix.model_id }}
+      build_profile_id: ${{ matrix.build_profile_id }}
+      compile_invocation_id: ${{ matrix.compile_invocation_id }}
+      stages: ${{ join(matrix.stages, ',') }}
+      vulcan_config: ${{ inputs.vulcan_config }}
+      devkit_runner: ${{ inputs.devkit_runner }}
+    secrets: inherit

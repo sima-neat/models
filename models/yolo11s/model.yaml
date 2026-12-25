@@ -51,7 +51,7 @@ build_profiles:
     calibration_dataset: coco-2017-cal
     components:
       model:
-        parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 50}
+        parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
 
   w8a16:
     components:
@@ -59,13 +59,33 @@ build_profiles:
         parameters: {precision: w8a16}
 
 accuracy:
-  # The reference uses padded rectangular batches; accuracy.py runs a square 640x640 input.
+  # The published score uses padded rectangular batches. Both benchmarks here use square 640x640 inputs.
   datasets:
   - {id: coco-2017, variant: val, sha256: a40de1caf42b47c5a8976eb97efe3c83f3a41337c4d16d318eb15d65c293f2da, size_bytes: 898368520}
 
 performance: {}
 
 reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: coco-2017
+    split: val
+  conditions: FP32 ONNX Runtime, 5000 samples, 640x640 letterbox, best class per cell,
+    score at least 0.001, class-wise NMS IoU 0.7, top 300
+  metrics:
+    coco_map: 0.46006837241051185
+    coco_ap50: 0.6259474435470587
+    coco_ap75: 0.49596949372119653
+    coco_ap_small: 0.2846399297194471
+    coco_ap_medium: 0.5052922742140115
+    coco_ap_large: 0.6299403177407089
+    coco_ar1: 0.34940048955004044
+    coco_ar10: 0.5709078120358535
+    coco_ar100: 0.6190857084990268
+    coco_ar_small: 0.4290792307780613
+    coco_ar_medium: 0.6751349551516194
+    coco_ar_large: 0.7766660122198794
 - source: https://huggingface.co/Ultralytics/YOLO11/blob/8b8ac7d1fae7468f85dbf89670dd66f41f485aab/README.md
   dataset: {id: coco-2017, split: val}
   conditions: 640x640, NMS at IoU 0.7

@@ -53,7 +53,7 @@ build_profiles:
     calibration_dataset: dota-v1-0-cal
     components:
       model:
-        parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 50}
+        parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
 
   # Disabled after YOLOv8n OBB w8a16 failed the Model Compiler 3.0.0.1 simulator check ("Check FAILED").
   # Re-enable each size once compilation and its accuracy/performance checks pass.
@@ -69,6 +69,17 @@ accuracy:
 performance: {}
 
 reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: dota-v1-0
+    split: val
+  conditions: FP32 ONNX Runtime, 458 samples, 1024x1024 windows every 824 pixels,
+    letterbox, multi-label scores above 0.01, probabilistic-IoU Fast-NMS at 0.7, top
+    300 per window, windows merged at IoU 0.3
+  metrics:
+    dota_obb_map50: 0.7760487028165362
+    dota_obb_map: 0.5169596372717382
 - source: https://github.com/ultralytics/ultralytics/blob/f2d3aed634a5b0e4828024718d4a61ab2f83fb19/docs/en/models/yolov8.md
   dataset: {id: dota-v1-0, split: test}
   conditions: 1024x1024, single-model multiscale, merged tiles scored by the DOTA evaluation server

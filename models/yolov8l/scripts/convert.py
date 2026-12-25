@@ -1,25 +1,51 @@
-"""Export YOLOv8l from its Ultralytics checkpoint and check ONNX against PyTorch."""
+"""Export YOLOv8l from its Ultralytics checkpoint and cut it at its raw Detect heads.
 
-import argparse
+See docs/getting-started.md for the conversion environment and command.
+"""
+
 import os
 import shutil
 import tempfile
 from pathlib import Path, PurePosixPath
 
 import numpy as np
-import onnx
-from model_registry.fetch import Fetcher
-from model_registry.model import load_and_validate_model
+from model_registry.dependencies import onnx_opset_version
+from model_utils.convert import fetch_source, parse_arguments
+from model_utils.onnx_graph import open_session, validate_export
+from surgery import IMAGE_SIZE, INPUT, INPUT_SHAPE, OUTPUTS, SOURCE_OUTPUT_SHAPES, prepare_model
+from utils.convert_helpers import compare_heads
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
 CHECKPOINT = "yolov8l.pt"
 EXPORTER = "8.4.0"
-IMAGE_SIZE = 640
-CLASS_COUNT = 80
-ANCHOR_COUNT = sum((IMAGE_SIZE // stride) ** 2 for stride in (8, 16, 32))
-INTERFACE = {"images": [1, 3, IMAGE_SIZE, IMAGE_SIZE], "output0": [1, 4 + CLASS_COUNT, ANCHOR_COUNT]}
+# Random images in [0, 1], and how far each raw head may be from PyTorch on them.
 SEEDS = range(123, 133)
+RTOL, ATOL = 1e-3, 1e-3
+
+
+def convert(source, output_dir):
+    import torch
+
+    output_dir.mkdir(parents=True, exist_ok=False)
+    output_graph = output_dir / "model.onnx"
+    torch.set_num_threads(4)
+
+    with tempfile.TemporaryDirectory(prefix="yolov8l-") as temporary:
+        work = Path(temporary)
+        detector = load_model(source, work)
+
+        export = export_model(detector)
+        validate_export(export, {INPUT: INPUT_SHAPE}, SOURCE_OUTPUT_SHAPES)
+
+        # compile.py compiles the graph cut at its raw heads, so that graph is the one checked and published.
+        cut_graph = prepare_model(export, work / "graphs")
+        compare_outputs(detector, cut_graph)
+        shutil.move(cut_graph, output_graph)
+
+    print(f"Synthetic-input PyTorch/ONNX head check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}: {output_graph}")
+
+    return output_graph
 
 
 def validate_source(source):
@@ -28,89 +54,59 @@ def validate_source(source):
         raise ValueError(f"Expected the checkpoint file {CHECKPOINT}, model.yaml declares {declared}")
 
 
-def validate_export(path):
-    model = onnx.load(path, load_external_data=False)
-    onnx.checker.check_model(model)
-    if [item.version for item in model.opset_import if not item.domain] != [12]:
-        raise ValueError("YOLOv8 export requires opset 12")
-    values = [*model.graph.input, *model.graph.output]
-    if [value.name for value in values] != list(INTERFACE):
-        raise ValueError("Expected input images and output output0")
-    for value in values:
-        tensor = value.type.tensor_type
-        shape = [d.dim_value for d in tensor.shape.dim]
-        if tensor.elem_type != onnx.TensorProto.FLOAT or shape != INTERFACE[value.name]:
-            raise ValueError(f"Unexpected dtype or shape for {value.name}")
-    if any(tensor.data_location == onnx.TensorProto.EXTERNAL for tensor in model.graph.initializer):
-        raise ValueError("This conversion workflow requires one self-contained ONNX file")
+def load_model(source, directory):
+    # Ultralytics must not install packages or reach the network, and keeps its settings here.
+    os.environ.update({"YOLO_AUTOINSTALL": "False", "YOLO_OFFLINE": "True", "YOLO_CONFIG_DIR": str(directory)})
+    import ultralytics
+    from ultralytics import YOLO
+
+    if ultralytics.__version__ != EXPORTER:
+        raise RuntimeError(f"Expected Ultralytics {EXPORTER}, found {ultralytics.__version__}")
+
+    # The exporter writes next to the checkpoint, so it gets a private copy.
+    checkpoint = directory / CHECKPOINT
+    shutil.copyfile(source, checkpoint)
+
+    return YOLO(str(checkpoint))
 
 
-def compare_outputs(expected, actual):
-    """Check the complete upstream prediction tensor, before compiler-specific surgery."""
-    if actual.shape != expected.shape or not np.isfinite(actual).all():
-        raise ValueError(f"Unexpected or non-finite predictions: {actual.shape} vs {expected.shape}")
-    np.testing.assert_allclose(actual, expected, rtol=1e-3, atol=1e-3)
+def export_model(detector):
+    export = detector.export(
+        format="onnx",
+        imgsz=IMAGE_SIZE,
+        batch=1,
+        device="cpu",
+        opset=onnx_opset_version(),
+        half=False,
+        dynamic=False,
+        simplify=False,
+        nms=False,
+    )
+
+    return Path(export)
 
 
-def convert(source, output_dir):
-    output_dir.mkdir(parents=True, exist_ok=False)
-    output = output_dir / "model.onnx"
-    with tempfile.TemporaryDirectory(prefix="yolov8l-") as temporary:
-        # Ultralytics must not install packages or reach the network, and keeps its settings here.
-        os.environ.update({"YOLO_AUTOINSTALL": "False", "YOLO_OFFLINE": "True", "YOLO_CONFIG_DIR": temporary})
-        import onnxruntime as ort
-        import torch
-        import ultralytics
-        from ultralytics import YOLO
+def compare_outputs(detector, graph):
+    import torch
 
-        if ultralytics.__version__ != EXPORTER:
-            raise RuntimeError(f"Expected Ultralytics {EXPORTER}, found {ultralytics.__version__}")
-        torch.set_num_threads(4)
-        # The exporter writes next to the checkpoint, so it gets a private copy.
-        checkpoint = Path(temporary) / CHECKPOINT
-        shutil.copyfile(source, checkpoint)
-        detector = YOLO(str(checkpoint))
-        exported = detector.export(
-            format="onnx",
-            imgsz=IMAGE_SIZE,
-            batch=1,
-            device="cpu",
-            opset=12,
-            half=False,
-            dynamic=False,
-            simplify=False,
-            nms=False,
-        )
-        shutil.move(exported, output)
-        validate_export(output)
+    reference = detector.model.cpu().eval()
+    # Detect then also returns its raw boxes and scores, before the DFL, box decode and class sigmoid.
+    reference.model[-1].export = False
+    session = open_session(graph)
 
-        reference = detector.model.cpu().eval()
-        # Compare the upstream decoded predictions; raw-head extraction belongs to surgery.py.
-        reference.model[-1].export = False
-        options = ort.SessionOptions()
-        options.intra_op_num_threads = 4
-        session = ort.InferenceSession(str(output), sess_options=options, providers=["CPUExecutionProvider"])
-        for seed in SEEDS:
-            sample = np.random.RandomState(seed).uniform(0, 1, INTERFACE["images"]).astype(np.float32)
-            with torch.inference_mode():
-                expected = reference(torch.from_numpy(sample))[0].numpy()
-            compare_outputs(expected, session.run(["output0"], {"images": sample})[0])
-    print(f"Synthetic-input PyTorch/ONNX output check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}: {output}")
-    return output
+    for seed in SEEDS:
+        sample = np.random.RandomState(seed).uniform(0, 1, INPUT_SHAPE).astype(np.float32)
+        with torch.inference_mode():
+            expected = reference(torch.from_numpy(sample))[1]
+
+        actual = session.run(OUTPUTS, {INPUT: sample})
+        compare_heads(expected, actual, rtol=RTOL, atol=ATOL)
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--conversion", default="default", help="conversion entry in model.yaml")
-    parser.add_argument("--output-dir", type=Path, required=True)
-    args = parser.parse_args()
-    conversions = load_and_validate_model(MODEL_DIR).get("conversion", {})
-    if args.conversion not in conversions:
-        parser.error(f"unknown conversion {args.conversion!r}; model.yaml declares: {', '.join(sorted(conversions))}")
-    source = conversions[args.conversion]["source"]
+    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
     validate_source(source)
-    path, *_ = Fetcher().fetch_source(source)
-    convert(path, args.output_dir.resolve())
+    convert(fetch_source(source), output_dir)
 
 
 if __name__ == "__main__":

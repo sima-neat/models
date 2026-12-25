@@ -6,6 +6,11 @@ export function portalConfig(env = process.env) {
   const environment = env.MODEL_BROWSER_ENVIRONMENT || 'staging';
   if (!['staging', 'production'].includes(environment)) throw new Error(`Unsupported model browser environment: ${environment}`);
   const production = environment === 'production';
+  // The customer view reads one branch's catalog: Main in production, or the deployed branch on staging so it
+  // previews what that branch will show customers.
+  const catalogBranch = customer ? env.MODEL_BROWSER_CATALOG_BRANCH || 'main' : 'develop';
+  if (!/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(catalogBranch)) throw new Error(`Unsupported catalog branch: ${catalogBranch}`);
+  if (production && customer && catalogBranch !== 'main') throw new Error('The production customer view reads only the main catalog.');
   const apiBase = env.MODEL_REGISTRY_API_URL || (production ? 'https://models-registry.neat.sima.ai' : 'https://models-registry.stg.neat.sima.ai');
   if (!/^https:\/\/[^/]+\/?$/.test(apiBase) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/?$/.test(apiBase)) {
     throw new Error('The model registry API URL must be an HTTPS origin (or localhost for previews).');
@@ -34,7 +39,7 @@ export function portalConfig(env = process.env) {
     apiBase: apiBase.replace(/\/$/, ''),
     environment: production ? 'Production' : 'Staging',
     allowProductionPreview: !production && apiBase.replace(/\/$/, '') === 'https://models-registry.stg.neat.sima.ai',
-    defaultBranch: customer ? 'main' : 'develop',
+    defaultBranch: catalogBranch,
     siteUrl,
     repository: {organization: 'sima-neat', name: 'models'},
   };

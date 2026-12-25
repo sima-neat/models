@@ -1,5 +1,5 @@
 """A model's benchmark declarations: what scripts/performance.py and scripts/accuracy.py must report, and for
-which build profiles, plus the reference scores its authors published.
+which build profiles, plus reference scores for the source model.
 
 datasets/<id>.yaml says which accuracy metrics every model must report on that dataset, by the model's task, so
 model.yaml names only the datasets accuracy evaluates.
@@ -19,12 +19,13 @@ from .errors import ValidationError
 
 BENCHMARK_STAGES = ("performance", "accuracy")
 SCRIPTS = {"performance": "scripts/performance.py", "accuracy": "scripts/accuracy.py"}
-# An optional host script that measures a reference_metrics entry with origin fp32_baseline; no stage runs it.
-FP32_BASELINE_SCRIPT = "scripts/fp32_baseline_accuracy.py"
+# Host reference measurements run independently of all build and benchmark stages.
+BASELINE_SCRIPT = "scripts/baseline_accuracy.py"
 ACCURACY_REQUIREMENTS = "scripts/requirements-accuracy.txt"
 PERFORMANCE_REQUIREMENTS = "scripts/requirements-performance.txt"
 DATASET_REQUIREMENTS_DIR = "datasets"
 DATASET_REQUIREMENTS_SCHEMA = "schemas/dataset-requirements.schema.json"
+SPEECH_RECOGNITION_TASK = "automatic_speech_recognition"
 
 
 def benchmarked_profiles(model: dict[str, Any], stage: str) -> list[str]:
@@ -33,6 +34,20 @@ def benchmarked_profiles(model: dict[str, Any], stage: str) -> list[str]:
     if declaration is None:
         return []
     return declaration.get("build_profiles", [profile["id"] for profile in model["build_profiles"]])
+
+
+def benchmark_runner(model: dict[str, Any]) -> str:
+    """Which Python measures the model on a DevKit: "mole" for a deployment that generates text, else "pyneat".
+
+    A speech model is packaged as a deployment folder too, and PyNeat's speech server runs it.
+    """
+    deployment = model["components"][0]["interface"]["format"] == "huggingface"
+    return "mole" if deployment and model["compositions"][0].get("entrypoint") == "generate" else "pyneat"
+
+
+def recognizes_speech(model: dict[str, Any]) -> bool:
+    """Whether the model transcribes speech, so the shared speech measurement runs its performance."""
+    return SPEECH_RECOGNITION_TASK in model["tasks"]
 
 
 def resolve_accuracy_requirements(model: dict[str, Any], repository: Path, directory: Path) -> None:
@@ -75,8 +90,12 @@ def _dataset_document(repository: Path, relative: str) -> dict[str, Any]:
         location = ".".join(str(part) for part in errors[0].absolute_path) or relative
         raise ValidationError(f"{path}: {location}: {errors[0].message}")
     unknown = sorted(
-        {name for names in document["required_metrics"].values() for name in names
-         if METRICS.get(name, {}).get("stage") != "accuracy"}
+        {
+            name
+            for names in document["required_metrics"].values()
+            for name in names
+            if METRICS.get(name, {}).get("stage") != "accuracy"
+        }
     )
     if unknown:
         raise ValidationError(f"{path}: requires metrics model_report does not define: {', '.join(unknown)}")
@@ -95,22 +114,41 @@ def validate_benchmark_declarations(model: dict[str, Any], directory: Path) -> N
         if unknown_profiles:
             names = ", ".join(sorted(unknown_profiles))
             raise ValidationError(f"{directory}: {stage} names unknown build profiles: {names}")
-    datasets = {dataset["id"] for dataset in model.get("accuracy", {}).get("datasets", {}).values()}
-    _validate_reference_metrics(model.get("reference_metrics", []), datasets, directory)
+    # The DevKit reads performance.samples only from the benchmark-baseline.json a baseline profile stages.
+    if model.get("performance", {}).get("samples") and not any(
+        profile.get("benchmark_baseline") for profile in model["build_profiles"]
+    ):
+        raise ValidationError(f"{directory}: performance.samples needs a build profile with a benchmark_baseline")
+    datasets = model.get("accuracy", {}).get("datasets", {})
+    # A PyNeat accuracy.py takes one --limit for all its datasets, so run_model_accuracy.sh passes it one count. A
+    # dataset without samples is scored whole: check-accuracy-samples fails a run that capped it.
+    declared_samples = {pin["samples"] for pin in datasets.values() if "samples" in pin}
+    if benchmark_runner(model) == "pyneat" and len(declared_samples) > 1:
+        declared = ", ".join(f"{name}: {pin['samples']}" for name, pin in datasets.items() if "samples" in pin)
+        raise ValidationError(
+            f"{directory}: accuracy datasets declare different samples ({declared}); a PyNeat accuracy.py takes one "
+            "--limit, so every dataset that declares samples declares the same one"
+        )
+    _validate_reference_metrics(model.get("reference_metrics", []), {pin["id"] for pin in datasets.values()}, directory)
 
 
 def _validate_reference_metrics(entries: list[dict[str, Any]], datasets: set[str], directory: Path) -> None:
     """Each reference score names an accuracy metric, in the metric's unit, at most once per origin and dataset.
 
-    An FP32 baseline is measured on one of the model's accuracy datasets by the model's baseline script.
+    A baseline is measured on one of the model's accuracy datasets by the model's baseline script, and only one
+    baseline can decide the reference check for a dataset.
     """
+    baseline_datasets: set[str] = set()
     seen: set[tuple[str, str, str]] = set()
     for index, entry in enumerate(entries):
         label = f"{directory}: reference_metrics[{index}]"
         origin, dataset = entry.get("origin", "published"), entry["dataset"]["id"]
-        if origin == "fp32_baseline":
+        if origin == "baseline":
             if dataset not in datasets:
-                raise ValidationError(f"{label}: the FP32 baseline's dataset {dataset} is not an accuracy dataset")
+                raise ValidationError(f"{label}: the baseline's dataset {dataset} is not an accuracy dataset")
+            if dataset in baseline_datasets:
+                raise ValidationError(f"{label}: {dataset} already has a baseline")
+            baseline_datasets.add(dataset)
             if not (directory / entry["script"]).is_file():
                 raise ValidationError(f"{label}: needs {entry['script']}")
         for name, value in entry["metrics"].items():
@@ -124,9 +162,10 @@ def _validate_reference_metrics(entries: list[dict[str, Any]], datasets: set[str
 
 
 def reference_metrics_by_model(models: dict[str, dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
-    """Each model's reference scores, keyed by model ID, for the model browser."""
-    return {
-        model_id: model["reference_metrics"]
-        for model_id, model in sorted(models.items())
-        if model.get("reference_metrics")
-    }
+    """Export measured baselines to the browser. Published scores stay in model.yaml."""
+    result = {}
+    for model_id, model in sorted(models.items()):
+        entries = [entry for entry in model.get("reference_metrics", []) if entry.get("origin") == "baseline"]
+        if entries:
+            result[model_id] = entries
+    return result

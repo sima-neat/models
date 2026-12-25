@@ -1,15 +1,14 @@
-"""ViT-B/16 preprocessing and ImageNet sample selection, shared by compile.py and accuracy.py."""
+"""ViT-B/16 preprocessing and ImageNet sample selection for compile.py and accuracy.py."""
 
 from __future__ import annotations
 
 import io
 import json
 import random
-import tarfile
-from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
 
 import numpy as np
+from model_inputs.images import image_names, read_images
 from PIL import Image
 
 # The checkpoint's declared preprocessing (its preprocessor_config.json): a bilinear resize straight to 224x224,
@@ -24,35 +23,24 @@ IMAGE_SUFFIXES = (".jpeg",)
 CALIBRATION_SPLIT = "cal2012"
 VALIDATION_SPLIT = "val2012"
 CLASSES = 1000
+MODEL_DIR = Path(__file__).resolve().parents[1]
 
 
 def preprocess_image(content: bytes) -> np.ndarray:
-    """Decode, resize and normalize one image into a float32 HWC tensor."""
+    """Decode, resize, and normalize one image to float32 HWC."""
     with Image.open(io.BytesIO(content)) as source:
         image = source.convert("RGB").resize((SIZE, SIZE), Image.Resampling.BILINEAR)
     return (np.asarray(image, dtype=np.float32) * RESCALE - MEAN) / STD
 
 
-def _image_names(dataset: Path) -> list[str]:
-    """Image paths relative to the dataset root, from an archive or an extracted directory."""
-    if dataset.is_dir():
-        names = [path.relative_to(dataset).as_posix() for path in dataset.rglob("*") if path.is_file()]
-    else:
-        with tarfile.open(dataset, "r:gz") as archive:
-            names = [member.name.removeprefix("./") for member in archive.getmembers() if member.isfile()]
-    return sorted(name for name in names if name.lower().endswith(IMAGE_SUFFIXES))
-
-
 def split_names(dataset: Path, split: str) -> list[str]:
-    """The split's images; an archive holds them under its top-level directory."""
-    names = [name for name in _image_names(dataset) if PurePosixPath(name).parent.name == split]
+    names = [name for name in image_names(dataset, IMAGE_SUFFIXES) if PurePosixPath(name).parent.name == split]
     if not names:
         raise ValueError(f"{dataset} has no images under {split}/")
     return names
 
 
 def validation_labels(dataset: Path) -> dict[str, int]:
-    """Each validation image's class index, from the extracted dataset's labels file."""
     labels = json.loads((dataset / "annotations" / f"labels_{VALIDATION_SPLIT}.json").read_text(encoding="utf-8"))
     if len(labels["categories"]) != CLASSES:
         raise ValueError(f"expected {CLASSES} validation classes, found {len(labels['categories'])}")
@@ -60,29 +48,19 @@ def validation_labels(dataset: Path) -> dict[str, int]:
     return {names[annotation["image_id"]]: annotation["category_id"] for annotation in labels["annotations"]}
 
 
-def read_images(dataset: Path, names: Iterable[str]) -> dict[str, bytes]:
-    """Read the requested images; an archive is scanned once rather than seeked per image."""
-    wanted = set(names)
-    if dataset.is_dir():
-        return {name: (dataset / name).read_bytes() for name in wanted}
-    found: dict[str, bytes] = {}
-    with tarfile.open(dataset, "r|gz") as archive:
-        for member in archive:
-            name = member.name.removeprefix("./")
-            if name in wanted and member.isfile():
-                stream = archive.extractfile(member)
-                if stream is not None:
-                    found[name] = stream.read()
-    missing = wanted - set(found)
-    if missing:
-        raise ValueError(f"{dataset} is missing {len(missing)} requested images, such as {sorted(missing)[0]}")
-    return found
-
-
 def fidelity_names(dataset: Path, seed: int, offset: int, samples: int) -> list[str]:
-    """Calibration images for the fidelity comparison, selected as declared in model.yaml."""
     names = split_names(dataset, CALIBRATION_SPLIT)
     if offset + samples > len(names):
         raise ValueError(f"fidelity selection needs {offset + samples} images, but {dataset} has {len(names)}")
     random.Random(seed).shuffle(names)
     return names[offset : offset + samples]
+
+
+def fidelity_samples(dataset: Path) -> list[np.ndarray]:
+    # Deferred so DevKit callers (accuracy.py) can import this module without model_registry.
+    from model_registry.model import load_model
+
+    selection = load_model(MODEL_DIR)["numerical_fidelity"]["selection"]
+    names = fidelity_names(dataset, int(selection["seed"]), int(selection["offset"]), int(selection["samples"]))
+    images = read_images(dataset, names)
+    return [preprocess_image(images[name]) for name in names]
