@@ -10,7 +10,8 @@ Choose a rewrite by the computation it preserves.
   [singleton reductions](#singleton-reduction-specialization), [DepthToSpace](#reshape-shuffle-to-depthtospace),
   [shift stacks](#sequential-shift-stack).
 - **Other patterns** · [static controls](#static-control-fold-and-prune), [binary masks](#binary-mask-simplification),
-  [softmax readout](#centred-softmax-readout), [finite domains](#finite-domain-subgraph-externalization),
+  [softmax readout](#centred-softmax-readout), [INT8 table functions](#bounded-function-replacement),
+  [finite domains](#finite-domain-subgraph-externalization),
   [static lookups](#large-static-lookup-offload).
 
 ## `llima-nchw-attention`
@@ -244,6 +245,33 @@ Choose a rewrite by the computation it preserves.
 - **Guards:** The upsampling weights must sum to 1. Keep the weights of these convolutions
   BF16: one kernel holds both the largest position and -1, which one INT8 scale cannot
   represent. The correction is large at depth edges, so its gain is smaller there.
+
+## `bounded-function-replacement`
+
+- **Match:** `Sin`, `Cos`, `Log` or `Sqrt` in a component with BF16 activations, on values
+  whose range the model fixes or representative inputs show. The compiler runs these as
+  INT8 lookup tables, so one of them makes an otherwise BF16 component need calibration
+  data. [RMSNorm](composite_patterns.md#rmsnorm-onnx-opset-22-and-earlier) and LayerNorm
+  have their own MLA operators and need no replacement.
+- **Rewrite:** Compute the function from `Mul`, `Add`, `Sub`, `Div` and `Exp`, which stay in BF16:
+
+  ```text
+  sin(a), cos(a)  t = a - pi; polynomials in t*t for a in [0, 2*pi]
+  log(x)          polynomial seed, then three steps of y = y - 1 + x * exp(-y)
+  1/sqrt(x)       seed = sum(a[i] / (x + c[i])), then three steps of y = y * (1.5 - 0.5 * x * y * y)
+  ```
+
+  Five seed terms cover 1/sqrt(x) from 1e-5 to 1e3. One polynomial cannot, because
+  the results span four orders of magnitude.
+  [`surgery.py` of EfficientSAM3 RepViT-M](https://github.com/sima-neat/models/blob/develop/models/efficientsam3_repvit_m/scripts/surgery.py)
+  holds the coefficients.
+- **Guards:** Clamp an input that can leave the fitted range by rounding. Test each function
+  in FP32 over its whole range, and compare the rewritten model with the original. In
+  FP32 the 1/sqrt(x) form is within 5e-7 of the exact value, relative to it. Rounding every
+  step to BF16 in a simulation gives up to 0.6%, close to the 0.4% of one BF16 rounding. Then
+  quantize with `SkipCalibration`: a `Sqrt` left behind stops there with a missing calibration
+  error. A build has confirmed the sine, cosine and logarithm forms. The 1/sqrt(x) form has
+  no compile result yet.
 
 ## `finite-domain-subgraph-externalization`
 
