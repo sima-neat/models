@@ -10,7 +10,7 @@ Choose a rewrite by the computation it preserves.
   [singleton reductions](#singleton-reduction-specialization), [DepthToSpace](#reshape-shuffle-to-depthtospace),
   [shift stacks](#sequential-shift-stack).
 - **Other patterns** · [static controls](#static-control-fold-and-prune), [binary masks](#binary-mask-simplification),
-  [softmax readout](#centred-softmax-readout), [INT8 table functions](#bounded-function-replacement),
+  [softmax readout](#centred-softmax-readout), [operators that force calibration](#bounded-function-replacement),
   [finite domains](#finite-domain-subgraph-externalization),
   [static lookups](#large-static-lookup-offload).
 
@@ -248,32 +248,50 @@ Choose a rewrite by the computation it preserves.
 
 ## `bounded-function-replacement`
 
-- **Match:** `Sin`, `Cos`, `Log` or `Sqrt` in a component with BF16 activations, on values
-  whose range the model fixes or representative inputs show. The compiler runs these as
-  INT8 lookup tables, so one of them makes an otherwise BF16 component need calibration
-  data. [RMSNorm](composite_patterns.md#rmsnorm-onnx-opset-22-and-earlier) and LayerNorm
+- **Match:** An operator from the left column in a component with BF16 activations, on values
+  whose range the model fixes or representative inputs show. One such operator stops
+  quantization with `SkipCalibration`, so the whole component needs calibration data. Each
+  operator was quantized as a one-operator graph with Model Compiler 3.0.1.0, BF16 activations
+  and weights, and `SkipCalibration`:
+
+  | Needs calibration | Does not |
+  |---|---|
+  | `Sin`, `Cos`, `Log`, `Sqrt`, `Reciprocal`, `Div` by a tensor | `Exp`, `Sigmoid`, `Softmax`, `Tanh`, `Erf` |
+
+  [RMSNorm](composite_patterns.md#rmsnorm-onnx-opset-22-and-earlier) and LayerNorm
   have their own MLA operators and need no replacement.
-- **Rewrite:** Compute the function from `Mul`, `Add`, `Sub`, `Div` and `Exp`, which stay in BF16:
+- **Rewrite a function** with `Mul`, `Add`, `Sub` and `Exp`:
 
   ```text
   sin(a), cos(a)  t = a - pi; polynomials in t*t for a in [0, 2*pi]
   log(x)          polynomial seed, then three steps of y = y - 1 + x * exp(-y)
-  1/sqrt(x)       seed = sum(a[i] / (x + c[i])), then three steps of y = y * (1.5 - 0.5 * x * y * y)
+  1/sqrt(x)       seed = sum(a[i] * exp(-c[i] * x)), then three steps of y = y * (1.5 - 0.5 * x * y * y)
   ```
 
-  Five seed terms cover 1/sqrt(x) from 1e-5 to 1e3. One polynomial cannot, because
+  Seven seed terms cover 1/sqrt(x) from 1e-5 to 1e3. One polynomial cannot, because
   the results span four orders of magnitude.
   [`surgery.py` of EfficientSAM3 RepViT-M](https://github.com/sima-neat/models/blob/develop/models/efficientsam3_repvit_m/scripts/surgery.py)
   holds the coefficients.
-- **Guards:** Clamp an input that can leave the fitted range by rounding. Test each function
+- **Rewrite a division by a tensor** by what it computes. `a * Reciprocal(b)` needs calibration
+  as `a / b` does.
+  - Box refinement, `sigmoid(delta + inverse_sigmoid(box))` in each decoder layer: pass the
+    logits between layers instead of the boxes. The next logits are
+    `Clip(logits, -b, b) + delta`, where `b = log((1 - eps) / eps)` for upstream's clamp `eps`.
+    With `eps` 1e-3 the result differs from upstream's by at most 0.00101 in the logit.
+  - A mean over the valid tokens, `sum(valid * x) / sum(valid)`:
+    `Softmax(bias) @ x`, with bias 0 for a valid token and -1e4 for a masked one. Equal biases
+    share the weight equally, and a masked token gets exactly zero.
+  - A normalization by a standard deviation: multiply by the 1/sqrt(x) form above.
+- **Guards:** Clamp an input that can leave the fitted range by rounding, and limit an exponent
+  whose product with `c` grows large. Test each function
   in FP32 over its whole range, and compare the rewritten model with the original. In
   FP32 the 1/sqrt(x) form is within 5e-7 of the exact value, relative to it. With every step
   rounded to BF16 in a simulation, the largest error is 0.024 for the sine, 0.019 for the
   cosine, 0.014 for the logarithm and 0.6% for 1/sqrt(x). An INT8 table with a good scale can
-  be as exact, so the gain is the calibration this removes, not precision. Then
-  quantize with `SkipCalibration`: a `Sqrt` left behind stops there with a missing calibration
-  error. Builds have confirmed the sine, cosine and logarithm forms.
-  No build has confirmed the square root's replacement yet.
+  be as exact, so the gain is the calibration this removes, not precision. Before a compile,
+  check that the exported graph holds no operator from the left column. One left behind stops
+  quantization with a missing calibration error that names it.
+  No build has confirmed these replacements without calibration yet.
 
 ## `finite-domain-subgraph-externalization`
 
