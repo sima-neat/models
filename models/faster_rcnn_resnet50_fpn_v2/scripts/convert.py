@@ -13,10 +13,18 @@ import surgery
 from model_registry.conversion import conversion_outputs
 from model_utils.convert import fetch_source, parse_arguments
 from model_utils.onnx_graph import open_session, synthetic_input
+from onnx import TensorProto, helper
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 SOURCE_GRAPH = "fasterrcnn_resnet50_fpn_v2_Opset18.onnx"
 SEED = 1
+# The source's tensors that the published graphs must reproduce. They are named apart from surgery.py's cuts, so that a
+# cut at the wrong tensor fails the comparison.
+PADDED_IMAGE = "/transform/Concat_8_output_0"
+PROPOSAL_HEAD = ("/rpn/head/cls_logits{}/Conv_output_0", "/rpn/head/bbox_pred{}/Conv_output_0")
+LEVEL_SUFFIXES = ("", "_1", "_2", "_3", "_4")
+REGIONS = "/roi_heads/box_roi_pool/ScatterElements_3_output_0"
+PREDICTIONS = tuple(f"/roi_heads/box_predictor/{name}/Gemm_output_0" for name in ("cls_score", "bbox_pred"))
 # Float32 sums in another order. The values compared reach about 20.
 TOLERANCE = 1e-4
 
@@ -29,10 +37,11 @@ def convert(source, output_dir):
     with tempfile.TemporaryDirectory(prefix="faster_rcnn_resnet50_fpn_v2-") as temporary:
         backbone, box_head = surgery.prepare_model(source, Path(temporary) / "graphs")
 
-        model = onnx.load(source)
+        image = synthetic_input(SEED, surgery.INPUT_SHAPE)
+        maps, regions, predictions = run_source(onnx.load(source), image, Path(temporary))
         differences = {
-            "backbone": compare_backbone(model, backbone, Path(temporary)),
-            "box head": compare_box_head(model, box_head, Path(temporary)),
+            "backbone": compare_backbone(backbone, image, maps),
+            "box head": compare_box_head(box_head, regions, predictions),
         }
 
         output_dir.mkdir(parents=True)
@@ -40,7 +49,7 @@ def convert(source, output_dir):
             shutil.move(graph, output_graph)
 
     largest = ", ".join(f"{name} {value:.1e}" for name, value in differences.items())
-    print(f"Synthetic-input check against the source ONNX passed, largest difference {largest}: {output_dir}")
+    print(f"One synthetic image through the complete source ONNX matches, largest difference {largest}: {output_dir}")
 
     return output_graphs
 
@@ -51,14 +60,35 @@ def validate_source(source):
         raise ValueError(f"Expected the ONNX Model Zoo file {SOURCE_GRAPH}, model.yaml declares {declared}")
 
 
-def compare_backbone(model, backbone, work):
-    """Compare every map with the source's own network on one image, after undoing the join and the gains."""
-    reference = work / "source_backbone.onnx"
-    onnx.save(surgery.cut_backbone(model), reference)
+def run_source(model, image, work):
+    """Run the complete detector on one padded image, and return its level maps, pooled regions and predictions."""
+    graph = model.graph
+    features = [node.input[0] for node in graph.node if node.op_type == "RoiAlign"]
+    heads = [name.format(suffix) for name in PROPOSAL_HEAD for suffix in LEVEL_SUFFIXES]
+    names = [*features, *heads, REGIONS, *PREDICTIONS]
 
-    image = {surgery.IMAGE: synthetic_input(SEED, surgery.INPUT_SHAPE)}
-    expected = open_session(reference).run(None, image)
-    (cells,) = open_session(backbone).run(None, image)
+    # The image enters after the resize, whose output size the export fixed at 800x800.
+    for node in graph.node:
+        node.input[:] = ["padded_image" if name == PADDED_IMAGE else name for name in node.input]
+    unused = {}
+    for item in graph.input:
+        shape = [size.dim_value for size in item.type.tensor_type.shape.dim]
+        unused[item.name] = np.zeros(shape, np.float32)
+    graph.input.append(helper.make_tensor_value_info("padded_image", TensorProto.FLOAT, image.shape))
+    graph.output.extend(helper.make_tensor_value_info(name, TensorProto.FLOAT, None) for name in names)
+    # The export's recorded shapes are those of its 224x224 trace.
+    graph.ClearField("value_info")
+    path = work / "source.onnx"
+    onnx.save(model, path)
+
+    values = open_session(path).run(names, {**unused, "padded_image": image})
+
+    return values[:-3], values[-3], values[-2:]
+
+
+def compare_backbone(backbone, image, expected):
+    """Compare every map with the source's, after undoing the join and the gains."""
+    (cells,) = open_session(backbone).run(None, {surgery.IMAGE: image})
 
     features, objectness, deltas = np.split(cells, [surgery.CHANNELS, surgery.CHANNELS + surgery.ANCHORS], axis=1)
     offsets = np.cumsum([rows * columns for rows, columns in surgery.LEVEL_SIZES])[:-1]
@@ -73,22 +103,22 @@ def compare_backbone(model, backbone, work):
     )
 
 
-def compare_box_head(model, box_head, work):
-    """Compare every region's outputs with the source's per-region network on the same pooled maps."""
-    reference = work / "source_box_head.onnx"
-    onnx.save(surgery.cut_box_head(model, surgery.REGIONS), reference)
-
-    regions = synthetic_input(SEED, (surgery.REGIONS, surgery.CHANNELS, surgery.POOL, surgery.POOL))
-    expected = open_session(reference).run(None, {surgery.SOURCE_REGIONS: regions})
+def compare_box_head(box_head, regions, expected):
+    """Compare the outputs of the source's first regions, which fill the grid or leave its last cells empty."""
+    count = min(len(regions), surgery.REGIONS)
+    if not count:
+        raise ValueError("The source detector proposed no regions to compare")
 
     pitch = surgery.PITCH
     grid = np.zeros(surgery.GRID_SHAPE, np.float32)
-    for index, region in enumerate(regions):
+    for index, region in enumerate(regions[:count]):
         row, column = divmod(index, surgery.GRID_COLUMNS)
         grid[0, :, row * pitch : row * pitch + surgery.POOL, column * pitch : column * pitch + surgery.POOL] = region
     outputs = open_session(box_head).run(None, {surgery.REGION_GRID: grid})
 
-    return largest_difference(expected, [output.reshape(output.shape[1], -1).T for output in outputs])
+    return largest_difference(
+        [values[:count] for values in expected], [output.reshape(output.shape[1], -1).T[:count] for output in outputs]
+    )
 
 
 def largest_difference(expected, actual):

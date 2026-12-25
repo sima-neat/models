@@ -41,7 +41,7 @@ class Export:
 
 def export_backbone(export: Export, surgery: ModuleType) -> None:
     """One convolution per FPN level, and a proposal head whose two convolutions run on all five levels."""
-    export.nodes.append(helper.make_node("Identity", ["pixels"], [surgery.SOURCE_IMAGE], "transform"))
+    export.nodes.append(helper.make_node("Identity", ["images"], [surgery.SOURCE_IMAGE], "transform"))
     for name, channels in (("cls_logits", surgery.ANCHORS), ("bbox_pred", 4 * surgery.ANCHORS)):
         export.weight(name, channels, surgery.CHANNELS, 1, 1)
         export.weight(f"{name}_bias", channels)
@@ -61,9 +61,26 @@ def export_backbone(export: Export, surgery: ModuleType) -> None:
         export.layer("Conv", features, surgery.SOURCE_DELTAS[level], "bbox_pred")
 
 
+def export_pooling(export: Export, surgery: ModuleType, regions: int) -> None:
+    """RoIAlign of fixed boxes, a quarter of them on each level."""
+    corners = export.rng.uniform(0, 600, (regions, 2)).astype(np.float32)
+    boxes = np.concatenate([corners, corners + 150], axis=1)
+    for level, members in enumerate(np.array_split(boxes, 4)):
+        export.weights.append(numpy_helper.from_array(members, f"boxes{level}"))
+        export.weights.append(numpy_helper.from_array(np.zeros(len(members), np.int64), f"batch{level}"))
+        inputs = [surgery.SOURCE_FEATURES[level], f"boxes{level}", f"batch{level}"]
+        scale = 1 / surgery.STRIDES[level]
+        export.nodes.append(
+            helper.make_node(
+                "RoiAlign", inputs, [f"pooled{level}"], output_height=7, output_width=7, spatial_scale=scale
+            )
+        )
+    pooled = [f"pooled{level}" for level in range(4)]
+    export.nodes.append(helper.make_node("Concat", pooled, [surgery.SOURCE_REGIONS], "box_roi_pool", axis=0))
+
+
 def export_box_head(export: Export, surgery: ModuleType) -> None:
     """The detector's per-region network: four convolutions, a dense layer and the two predictors."""
-    export.nodes.append(helper.make_node("Identity", ["pooled"], [surgery.SOURCE_REGIONS], "box_roi_pool"))
     tensor = surgery.SOURCE_REGIONS
     for index in range(4):
         weight = export.weight(f"box_conv{index}", surgery.CHANNELS, surgery.CHANNELS, 3, 3)
@@ -87,19 +104,19 @@ def surgery(load_script: Callable[[str], ModuleType]) -> ModuleType:
     return load_script("surgery")
 
 
-@pytest.fixture
-def export(surgery: ModuleType) -> onnx.ModelProto:
+@pytest.fixture(params=[310])
+def export(surgery: ModuleType, request: pytest.FixtureRequest) -> onnx.ModelProto:
     export = Export()
     export_backbone(export, surgery)
+    # A map of the same shape as P2, for a cut at the wrong tensor.
+    export.relu(surgery.SOURCE_FEATURES[0])
+    export_pooling(export, surgery, request.param)
     export_box_head(export, surgery)
     graph = helper.make_graph(
         export.nodes,
         "export",
-        [
-            helper.make_tensor_value_info("pixels", TensorProto.FLOAT, [1, 3, None, None]),
-            helper.make_tensor_value_info("pooled", TensorProto.FLOAT, [None, surgery.CHANNELS, 7, 7]),
-        ],
-        [helper.make_tensor_value_info(name, TensorProto.FLOAT, None) for name in surgery.SOURCE_BOX_HEAD_OUTPUTS],
+        [helper.make_tensor_value_info("images", TensorProto.FLOAT, [1, 3, 224, 224])],
+        [],
         export.weights,
     )
     return helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)], ir_version=8)
@@ -123,6 +140,8 @@ def expected_interfaces(surgery: ModuleType) -> dict[str, dict[str, list[int]]]:
     }
 
 
+# The source can propose more regions than the box head takes, or fewer.
+@pytest.mark.parametrize("export", [310, 40], indirect=True)
 def test_conversion_publishes_both_networks_after_comparing_them_with_the_source(
     load_script: Callable[[str], ModuleType], surgery: ModuleType, source: Path, tmp_path: Path, model_dir: Path
 ) -> None:
@@ -147,6 +166,24 @@ def test_conversion_publishes_nothing_when_a_region_reads_its_neighbour(
     pytest.importorskip("onnxruntime")
     pytest.importorskip("onnxsim")
     monkeypatch.setattr(surgery, "gap_mask", lambda: np.ones((1, 1, *surgery.GRID_SHAPE[2:]), np.float32))
+
+    with pytest.raises(AssertionError):
+        load_script("convert").convert(source, tmp_path / "converted")
+
+    assert not (tmp_path / "converted").exists()
+
+
+def test_conversion_publishes_nothing_when_a_cut_names_the_wrong_tensor(
+    load_script: Callable[[str], ModuleType],
+    surgery: ModuleType,
+    source: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("onnxruntime")
+    pytest.importorskip("onnxsim")
+    features = surgery.SOURCE_FEATURES
+    monkeypatch.setattr(surgery, "SOURCE_FEATURES", (f"{features[0]}_relu", *features[1:]))
 
     with pytest.raises(AssertionError):
         load_script("convert").convert(source, tmp_path / "converted")
