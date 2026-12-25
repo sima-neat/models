@@ -324,8 +324,12 @@ cost and accuracy holds. Never parse build-profile names from MPK filenames:
 probe `pyneat.Model(str(mpk)).preprocess_requirements().output_dtype == "EVXX_BFLOAT16"`
 (then `del probe`) when a model distinguishes BF16 from INT8 input behavior.
 With `inference_terminal.mla_only`, outputs keep the MLA's INT8 or BF16 values.
-`Tensor.to_numpy` in Core 0.6.2 rejects a `BFloat16` tensor. Read it with
-`np.frombuffer(tensor.copy_dense_bytes_tight(), np.uint16)`.
+`Tensor.to_numpy` in Core 0.6.2 rejects a `BFloat16` tensor. Set
+`tensor.dtype = pyneat.TensorDType.UInt16` first, and `to_numpy(copy=False)` returns the raw
+BF16 values. `np.frombuffer(tensor.copy_dense_bytes_tight(), np.uint16)` reads them too, but
+copies the output. These outputs can hold padding: Faster R-CNN's box head returns 91 channels
+as 96 and 364 as 368. Take the row length from the array's shape and strides, and read only the
+model's own channels.
 Two-output RF-DETR and D-FINE decoders use `BoxDecodeType.DetrFocal` on a
 `65536x65536` virtual canvas and rescale boxes to `(width, height)`. DETR
 (`detr_resnet_50`, `detr_resnet_101`) uses `BoxDecodeType.Detr` with no virtual
