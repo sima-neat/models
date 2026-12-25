@@ -226,6 +226,10 @@ in this order:
    - **Inferences/Watt**: the pipeline throughput in inferences/s divided by SoC
      power in watts, shown without a unit.
 
+   For text to speech, **Speech generation speed** in Performance Details
+   shows how many seconds of speech the model generates per second when the
+   report includes this measurement. It excludes padding.
+
    A speech recognition model shows RTFx and the mean latency of one step in
    place of the first two, and no inferences per watt. Its Performance
    Details list the step's audio features, encoder, and decoder latency when the

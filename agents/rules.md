@@ -400,7 +400,9 @@ later or never. Apply them while you write.
   `tools/model_inputs/librispeech.py`, and draws its `--limit` sample with `subset.sample`.
   The sample selection and the scorer are shared here, unlike the rule above,
   because two speech models compare only when both transcribe the same recordings and count the
-  same errors. `fleurs.py` is an input of both speech stages of every speech model.
+  same errors. `fleurs.py` is an input of both speech stages of every speech recognition model. For a
+  text-to-speech model it is an input of accuracy scored by `wer`, and of performance when
+  `performance.py` imports it, as in `blue_v3`.
   `librispeech.py` is an input of the accuracy stage of a model whose accuracy datasets include
   `librispeech` only (`DATASET_READER_TOOLING` in `fingerprints.py`), so a change to it reruns
   no other model. A model that scores several datasets takes one `--dataset <name>=<directory>`
@@ -425,8 +427,10 @@ later or never. Apply them while you write.
   `energy_per_inference_joules`, because a step of one model holds a different amount of audio
   from a step of another. `REQUIRED_SPEECH_PERFORMANCE_METRICS` in `report_publication.py`
   lists what such a report must hold, and a speech model's `tests.yaml` expects `rtfx`. The shared
-  modules are in `SPEECH_PERFORMANCE_TOOLING` and `SPEECH_ACCURACY_TOOLING`, so an edit
-  remeasures the speech models and no other model.
+  modules are in `SPEECH_PERFORMANCE_TOOLING`, which only speech recognition models hash, and in
+  `SPEECH_ACCURACY_TOOLING`, which every model whose accuracy datasets require a metric in
+  `SPEECH_METRICS` hashes. An edit to the second list also reruns the accuracy of a text-to-speech
+  model scored by `wer`, such as `blue_v3`.
 
 ### Tests
 

@@ -5,3 +5,4 @@
 name: FLEURS English
 required_metrics:
   automatic_speech_recognition: [wer]
+  text_to_speech: [wer]

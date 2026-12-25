@@ -102,6 +102,7 @@ const DETAIL_CARDS = [
     ["Draft contribution", ["draft_contribution_pct"], "Percentage of generated tokens accepted from the draft model."],
     ["Generation speedup", ["decode_speedup"], "Speculative generation rate / baseline generation rate.\nExcludes prompt processing and the first token."],
     ["RTFx", ["rtfx"], "Seconds of audio transcribed in one second, measured in a synchronous run."],
+    ["Speech generation speed", ["tts_rtfx"], "Seconds of speech generated per second of wall time, excluding padded audio."],
     ["Pipeline throughput (mean)", ["throughput_fps"], THROUGHPUT_INFO],
     ["Pipeline latency (mean / p50 / p95 / p99)", ["latency_avg_ms", "latency_p50_ms", "latency_p95_ms", "latency_p99_ms"],
       (measurements) => `${recognizesSpeech(measurements) ? speechLatencyInfo(measurements) : LATENCY_INFO}\n${PERCENTILE_INFO}`],

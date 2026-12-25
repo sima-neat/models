@@ -265,6 +265,11 @@ architectures:
     description: Transcribes multilingual speech using a token-and-duration transducer.
     paradigm: transformer
     allowed_model_types: [audio]
+  bluetts:
+    display_name: BlueTTS
+    description: Synthesizes speech from phonemes with a flow model and a vocoder.
+    paradigm: transformer
+    allowed_model_types: [audio]
   supertonic:
     display_name: Supertonic
     description: Synthesizes speech from text with selectable voices.

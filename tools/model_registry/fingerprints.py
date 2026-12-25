@@ -107,12 +107,14 @@ ACCURACY_TOOLING = (
     "scripts/run_model_accuracy.sh",
 )
 # What a speech model's accuracy.py shares: the recording reader, the transcription loop and the transcript
-# scorer. Hashed only for models whose accuracy datasets require a speech metric, so a change there reruns their
-# accuracy and no other model's. Every metric the scorer computes belongs in SPEECH_METRICS: wer_as_written reads
-# the same module, so leaving it out would reuse a result from an older implementation.
+# scorer. Hashed only for models whose accuracy datasets require a speech metric, so a change there reruns the
+# accuracy of speech recognition models and of text-to-speech models scored by WER, and of no other model. Every
+# metric the scorer computes belongs in SPEECH_METRICS: wer_as_written reads the same module, so leaving it out
+# would reuse a result from an older implementation.
 SPEECH_METRICS = {"wer", "wer_as_written", "cer"}
+FLEURS_READER = "tools/model_inputs/fleurs.py"
 SPEECH_ACCURACY_TOOLING = (
-    "tools/model_inputs/fleurs.py",
+    FLEURS_READER,
     "tools/model_report/english_normalizer.py",
     "tools/model_report/english_spelling.json",
     "tools/model_report/speech_accuracy.py",
@@ -120,9 +122,9 @@ SPEECH_ACCURACY_TOOLING = (
     "tools/model_report/speech_transcript.py",
 )
 # What a speech model's performance.py shares: the recording reader and the timed passes. Hashed only for models
-# that recognize speech, so a change there reruns their performance and no other model's.
+# that recognize speech. A text-to-speech model's performance.py hashes only the reader, when it imports it.
 SPEECH_PERFORMANCE_TOOLING = (
-    "tools/model_inputs/fleurs.py",
+    FLEURS_READER,
     "tools/model_report/speech_performance.py",
     "tools/model_report/speech_transcript.py",
 )
@@ -379,6 +381,9 @@ def benchmark_fingerprint(
         required.extend(LLIMA_PERFORMANCE_TOOLING if runner == "mole" else [FRAME_TOOLING])
         if recognizes_speech(model):
             required.extend(SPEECH_PERFORMANCE_TOOLING)
+        elif "model_inputs.fleurs" in imports:
+            # A text-to-speech model reads its prompts from FLEURS and never runs the transcription timer.
+            required.append(FLEURS_READER)
     if stage == "accuracy" and benchmark_runner(model) == "mole":
         required.extend(LLIMA_ACCURACY_TOOLING)
     if stage == "accuracy" and any(

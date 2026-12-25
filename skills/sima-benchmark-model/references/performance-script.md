@@ -255,6 +255,7 @@ Other inputs:
   For Supertonic 3, use a packaged voice and the predicted duration for the
   masks and denoising inputs. Include per-sentence noise generation and
   count a sentence only after validating and trimming its audio. Keep `supertonic_runtime_data.npz` beside the MPKs.
+  For BlueV3, extract the complete package and pass its root, which holds both MPKs and `blue_v3/`, as `--resources`.
 - YOLO segmentation, pose and oriented detection decode with Neat (`YoloV8Seg` or
   `YoloV26Seg`, `YoloV26Pose`, `YoloV8Obb` or `YoloV26Obb`) and keep up to 300 results.
   Core benchmarks all three on one 1280x720 frame. Never parse build-profile names from MPK
@@ -414,14 +415,50 @@ or used to change the whole model's. They keep each component's route, Neat
 preprocessing included, and leave out the CPU work between components. Throughput cannot exceed `1 / Σ (n_i / fps_i)`, where
 `fps_i` is component i's throughput alone on the same board and `n_i` the inferences
 of it one output needs, counting each item of a batch, because the MLA runs one MPK
-at a time. RF-DETR needs one backbone and one decoder inference per frame; Supertonic 3
-needs 16 vector-estimator inferences, eight batch-2 steps, and one vocoder inference
+at a time. RF-DETR needs one backbone and one decoder inference per frame; BlueV3 and
+Supertonic 3 need 16 vector-estimator inferences, eight batch-2 steps, and one vocoder inference
 per sentence. A result near that rate is limited by the MLA, and one well below it
 by the CPU work or the pipeline.
 
 A model that carries state from one input to the next cannot give every stage a
 different input. EdgeTAM's throughput pass lets only the image encoder work
 ahead, while one thread runs the stateful stages in order.
+
+### Text to speech
+
+Sentences differ in length, so measure the same fixed mix of prompts in both passes and
+run whole cycles of it. Take the finished sentences, their valid audio samples and the
+elapsed time at the same moment, before the sentences still in flight finish. BlueV3's
+vocoder always decodes 192 frames, and a sentence of 100 valid frames counts
+`100 × 3072` samples. `throughput_fps` is sentences per second. `tts_rtfx` is the
+seconds of valid audio per second: samples divided by the sample rate and by the same
+elapsed time.
+
+A denoising loop runs one sentence's steps in order, so overlap different sentences.
+BlueV3 keeps up to four on the vector estimator, one step each, applies one sentence's CPU
+update while the MLA runs another, and prepares the next texts on worker threads.
+
+### CPU work beside the MLA
+
+Time each CPU step before you change the loop. For BlueV3 the two ONNX Runtime text models
+took 213 of the 363 ms of one sentence, more than the MLA. Four changes removed most of
+the CPU cost on a Modalix DevKit at 1 GHz. None of them changed a sample of the waveform.
+
+- **Build each input tensor once.** `pyneat.Tensor.from_numpy(..., copy=True)` allocates
+  device memory, and the same tensor can go into any number of calls. Only the latent changes
+  between BlueV3's eight steps, so its other seven inputs are built once per sentence or
+  once per voice. Preparing the inputs fell from 17.6 to 2.7 ms per sentence.
+- **Rewrite a slow CPU operator.** ONNX Runtime 1.29.0 ran the `Einsum` nodes of the text
+  encoder's relative-position attention slowly. The same products written as `MatMul` with a transpose
+  returned identical values, and the encoder fell from 185 to 120 ms on four threads.
+- **Try more threads after the rewrite.** With three text workers, throughput went from
+  11.4 sentences/s on four threads per session to 12.4 on six and 13.1 on eight.
+- **Let idle threads sleep.** When several sessions share the cores, the idle threads of one
+  keep polling while another needs those cores. Set
+  `options.add_session_config_entry("session.intra_op.allow_spinning", "0")` before creating
+  the session. With four threads per session, this raised BlueV3 from 8.41 to 9.92
+  sentences/s, and the mean latency of single requests went from 360 to 362 ms. Measure both,
+  because waking a thread takes time.
 
 ## Independent components
 

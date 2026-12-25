@@ -16,6 +16,7 @@ from model_registry.fingerprints import (
     COMPILE_TOOLING,
     DATASET_READER_TOOLING,
     FIDELITY_TOOLING,
+    FLEURS_READER,
     GENAI_TRANSCRIPTION_TOOLING,
     LLIMA_ACCURACY_TOOLING,
     SPEECH_ACCURACY_TOOLING,
@@ -490,6 +491,22 @@ def test_only_speech_performance_reruns_when_the_shared_speech_measurement_chang
 
     assert after[0] == before[0]
     assert after[1] != before[1]
+
+
+@pytest.mark.parametrize("measurement", SPEECH_PERFORMANCE_TOOLING)
+def test_speech_synthesis_performance_hashes_only_the_prompt_reader(tmp_path: Path, measurement: str) -> None:
+    """BlueV3 takes its prompts from FLEURS, so the reader reruns its performance and the transcription timer
+    does not."""
+    model_dir = _copy_repository(tmp_path, "blue_v3")
+    model = load_and_validate_model(model_dir, tmp_path / "schemas" / "model.schema.json")
+    builds = {name: {"run_id": f"run-{name}", "artifact_sha256": "a" * 64} for name in ("vector_estimator", "vocoder")}
+
+    before = benchmark_fingerprint(tmp_path, model, "w8a16_w16a16", builds, "performance")
+    path = tmp_path / measurement
+    path.write_text(path.read_text(encoding="utf-8") + "# newer\n", encoding="utf-8")
+    after = benchmark_fingerprint(tmp_path, model, "w8a16_w16a16", builds, "performance")
+
+    assert (after != before) == (measurement == FLEURS_READER)
 
 
 @pytest.mark.parametrize("stage", ["performance", "accuracy"])

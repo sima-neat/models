@@ -388,6 +388,16 @@ to listen. In Python, load the voice once with `voice = model.load_voice("F1")`.
 Use `model.infer(sentence, voice=voice)` for one short sentence or iterate
 over `model.synthesize(text, voice=voice)` for longer text.
 
+BlueV3 speaks English in one voice, Noa. Keep `blue_v3/` beside both MPKs and
+install its own `requirements-performance.txt` the same way.
+
+```bash
+PYTHONPATH="$site${PYTHONPATH:+:$PYTHONPATH}" ~/pyneat/bin/python inference.py --model-package-dir blue_v3 \
+  --text "Hello from SiMa." --output speech.wav
+```
+
+In Python, `model.synthesize(text)` returns the whole waveform of a text of any length.
+
 ## Match two images
 
 LightGlue SiMa finds points that both photos have in common. It needs

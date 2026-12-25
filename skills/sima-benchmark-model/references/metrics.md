@@ -20,6 +20,7 @@ required metric fails the stage in CI.
 | `latency_p95_ms` | Pipeline latency p95 | ms | lower | Core `latency_p95_ms` |
 | `latency_p99_ms` | Pipeline latency p99 | ms | lower | Core `latency_p99_ms` |
 | `throughput_fps` (required) | Pipeline throughput | inferences/s | higher | Core `fps` |
+| `tts_rtfx` | Speech generation speed | × | higher | [seconds of valid audio generated per second](performance-script.md#text-to-speech) |
 | `avg_power_watts` (required) | SoM power | W | lower | mean of telemetry `power_som_watts` |
 | `energy_per_inference_joules` (required) | Energy / inference | J/inference | lower | `avg_power_watts / throughput_fps` |
 | `peak_power_watts` | Peak SoM power | W | lower | maximum of `power_som_watts` |

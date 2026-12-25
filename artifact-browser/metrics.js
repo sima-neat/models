@@ -12,6 +12,7 @@ export const METRIC_DEFINITIONS = {
   latency_p99_ms: { label: "Pipeline latency p99", unit: "ms", digits: 2, scale: 1, direction: "lower" },
   throughput_fps: { label: "Pipeline throughput", unit: "inferences/s", digits: 1, scale: 1, direction: "higher" },
   rtfx: { label: "RTFx", unit: "×", digits: 1, scale: 1, direction: "higher" },
+  tts_rtfx: { label: "Speech generation speed", unit: "×", digits: 1, scale: 1, direction: "higher" },
   feature_latency_ms: { label: "Feature latency", unit: "ms", digits: 2, scale: 1, direction: "lower" },
   encoder_latency_ms: { label: "Encoder latency", unit: "ms", digits: 2, scale: 1, direction: "lower" },
   decoder_latency_ms: { label: "Decoder latency", unit: "ms", digits: 2, scale: 1, direction: "lower" },
