@@ -486,8 +486,9 @@ is one example.
   because the Model Compiler runs the square root that ends each instance
   normalization as an INT8 lookup table even when activations are BF16.
   [Replacing the function](optimization_patterns.md#bounded-function-replacement)
-  with BF16 operators can remove the need. EfficientSAM3 RepViT-M replaces its
-  sines, cosines, logarithms and square roots this way and declares no calibration.
+  with BF16 operators is meant to remove the need. EfficientSAM3 RepViT-M replaces its
+  sines, cosines, logarithms and square roots this way.
+  No build has confirmed the square root's replacement yet.
   In YOLO26n, `w8a8` calibrates on 20 images from a folder named `cal2017`,
   and `w16a16` and `w8a16` take no calibration dataset.
 - Each sample adds compile time. The Models repository keeps a component's

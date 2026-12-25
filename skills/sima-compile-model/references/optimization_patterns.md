@@ -267,11 +267,13 @@ Choose a rewrite by the computation it preserves.
   holds the coefficients.
 - **Guards:** Clamp an input that can leave the fitted range by rounding. Test each function
   in FP32 over its whole range, and compare the rewritten model with the original. In
-  FP32 the 1/sqrt(x) form is within 5e-7 of the exact value, relative to it. Rounding every
-  step to BF16 in a simulation gives up to 0.6%, close to the 0.4% of one BF16 rounding. Then
+  FP32 the 1/sqrt(x) form is within 5e-7 of the exact value, relative to it. With every step
+  rounded to BF16 in a simulation, the largest error is 0.024 for the sine, 0.019 for the
+  cosine, 0.014 for the logarithm and 0.6% for 1/sqrt(x). An INT8 table with a good scale can
+  be as exact, so the gain is the calibration this removes, not precision. Then
   quantize with `SkipCalibration`: a `Sqrt` left behind stops there with a missing calibration
-  error. A build has confirmed the sine, cosine and logarithm forms. The 1/sqrt(x) form has
-  no compile result yet.
+  error. Builds have confirmed the sine, cosine and logarithm forms.
+  No build has confirmed the square root's replacement yet.
 
 ## `finite-domain-subgraph-externalization`
 
