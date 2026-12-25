@@ -495,7 +495,7 @@ beside the MPKs, so the set includes the English dictionaries and offline
 recognizer. The compile also saves the two FP32 guidance predictions for
 each step of a short prompt in `blue_v3/guidance.npz`. The accuracy script
 checks the compiled batch against them before scoring. The package includes
-the vocoder change notice in `licenses/NOTICE`. For [standalone benchmarks](benchmarking.md#supporting-files),
+the vocoder change notice in `licenses/NOTICE`. For a [standalone benchmark](benchmarking.md#benchmark-input),
 extract the complete package.
 
 A multi-component model can add `pipeline` so the model browser shows the

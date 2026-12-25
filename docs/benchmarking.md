@@ -232,6 +232,7 @@ EdgeTAM checks a click on the first frame and tracks it on the next.
 Supertonic 3 synthesizes one sentence with a packaged voice before timing.
 Each timed sentence includes noise generation and ends with the validated
 audio trimmed to its predicted duration. Saving a WAV file is outside timing.
+BlueV3 synthesizes one full cycle of its prompts before each timed pass.
 A keypoint matcher checks one pair of stored feature sets with `infer()`.
 Neither matcher benchmark runs the extractor. To run both models on two photos,
 see [Match two images](getting-started.md#match-two-images).
@@ -400,6 +401,15 @@ and reads nothing from it. For Supertonic 3, unzip the complete package into
 to the trimmed waveform, including the CPU text models and the initial noise.
 Loading the voice and writing a WAV file are outside the measurement.
 
+BlueV3 takes 12 distinct English FLEURS test prompts that each fit one chunk,
+spread from the shortest to the longest, and a checksum fixes their phoneme IDs.
+Each timed sentence runs from those IDs to the peak-limited waveform, including
+the CPU text models and the guidance updates. Text normalization and
+phonemization are outside the measurement. Unzip its complete package too, keep
+`blue_v3/` beside both MPKs, and pass that folder as `--resources`. Its
+conversion produces those files, so `model-registry fetch-resources` alone
+retrieves only its licenses.
+
 ```bash
 resources=/workspace/supertonic_3
 ~/pyneat/bin/python -m pip install --no-deps --only-binary=:all: \
@@ -498,7 +508,7 @@ model's Pipeline throughput and Pipeline latency rows, in both the customer and 
 Throughput cannot exceed `1 / Σ (n_i / fps_i)`, where `fps_i` is component i's
 throughput alone on the same board and `n_i` the inferences of it one output needs,
 counting each item of a batch, because the MLA runs one MPK at a time. RF-DETR needs
-one backbone and one decoder inference per frame; Supertonic 3 needs 16
+one backbone and one decoder inference per frame; BlueV3 and Supertonic 3 need 16
 vector-estimator inferences, eight batch-2 steps, and one vocoder inference per
 sentence. A result near that rate is limited by the MLA, and one well below it by
 the CPU work or the pipeline.

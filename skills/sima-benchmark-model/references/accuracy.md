@@ -329,7 +329,7 @@ tasks, and may hold other known accuracy metrics. The files list these today:
 | DAVIS 2017 | video object segmentation | `jf_mean`, `j_mean`, `f_mean` |
 | DOTA v1.0 | oriented object detection | `dota_obb_map50` |
 | Drone airfield renders (SuperPoint Open MagicLeapDemoV1 keypoints) | feature matching | `pose_auc_5`, `pose_auc_10`, `pose_auc_20` |
-| FLEURS English | automatic speech recognition | `wer` |
+| FLEURS English | automatic speech recognition, text to speech | `wer` |
 | FLEURS Japanese | automatic speech recognition | `cer` |
 | GSM8K | text generation | `gsm8k_exact_match` |
 | HPatches | feature point detection | `keypoint_repeatability`, `homography_accuracy` |
@@ -388,6 +388,26 @@ editing mode against references edited the same way, or report it beside the
 word-for-word mode. Fluid Speech Pro's baselines, measured in FP32, on the 647 English FLEURS
 test recordings show the gap: `wer` 0.0492 in clean mode and 0.0462 in verbatim
 mode.
+
+### Score synthesized speech with a recognizer
+
+For text to speech, synthesize each distinct prompt once, join its chunks, then
+transcribe the audio and compare the transcript with the prompt through
+`speech_error_rates.error_rates`. Pass the sorted, distinct prompt texts to
+`subset.sample`, because several speakers read the same FLEURS prompt. Use the same
+prompts, voice, noise seeds, recognizer, resampling and normalization for the
+float and the compiled runs. The recognizer's errors enter both scores, and
+neither score measures naturalness, so listen to paired clips as a separate check.
+
+Count every word of an empty transcript as deleted, and log it. A few such prompts
+can decide the comparison: for BlueV3, three prompts accounted for 24 of the 25
+edits that separated the float run from the compiled one. When the compiled model
+scores better than the float model, compare the edits per prompt before you call
+it an improvement.
+
+When only the scripts change, compare the waveforms instead of the scores. With
+fixed seeds and the same MPKs, equal samples prove that the word error rate is
+unchanged, and a few prompts take seconds.
 
 ## Baseline
 
