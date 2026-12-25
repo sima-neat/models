@@ -940,6 +940,7 @@ The DevKit commands in steps 7 and 8 expect MPKs. For a deployment folder, pass
 | --- | --- | --- |
 | `No module named 'cv2'` | PyNeat's Python cannot find OpenCV. | With NumPy already available, run `~/pyneat/bin/python -m pip install --only-binary=:all: --no-deps --target ./vision opencv-python-headless`. Add `$PWD/vision` to `PYTHONPATH` for the import check and each run. Keep any existing entries such as `tools`. |
 | `could not read image: <path>` | OpenCV could not open or decode the image. | Check the path on the DevKit and choose a readable image. |
+| `gcc not found` | The model's `inference.py` builds its CPU steps with the DevKit's C compiler, as `faster_rcnn_resnet50_fpn_v2` does. | Install `gcc` on the DevKit, and check it with `gcc --version`. |
 | `No module named 'inference'` | A benchmark script cannot find its model class. | Copy `inference.py` from the same revision into the folder with both benchmark scripts. |
 | `yolo26n: resolve conversion with plan-stages before compilation` | `model-registry fetch` or `scripts/run_model_compilation.sh` looked for the ONNX that CI published. | Pass your own ONNX to `compile.py` with `--model`, as in step 5. |
 | `python3.12: command not found` | `scripts/run_model_conversion.sh` starts the conversion with `python3.12`. | Install Python 3.12, or set `CONVERSION_PYTHON` to its path. |

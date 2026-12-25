@@ -180,6 +180,18 @@ def test_kernel_detections_match_the_reference(count: int, kind: str, load_scrip
     np.testing.assert_allclose(found, expected, atol=2e-3)
 
 
+@needs_gcc
+def test_kernel_rejects_a_logit_that_is_not_finite(load_script: Callable[[str], ModuleType]) -> None:
+    inference = load_script("inference")
+    raw, boxes = inference.RawFormat(), np.float32([[0, 0, 50, 50]])
+    logits, deltas = (to_bf16(rows) for rows in box_head_rows(REGIONS))
+    logits[0, 40] = 0x7FC0
+    kernel = inference.DetectionKernel(800, 1344, REGIONS, 25)
+
+    with pytest.raises(RuntimeError, match="not finite"):
+        kernel.detections(raw.rows(logits, REGIONS), raw.rows(deltas, REGIONS), boxes, (1344, 800))
+
+
 def test_inference_declares_the_sizes_and_gains_of_the_converted_graphs(
     load_script: Callable[[str], ModuleType],
 ) -> None:

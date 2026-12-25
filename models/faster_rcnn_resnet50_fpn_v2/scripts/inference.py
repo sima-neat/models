@@ -490,7 +490,7 @@ static int by_score(const void *a, const void *b) {
 }
 
 // Write up to 100 rows of x1, y1, x2, y2, score and class from the box head's raw outputs, best first, and return
-// their count. Boxes are in input pixels, clipped to the picture.
+// their count, or -1 for a class logit that is not finite. Boxes are in input pixels, clipped to the picture.
 int frcnn_detections(Kernel *kernel, const Raw *logits, const Raw *deltas, const float *boxes, int count, float right,
                      float bottom, float *out) {
     Candidate *candidates = kernel->candidates;
@@ -511,6 +511,7 @@ int frcnn_detections(Kernel *kernel, const Raw *logits, const Raw *deltas, const
             for (int c = 1; c < CLASSES; c++) best = MAX(best, row[c]);
             for (int c = 0; c < CLASSES; c++) sum += values[c] = exponentials[best - row[c]];
         }
+        if (!isfinite(sum)) return -1;
         const float *box = boxes + region * 4;
         float width = box[2] - box[0], height = box[3] - box[1];
         for (int c = 1; c < CLASSES; c++) {
@@ -632,6 +633,9 @@ class DetectionKernel:
         count = self._library.frcnn_detections(
             self._handle, logits, deltas, boxes.ctypes.data, len(boxes), *picture, rows.ctypes.data
         )
+        if count < 0:
+            raise RuntimeError("the box head returned a class logit that is not finite")
+
         return rows[:count]
 
     @staticmethod

@@ -20,6 +20,7 @@ upstream:
   repository: https://huggingface.co/onnxmodelzoo/fasterrcnn_resnet50_fpn_v2_Opset18
   revision: 3f400058316e802d9ca602b1e64b35c2ae71b859
   derived_from: https://github.com/pytorch/vision/blob/v0.23.0/torchvision/models/detection/faster_rcnn.py
+  paper_url: https://arxiv.org/abs/1506.01497
 
 resources:
   license:
