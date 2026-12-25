@@ -1,0 +1,133 @@
+display_name: EfficientSAM3 RepViT-M
+description: Text-prompted EfficientSAM3 detector and segmenter with a RepViT-M image encoder.
+model_type: vision
+tasks: [instance_segmentation, object_detection]
+
+modalities:
+  inputs: [image, text]
+  outputs: [bounding_boxes, masks, class_scores]
+
+architecture: efficientsam3
+
+# The model card declares Apache-2.0 for EfficientSAM3. Its text encoder, fusion encoder, decoder and heads are Meta's
+# SAM 3 weights and its neck is fine-tuned from SAM 3's, so the package ships under the SAM License with its text.
+license:
+  spdx: LicenseRef-SAM-License
+  redistribution: restricted
+  attribution: EfficientSAM3 is published on Hugging Face by Simon7108528, whose model card declares Apache-2.0. Its text encoder, fusion encoder, decoder and heads are Meta's SAM 3 weights, distributed under the SAM License. The CLIP tokenizer is OpenAI's, under the MIT License.
+
+upstream:
+  repository: https://huggingface.co/Simon7108528/EfficientSAM3
+  revision: 85b05896928f974e308f889d7ccb2eefc069de98
+  paper_url: https://arxiv.org/abs/2511.15833
+  derived_from: https://github.com/SimonZeng7108/efficientsam3/tree/bd0936c788fed8d51fa799437f05abd97b401b06
+
+conversion:
+  # The graphs surgery.py exports, then the CLIP tokenizer, which the package ships.
+  outputs: [text_encoder.onnx, image_model.onnx, tokenizer.json]
+  source:
+    repository: Simon7108528/EfficientSAM3
+    revision: 85b05896928f974e308f889d7ccb2eefc069de98
+    main_file: efficient_sam3_repvit_m.pt
+    files:
+      # Stage 1 supplies SAM 3's text encoder. The fine-tuned student supplies the image encoder.
+      efficient_sam3_repvit_m.pt:
+        uri: hf://models/Simon7108528/EfficientSAM3@85b05896928f974e308f889d7ccb2eefc069de98/stage1_all_converted/efficient_sam3_repvit_m.pt
+        sha256: 2694a10ca7d4e470d7fd79b9c7fb0d97a902133fdb900615e1de5aff682704d0
+        size_bytes: 1727097589
+      efficientsam3_repvit.pt:
+        uri: hf://models/Simon7108528/EfficientSAM3@85b05896928f974e308f889d7ccb2eefc069de98/efficientsam3_ft/efficientsam3_repvit.pt
+        sha256: cf9dc34f7e7a4fd6967e21ce660d45f7d6512669556c02658eadf469bdae20ab
+        size_bytes: 482292909
+      tokenizer.json:
+        uri: hf://models/openai/clip-vit-base-patch32@3d74acf9a28c67741b2f4f2ea7635f0aaf6f0268/tokenizer.json
+        sha256: b556ac8c99757ffb677208af34bc8c6721572114111a6e0aaf5fa69ff0b8d842
+        size_bytes: 2224041
+
+resources:
+  license:
+    source:
+      repository: facebook/sam3
+      revision: 3c879f39826c281e95690f02c7821c4de09afae7
+      files:
+        LICENSE: {sha256: bec48f70bd37bf8280a9d1ebf01642d26086f6122ba735baa08fe03c5a6e7448, size_bytes: 7352}
+    install_path: licenses
+  license_clip:
+    # The tokenizer is OpenAI's CLIP, distributed under MIT.
+    source:
+      uri: https://raw.githubusercontent.com/openai/CLIP/d05afc436d78f1c48dc0dbf8e5980a9d471f35f6/LICENSE
+      sha256: 987e63b32f6c89ff5160e429458a872ff048e6860b590a3912e938f9da8f14db
+      size_bytes: 1064
+    install_path: licenses/LICENSE-CLIP
+
+compilation:
+  format: onnx
+  source: conversion
+  components: [text_encoder, image_model]
+
+# On-demand because Spot runners lost this compile three times mid-run.
+build_profiles:
+  w16a16:
+    runner_market: on-demand
+    components:
+      text_encoder:
+        parameters: {precision: w16a16}
+      image_model:
+        parameters: {precision: w16a16}
+
+pipeline:
+- {cpu: Tokenize the prompt}
+- {component: text_encoder}
+- {cpu: Pack text features and token mask; stretch RGB}
+- {component: image_model}
+- {cpu: Restore original image coordinates}
+
+numerical_fidelity:
+  # Reordered queries can lower numerical similarity for equivalent detections.
+  status: diagnostic
+  dataset: {id: coco-2017, variant: cal, sha256: 54c64d84122eba371ac014d7b43849a461551c2e6c5c430b5ead90ec1dec12b1, size_bytes: 187510866}
+  selection: {method: seeded_random_without_replacement, seed: 0, offset: 0, samples: 4}
+  outputs: [text_features, detections, mask_logits]
+
+accuracy:
+  datasets:
+  # Every image runs once per category name, 80 inferences, so a seeded 100 images keep the job inside 20 minutes.
+  - {id: coco-2017, variant: val, sha256: a40de1caf42b47c5a8976eb97efe3c83f3a41337c4d16d318eb15d65c293f2da, size_bytes: 898368520, samples: 100}
+
+performance: {scope: components}
+# The baseline runs the reduced grid, so the accuracy check cannot see what the grid costs. surgery.py records it.
+reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: coco-2017
+    split: val
+  conditions: FP32 ONNX Runtime, 100 samples, all 80 COCO prompts, 1008x1008 bilinear
+    stretch, top 100 name and query pairs per image; SAM 3's text encoder in place
+    of the fine-tuned release's MobileCLIP-S0, and a 48x48 image grid in place of
+    its 72x72
+  metrics:
+    coco_map: 0.16239142642330154
+    coco_ap50: 0.2158459342046692
+    coco_ap75: 0.17288953202243365
+    coco_ap_small: 0.05757697044910998
+    coco_ap_medium: 0.22112667435238118
+    coco_ap_large: 0.35734979051572363
+    coco_ar1: 0.23122335195347937
+    coco_ar10: 0.37040664233468273
+    coco_ar100: 0.378204419955955
+    coco_ar_small: 0.09478760929115539
+    coco_ar_medium: 0.375745781995782
+    coco_ar_large: 0.7319593898165326
+    coco_mask_map: 0.14035738197882125
+    coco_mask_ap50: 0.21391280804702006
+    coco_mask_ap75: 0.15518219219317148
+    coco_mask_ap_small: 0.06564789746623476
+    coco_mask_ap_medium: 0.19776664961742116
+    coco_mask_ap_large: 0.313929380805921
+    coco_mask_ar1: 0.20651629692762746
+    coco_mask_ar10: 0.32807874094969375
+    coco_mask_ar100: 0.3347485559540401
+    coco_mask_ar_small: 0.097910240534354
+    coco_mask_ar_medium: 0.35755348817848814
+    coco_mask_ar_large: 0.6120495774067203
