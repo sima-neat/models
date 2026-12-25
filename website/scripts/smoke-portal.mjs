@@ -1,55 +1,22 @@
 // Load the assembled portal in Chromium against the preview API fixture and fail
 // when a page does not start: a module or stylesheet that does not load, an
 // uncaught error, a console error, or a page that never renders its content.
-import {spawn} from 'node:child_process';
+import {execFileSync} from 'node:child_process';
+import {readdirSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {chromium} from 'playwright';
+import {accuracyProblems, layoutProblems, readAccuracyTable, startPreview, watchPage} from './portal-checks.mjs';
 import {portalConfig} from './portal-config.mjs';
 
-const siteDirectory = join(dirname(fileURLToPath(import.meta.url)), '..');
-const preview = join(siteDirectory, '..', 'artifact-browser', 'preview.py');
-const portal = join(siteDirectory, 'portal-build');
+const repository = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const port = Number(process.env.SMOKE_PORT || 8766);
-const pageAssets = new Set(['document', 'script', 'stylesheet']);
 const config = portalConfig();
 const customer = config.uiMode === 'customer';
 
-function startPreview() {
-  const server = spawn(process.env.PYTHON || 'python3', [preview, '--root', portal, '--port', String(port)], {
-    env: {...process.env, MODEL_BROWSER_UI_MODE: config.uiMode},
-    stdio: ['ignore', 'pipe', 'inherit'],
-  });
-  const ready = new Promise((resolve, reject) => {
-    server.once('exit', (code) => reject(new Error(`preview server exited with code ${code}`)));
-    server.stdout.on('data', (chunk) => {
-      const url = String(chunk).match(/Model browser preview: (\S+)/)?.[1];
-      if (url) resolve(new URL(url));
-    });
-  });
-  return {server, ready};
-}
-
 async function checkPage(browser, url, readySelector) {
   const page = await browser.newPage();
-  const problems = [];
-  page.on('pageerror', (error) => problems.push(`uncaught error: ${error.message}`));
-  page.on('console', (message) => {
-    // Handled API 404s also log "Failed to load resource"; asset failures are caught below.
-    if (message.type() === 'error' && !message.text().startsWith('Failed to load resource')) {
-      problems.push(`console error: ${message.text()}`);
-    }
-  });
-  page.on('response', (response) => {
-    if (pageAssets.has(response.request().resourceType()) && response.status() >= 400) {
-      problems.push(`${response.status()} ${response.url()}`);
-    }
-  });
-  page.on('requestfailed', (request) => {
-    if (pageAssets.has(request.resourceType())) {
-      problems.push(`${request.failure()?.errorText} ${request.url()}`);
-    }
-  });
+  const problems = watchPage(page);
   const catalogLanding = url.pathname === '/' && !url.search;
   const registryRequests = [];
   if (catalogLanding) page.on('request', request => {
@@ -669,7 +636,118 @@ async function checkLicensedDownloads(browser, base) {
   }
 }
 
-const {server, ready} = startPreview();
+// An LLM ships as a folder, so its dialog hands over the sima-cli command and starts no browser download.
+async function checkFolderDownload(browser, url) {
+  const context = await browser.newContext({permissions: ['clipboard-read', 'clipboard-write']});
+  const page = await context.newPage();
+  let downloads = 0;
+  page.on('download', () => { downloads += 1; });
+  try {
+    await page.goto(url.href);
+    const open = page.locator('.download-action', {hasText: 'Download folder'});
+    const dialog = page.locator('#download-dialog');
+    await open.click();
+    await dialog.getByRole('heading', {name: 'Download model folder', exact: true}).waitFor();
+    const command = await dialog.locator('dd > code').last().innerText();
+    const [model, variant] = ['model', 'variant'].map(name => url.searchParams.get(name));
+    if (!command.startsWith(`sima-cli models download --id ${model} --variant ${variant}`)) throw new Error(`the folder dialog shows the command "${command}"`);
+    await dialog.getByRole('button', {name: 'Copy CLI command', exact: true}).click();
+    await page.getByText('Copied to clipboard.', {exact: true}).waitFor();
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    if (copied !== command) throw new Error(`the dialog shows "${command}" and copies "${copied}"`);
+    await dialog.getByRole('button', {name: 'Cancel', exact: true}).click();
+    if (await dialog.isVisible()) throw new Error('Cancel left the download dialog open');
+    if (downloads) throw new Error('a model folder started a browser download');
+    console.log(`ok  Folder download · ${model}`);
+  } finally { await context.close(); }
+}
+
+// Compare opens with the model page the reader came from.
+async function checkCompareFromModel(browser, url) {
+  const page = await browser.newPage();
+  try {
+    await page.goto(url.href);
+    await page.locator('.detail-title').waitFor();
+    await page.locator('#nav-compare').click();
+    await page.locator('.compare-table').waitFor();
+    const picked = new URL(page.url()).searchParams.getAll('build');
+    const expected = `${url.searchParams.get('model')}.${url.searchParams.get('variant')}`;
+    if (picked.length !== 1 || picked[0] !== expected) throw new Error(`Compare opened with ${picked.join(', ') || 'no model'}, expected ${expected}`);
+    if (await page.locator('.compare-table thead th').count() !== 1) throw new Error('Compare does not show the model the reader came from');
+    console.log('ok  Compare from a model page');
+  } finally { await page.close(); }
+}
+
+// Every guide fits a phone, and the width where the sidebar leaves the text column narrowest.
+async function checkGuideLayouts(browser, base) {
+  const guides = readdirSync(join(repository, 'docs')).filter(name => name.endsWith('.md'))
+    .map(name => name === 'README.md' ? '' : `${name.slice(0, -3)}/`);
+  // A guide loads its files from the path it is deployed under, and the preview serves the portal at the root.
+  const deployed = `/${process.env.DOCS_BASE_URL?.trim() || ''}/`.replace(/\/+/g, '/');
+  for (const width of [390, 1024]) {
+    const page = await browser.newPage({viewport: {width, height: 1000}});
+    await page.route(url => url.origin === base.origin && url.pathname.startsWith(deployed), (route, request) => {
+      const url = new URL(request.url());
+      url.pathname = `/${url.pathname.slice(deployed.length)}`;
+      return route.continue({url: url.href});
+    });
+    try {
+      for (const guide of guides) {
+        const response = await page.goto(new URL(`${deployed}docs/${guide}`, base).href);
+        if (!response.ok()) throw new Error(`docs/${guide} answered ${response.status()}`);
+        const problems = await layoutProblems(page);
+        if (problems.length) throw new Error(`docs/${guide} at ${width}px: ${problems.join('; ')}`);
+      }
+      console.log(`ok  Guide layouts · ${guides.length} guides at ${width}px`);
+    } finally { await page.close(); }
+  }
+}
+
+// The accuracy table holds what model.yaml and datasets/ declare: one dataset, then several that report different metrics.
+async function checkDeclaredAccuracy(browser, base) {
+  const models = ['resnet_50', 'nemotron_3_5_asr_streaming_0_6b_320ms'];
+  const plan = JSON.parse(execFileSync(process.env.PYTHON || 'python3', [
+    join(repository, 'scripts', 'verify.py'), 'browser', '--plan', ...models.flatMap((model) => ['--model', model]),
+  ], {encoding: 'utf8'}));
+  for (const {url, ready: selector, accuracy} of plan.pages) {
+    const page = await browser.newPage();
+    try {
+      await page.goto(new URL(url, base).href);
+      await page.locator(selector).waitFor();
+      const problems = accuracyProblems(await readAccuracyTable(page), accuracy);
+      for (const width of [390, 768, 1440]) {
+        await page.setViewportSize({width, height: 1000});
+        problems.push(...(await layoutProblems(page)).map((problem) => `${width}px: ${problem}`));
+      }
+      if (problems.length) throw new Error(`${url}: ${problems.join('; ')}`);
+      console.log(`ok  Declared accuracy · ${url}`);
+    } finally { await page.close(); }
+  }
+}
+
+// layoutProblems must notice each fault it exists for, or the pages above pass without being checked.
+async function checkLayoutFaults(browser) {
+  const page = await browser.newPage({viewport: {width: 390, height: 844}});
+  const faults = {
+    'wider than the screen': '<div style="width:500px">wide</div>',
+    'does not fit its card': '<div class="detail-card" style="width:200px;overflow:hidden"><table style="table-layout:fixed;width:200px"><tr><td style="white-space:nowrap">a reading that is far longer than its card</td></tr></table></div>',
+    'shows the text "NaN"': '<p>NaN ms</p>',
+    'an image did not load': '<div style="height:9000px"></div><img loading="lazy" alt="hero" width="20" height="20" src="data:image/png;base64,AAAA">',
+  };
+  try {
+    for (const [fault, html] of Object.entries(faults)) {
+      await page.setContent(html);
+      const problems = await layoutProblems(page);
+      if (problems.length !== 1 || !problems[0].includes(fault)) throw new Error(`"${fault}" was reported as ${JSON.stringify(problems)}`);
+    }
+    await page.setContent('<article>Reports NaN when a value is undefined.</article>');
+    const problems = await layoutProblems(page);
+    if (problems.length) throw new Error(`A guide's own words were reported: ${problems.join('; ')}`);
+    console.log('ok  Layout faults are noticed');
+  } finally { await page.close(); }
+}
+
+const {server, ready} = startPreview({port, uiMode: config.uiMode});
 let failed = false;
 try {
   // The first catalog model may have no benchmark data.
@@ -705,6 +783,11 @@ try {
     await checkTaskComparison(browser, variantUrl);
     await checkGenerativeBenchmark(browser, new URL('/?model=qwen3_5_0_8b&variant=w4a16', variantUrl));
     await checkLicensedDownloads(browser, variantUrl);
+    await checkFolderDownload(browser, new URL('/?model=qwen3_5_0_8b&variant=w4a16', variantUrl));
+    await checkCompareFromModel(browser, variantUrl);
+    await checkGuideLayouts(browser, variantUrl);
+    await checkDeclaredAccuracy(browser, variantUrl);
+    await checkLayoutFaults(browser);
     for (const [name, url, readySelector] of checks) {
       const problems = await checkPage(browser, url, readySelector);
       console.log(`${problems.length ? 'FAIL' : 'ok'}  ${name}  ${url.pathname}${url.search}`);

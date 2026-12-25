@@ -28,6 +28,8 @@ from model_registry.fingerprints import (
 from model_registry.model import load_and_validate_model, load_models
 from model_registry.registry import LICENSES_RELATIVE_PATH, RegistryPublicationError, publish_catalog
 
+from tests.fake_catalog_registry import FakeCatalogRegistry
+
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests" / "fixtures" / "fixture_model"
 SCHEMA = ROOT / "schemas" / "model.schema.json"
@@ -1161,6 +1163,53 @@ def test_publish_fresh_branch_reuses_only_compatible_catalog_runs(model_reposito
         # A feature branch also reads its base branches, even with a catalog of its own.
         assert len(reads) == 2
         assert reads[1].endswith("git_ref=refs%2Fheads%2Fdevelop")
+
+
+@pytest.mark.parametrize("order", [("alpha", "bravo"), ("bravo", "alpha")])
+def test_each_build_of_a_push_clears_its_pending_entry_and_keeps_what_others_published(
+    model_repository: Path, tmp_path: Path, order: tuple[str, str]
+) -> None:
+    # A push first marks its builds pending. Then each Publish job adds its own build, whichever finishes first.
+    registry = FakeCatalogRegistry()
+
+    def publish(compiled: Path | None = None) -> dict:
+        return publish_catalog(
+            repository=model_repository,
+            api_url="https://writer.example.invalid",
+            read_api_url="https://reader.example.invalid",
+            aws_region="us-west-2",
+            branch="feat/names",
+            git_sha="b" * 40,
+            compiled_dir=compiled,
+            request=registry.request,
+            read_request=registry.read,
+        )["catalog"]
+
+    pending = {build["model_id"]: build for build in publish()["pending_builds"]}
+    assert set(pending) == {"alpha", "bravo"}
+
+    for model_id in order:
+        build = pending[model_id]
+        compiled = tmp_path / f"compiled-{model_id}"
+        component = compiled / model_id / build["build_profile_id"] / "model"
+        component.mkdir(parents=True)
+        run = {
+            "model_id": model_id,
+            "build_profile_id": build["build_profile_id"],
+            "component_id": "model",
+            "run_id": f"run-{model_id}",
+            "artifact_sha256": "a" * 64,
+            "compile_fingerprint": build["compile_fingerprint"],
+        }
+        (component / "registry-publication.json").write_text(json.dumps({"runs": [run]}), encoding="utf-8")
+        publish(compiled)
+
+    catalog = registry.document("feat/names")
+    assert catalog["pending_builds"] == []
+    assert {entry["id"]: [build["run_id"] for build in entry["builds"]] for entry in catalog["models"]} == {
+        "alpha": ["run-alpha"],
+        "bravo": ["run-bravo"],
+    }
 
 
 @pytest.mark.parametrize(

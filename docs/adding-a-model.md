@@ -8,7 +8,7 @@ the product, and the model's `scripts/` directory holds the code that compiles
 and measures it.
 
 The `model-registry` commands on this page come with this repository. In a Python 3.12
-virtual environment, run `python -m pip install '.[dev]'` from the repository root. To
+virtual environment, run `python -m pip install -e '.[dev]'` from the repository root. To
 compile, [install the tools into the Model Compiler
 environment](local-development.md#install-the-contributor-tool) instead.
 
@@ -863,7 +863,7 @@ changes the fingerprints of the stages that use those files.
 ### Run the tests locally
 
 In a virtual environment with this checkout's development extra installed
-(`python -m pip install '.[dev]'`), run the model's tests from the repository root:
+(`python -m pip install -e '.[dev]'`), run the model's tests from the repository root:
 
 ```bash
 python -m pytest models/<model-id>/tests

@@ -108,7 +108,10 @@ Check the [README](../../references/writing-model-readmes.md) again after the ch
 3. When inputs, outputs, commands or measurements change, check the
    [public guides with models-update-docs](../models-update-docs/SKILL.md) and the shipped
    [`sima-benchmark-model`](../../../skills/sima-benchmark-model/SKILL.md) references.
-4. Report what changed, which stages it reruns, and what ran where. Name missing SDK or DevKit
+4. The script is accepted only when every applicable **Checks** item of its guide passes and
+   each caller still works. Fix each failure
+   ([acceptance bar](../../references/verification.md#the-acceptance-bar)).
+   Report what changed, which stages it reruns, and what ran where. Name missing SDK or DevKit
    evidence as `not verified`. A change to what a model predicts or how it is timed needs the
    [measurement before adoption](../../rules.md#benchmark). For an accuracy scheduling change,
    report per build the stage wall time before and after and whether predictions matched.

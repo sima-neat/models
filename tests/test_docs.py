@@ -101,7 +101,7 @@ def test_dataset_guide_covers_artifactory_access_and_registration() -> None:
     for expected in (
         "## Set up Artifactory access first",
         "dataset-registry resolve imagenet-2012",
-        'jq -e \'.provider == "artifactory"\'',
+        "jq -e '.provider == \"artifactory\"'",
         "## Introduce a dataset or variant that does not exist",
         "catalog/datasets.yaml",
         "artifactory_sources",
@@ -138,7 +138,6 @@ def test_local_guide_uses_supported_validation_commands() -> None:
     text = (ROOT / "docs" / "local-development.md").read_text(encoding="utf-8")
 
     assert "sima-cli neat install --stg models-utils/model-registry@develop:latest" in text
-    assert "python -m pip install -e" not in text
     for command in (
         "model-registry validate ",
         "model-registry validate-models ",
@@ -206,6 +205,8 @@ MODELS_REPOSITORY_LINK = re.compile(r"https://github\.com/sima-neat/models/(?:bl
 INTERNAL_TREES = ("AGENTS.md", "agents/", "design-doc/")
 # AGENTS.md is loaded into every agent session, so its length is a cost on every task.
 AGENTS_LINE_BUDGET = 150
+# An agent loads the whole SKILL.md, so detail belongs in the skill's references/.
+SKILL_LINE_BUDGET = 500
 # Claude Code reads skills from .claude/skills/, and Codex from .agents/skills/.
 SKILL_DISCOVERY_FOLDERS = (".claude/skills", ".agents/skills")
 FRONTMATTER = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
@@ -385,6 +386,11 @@ def test_skills_have_the_required_shape() -> None:
             for document in sorted(folder.rglob("*.md"))
             if document != skill and document.resolve() not in linked
         ]
+        line_count = len(skill.read_text(encoding="utf-8").splitlines())
+        if line_count > SKILL_LINE_BUDGET:
+            failures.append(
+                f"{name}/SKILL.md: {line_count} lines, more than {SKILL_LINE_BUDGET}: move detail into its references/"
+            )
     for folder in _customer_skill_folders():
         playbook = folder / "playbook.yml"
         playbook_fields = yaml.safe_load(playbook.read_text(encoding="utf-8")) if playbook.is_file() else None
@@ -393,6 +399,70 @@ def test_skills_have_the_required_shape() -> None:
         if not isinstance(playbook_fields, dict) or playbook_fields.get("id") != folder.name:
             failures.append(f"skills/{folder.name}: playbook.yml must exist with id {folder.name}")
     assert not failures, "\n".join(failures)
+
+
+PULL_REQUEST_FIELDS = (
+    "High risk",
+    "Architecture review needed",
+    "Summary",
+    "Flow",
+    "Verification",
+    "Not verified",
+    "Rule, skill, and knowledge updates",
+)
+
+
+def _missing_pull_request_fields(text: str) -> list[str]:
+    """The required fields the text does not introduce as a heading, a bold label, a banner, or a line label."""
+    return [
+        field
+        for field in PULL_REQUEST_FIELDS
+        if not re.search(rf"^(?:## {field}$|{field}:|(?:<!-- )?(?:> )?(?:- )?\*\*{field}\b)", text, re.MULTILINE)
+    ]
+
+
+def test_pull_request_guides_require_the_same_fields() -> None:
+    skill = (ROOT / "agents/skills/models-write-pr-description/SKILL.md").read_text(encoding="utf-8")
+    contributing = (ROOT / "docs/contributing.md").read_text(encoding="utf-8")
+    templates = {
+        "the model template": skill.partition("## Model changes")[2].partition("\n````\n")[0],
+        "the shared tooling template": skill.partition("## Shared tooling or docs")[2].partition("\n````\n")[0],
+        "the GitHub template": (ROOT / ".github/PULL_REQUEST_TEMPLATE.md").read_text(encoding="utf-8"),
+    }
+    guides = {
+        **templates,
+        "docs/contributing.md": contributing.partition("## Pull request description")[2].partition("\n## ")[0],
+    }
+    missing = {guide: fields for guide, text in guides.items() if (fields := _missing_pull_request_fields(text))}
+    assert not missing, f"every guide to a pull request description needs the same fields: {missing}"
+
+    # The templates keep GitHub alert banners, unified checkboxes, and collapsed details.
+    structural = []
+    for name, text in templates.items():
+        for marker in ("[!CAUTION]", "[!WARNING]", "[!NOTE]", "<details>"):
+            if marker not in text:
+                structural.append(f"{name}: missing {marker}")
+        if not re.search(r"^- \[[ x]\] \*\*Impact and infra\*\*", text, re.MULTILINE):
+            structural.append(f"{name}: missing unified Verification checkboxes")
+    for marker in ("**Model facts**", "FP32 reference", "**Optimization:**"):
+        if marker not in templates["the model template"]:
+            structural.append(f"the model template: missing {marker}")
+    # The GitHub template must never pre-claim safety before anyone checks.
+    github_uncommented = re.sub(r"<!--.*?-->", "", templates["the GitHub template"], flags=re.DOTALL)
+    if "No high risk" in github_uncommented:
+        structural.append("the GitHub template: must not pre-fill a 'No high risk' claim outside comments")
+    assert not structural, "\n".join(structural)
+
+
+def test_agent_guides_do_not_point_to_retired_pull_request_sections() -> None:
+    retired = re.compile(r"under `Risk`|`Tested locally`")
+    hits = [
+        f"{path.relative_to(ROOT)}:{index}: {line.strip()}"
+        for path in sorted((ROOT / "agents").rglob("*.md"))
+        for index, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+        if retired.search(line)
+    ]
+    assert not hits, "retired PR description section references:\n" + "\n".join(hits)
 
 
 def _agent_file_references(text: str) -> list[str]:

@@ -1138,14 +1138,16 @@ def main() -> None:
         "--synthetic-genai", action="store_true", help="add labeled illustrative language-model benchmarks"
     )
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--port", type=int, default=8765, help="0 picks a free port")
     parser.add_argument("--root", type=Path, default=BROWSER, help="directory to serve, such as website/portal-build")
     args = parser.parse_args()
     SYNTHETIC_GENAI = args.synthetic_genai
     run_id = first_variant_run_id()
     os.chdir(args.root)
+    # One page requests about thirty modules at once. The default queue of 5 resets some of them.
+    ThreadingHTTPServer.request_queue_size = 128
     server = ThreadingHTTPServer((args.host, args.port), PreviewHandler)
-    print(f"Model browser preview: http://{args.host}:{args.port}/?run={run_id}", flush=True)
+    print(f"Model browser preview: http://{args.host}:{server.server_port}/?run={run_id}", flush=True)
     server.serve_forever()
 
 

@@ -160,7 +160,8 @@ visitor can see.
   numbers together, and never mark one component best against a different component.
 - Render the current model report version, version 1. A metric with no tile or card
   goes under Other measurements, so every reported metric stays visible in the
-  developer view. `CUSTOMER_HIDDEN_METRICS` lists the metrics the customer view leaves out.
+  developer view. The customer view leaves out the metrics
+  `metrics.json` marks `internal`, which `CUSTOMER_HIDDEN_METRICS` lists.
 - Add a new metric to `tools/model_report/metrics.json` and to `metrics.js` or
   `accuracy-metrics.js`. Tests keep their labels, units, and directions in step.
 - Name each pipeline and speech reading in the catalog table with its label in
@@ -193,9 +194,10 @@ visitor can see.
 3. Run `npm run typecheck --prefix website`.
 4. Run `npm run build:portal --prefix website`.
 5. Run `npm run smoke:portal --prefix website`.
-6. Open each changed page in `preview.py` at desktop, tablet (about 768 pixels) and
-   phone width, in light and dark. A table that fits the desktop and stacks on a phone
-   can still overflow between the two.
+6. Run `python scripts/verify.py browser --base origin/develop` and look at every capture it
+   writes. It checks and captures each changed page at desktop, tablet (768 pixels) and
+   phone width, in light and dark, for both audiences. A table that fits the desktop and
+   stacks on a phone can still overflow between the two.
 
 `build:portal` and `smoke:portal` need a Python with the repository installed, as
 [Run the browser locally](#run-the-browser-locally) describes.

@@ -20,8 +20,11 @@ description: Updates the public developer guides in docs/ when a command, model 
    If the evidence is inconclusive, flag the question. In a review-only task,
    report the correction without editing.
 4. **Verify the path.** Follow the [page checks](../../references/writing-docs.md#before-a-page-merges).
-   Recheck links and examples after edits. Report what you ran and identify any
-   commands you could only check against source.
+   Recheck links and examples after edits. The guide passes only when every command, flag,
+   path and value on the changed path matches current source, no page still describes the old
+   behavior, and a reader with no other context can finish the task without guessing. Fix
+   each failure ([acceptance bar](../../references/verification.md#the-acceptance-bar)).
+   Report what you ran and identify any commands you could only check against source.
 
 For example, “the detector makes eight predictions per second” leaves the unit unclear.
 “The detector processes eight 1280x720 frames per second, from Neat's letterbox to the decoded boxes”

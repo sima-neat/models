@@ -88,7 +88,8 @@ a hashed file changes its fingerprint. A later run may have to rebuild the remai
 - A code owner in `.github/CODEOWNERS` approves a pull request that reruns models it is not
   about. Until then, cancel the branch's **Vulcan Model Orchestrator** run after each push with
   `gh run cancel <run-id>`, and start it with `gh run rerun <run-id>` after the approval.
-- The pull request description states the same on the `Reruns` line under `Risk`.
+- The pull request description states the same in the top `CAUTION` banner (or under `Impact and
+  infra` in `## Verification` when only the pull request's own model reruns).
 
 ## Rules no check catches
 
@@ -475,8 +476,10 @@ the runtime.
   `branch_deployments` as Vulcan returns them. Never write or infer one.
 - **Check `sima-cli` before you change what it reads.** `sima-cli models` reads each branch's
   catalog, reads the registry runs and their reports, and downloads the package as a ZIP, an
-  MPK, or an LLiMa folder through its manifest. No test here runs it. Before you add, rename,
-  remove, or reinterpret a field or file in one of these, read the code that uses it in
+  MPK, or an LLiMa folder through its manifest. `tests/test_sima_cli.py` runs its list, model
+  card, and download commands against the preview, with the latest release in CI. It covers
+  neither the `develop` version nor an older catalog. Before you add,
+  rename, remove, or reinterpret a field or file in one of these, read the code that uses it in
   `sima_cli/models/` of [`sima-neat/sima-cli`](https://github.com/sima-neat/sima-cli), on
   `develop` and in the latest release. The change must work with the installed release, which
   customers update on their own schedule. The new `sima-cli` must work with older catalogs
@@ -557,6 +560,7 @@ Every pull request feeds what its work taught back into the file that owns the t
 
   | The lesson is about | It goes in |
   |---|---|
+  | A mistake a test can catch, with one right answer and no correct change it would reject | a test under `tests/`, or in `website/scripts/portal-checks.mjs` for a browser page, in place of a rule |
   | A graph surgery pattern, an operator fact, or a quantization or compile option | `skills/sima-compile-model/references/` |
   | A way to measure performance or accuracy | `skills/sima-benchmark-model/` |
   | Python readability across scripts, tests and tooling | [coding-style.md](coding-style.md) |

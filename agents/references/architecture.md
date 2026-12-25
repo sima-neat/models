@@ -297,7 +297,7 @@ stage of every model that hashes it.
 | `speech_timing.py` | `timed_transcribe` wraps the plain-text `transcribe(audio, *, on_stage_end=None)` of an ONNX speech model's `scripts/inference.py` in timed `Step` values, with one `StageClock` per recording. A model that reports no stage boundary gets whole-step time only. Hashed into both benchmark fingerprints of the stage scripts that import it (`SPEECH_TIMING_TOOLING`), and no other. |
 | `speech_error_rates.py` | Scoring speech recognition transcripts: one text normalization per language, then corpus word and character error rates (`wer`, `wer_as_written`, `cer`), which `error_rates` returns together, or `cer` alone for a language written without spaces (`UNSPACED_LANGUAGES`). Hashed only into the accuracy fingerprints of models that must report `wer`, `wer_as_written` or `cer`. |
 | `english_normalizer.py`, `english_spelling.json` | Whisper's English text normalizer and its British-American spelling map, which `speech_error_rates.py` scores English with. Hashed with it. |
-| `metrics.json` | The one metric vocabulary: each metric's stage, label, unit, direction, Vulcan measurement name (`registry_name`), and whether a performance report requires it. A speech recognition report requires `REQUIRED_SPEECH_PERFORMANCE_METRICS` in `report_publication.py` instead. |
+| `metrics.json` | The one metric vocabulary: each metric's stage, label, unit, direction, Vulcan measurement name (`registry_name`), whether a performance report requires it, and whether customers see a performance metric (`audience`). A speech recognition report requires `REQUIRED_SPEECH_PERFORMANCE_METRICS` in `report_publication.py` instead. |
 
 ### `tools/model_inputs`
 

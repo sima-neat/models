@@ -224,6 +224,7 @@ def test_compile_workflow_has_independent_build_stages() -> None:
         "production-portal",
         "publish-production-model-browser",
         "report-partial-publication",
+        "build-results",
     }
 
 
@@ -1371,6 +1372,49 @@ def test_the_report_runs_only_when_compile_was_not_skipped(compile_result: str, 
         )
         is expected
     )
+
+
+# These orchestrator jobs publish the site and the release, or judge reused builds. Every other job decides whether
+# a build has its result.
+JOBS_OUTSIDE_THE_GATE = {
+    "check-regressions",
+    "portal",
+    "resolve-staging-browser-config",
+    "publish-model-browser",
+    "publish-selection",
+    "production-portal",
+    "publish-production-model-browser",
+}
+
+
+def test_build_results_waits_for_every_job_that_produces_a_result() -> None:
+    jobs = load(WORKFLOW)["jobs"]
+    gate = jobs["build-results"]
+
+    assert set(gate["needs"]) == set(jobs) - JOBS_OUTSIDE_THE_GATE - {"build-results"}
+    # GitHub skips a job whose dependency failed, and a skipped required check passes.
+    assert gate["if"] == "always()"
+
+
+@pytest.mark.parametrize(
+    ("result", "fails"), [("success", False), ("skipped", False), ("failure", True), ("cancelled", True)]
+)
+def test_build_results_fails_when_a_job_has_no_result(result: str, fails: bool) -> None:
+    gate = step(load(WORKFLOW)["jobs"]["build-results"], "Fail when a planned build has no result")
+
+    # `contains` in a workflow expression is membership in a list.
+    condition = re.sub(r"contains\((\S+), ('\w+')\)", r"(\2 in \1)", gate["if"])
+    assert evaluate(condition, {"needs.*.result": ["success", "skipped", result]}) is fails
+    assert "exit 1" in gate["run"]
+
+
+@pytest.mark.parametrize(
+    ("event", "name"), [("push", "Build results"), ("workflow_dispatch", "Build results (manual run)")]
+)
+def test_a_manual_run_cannot_replace_the_required_check(event: str, name: str) -> None:
+    expression = load(WORKFLOW)["jobs"]["build-results"]["name"]
+
+    assert evaluate(expression.removeprefix("${{").removesuffix("}}").strip(), {"github.event_name": event}) == name
 
 
 # Reusable build workflow: compile on the self-hosted compiler

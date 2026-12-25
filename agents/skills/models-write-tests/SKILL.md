@@ -34,4 +34,6 @@ needs a special mode in the example, simplify or omit the test.
 4. Run the affected tests. Check that the intended cases ran, including any
    sibling consumers listed in the [change map](../../change-map.md).
    Explain skips and deselections. Report host tests, saved reports and fresh
-   compiler, SDK or DevKit runs separately.
+   compiler, SDK or DevKit runs separately. A new test is accepted only when it fails with
+   the behavior broken and passes with it restored. Try both
+   ([acceptance bar](../../references/verification.md#the-acceptance-bar)).

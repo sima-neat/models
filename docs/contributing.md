@@ -135,25 +135,49 @@ Model authors do not invoke those publication steps themselves.
 
 ## Pull request description
 
-The pull request template holds the sections of a change to shared files. A model change
-replaces `What changed` and `Tests` with one block per model. Fill each section so a reviewer
-can judge the change without running it:
+The pull request template puts risk, critical changes, model facts, results, and verification on
+the first screen so a reviewer can judge the change quickly. No CI check restricts pull request
+body wording, so keep human descriptions concise while covering every applicable item. Leave out
+the history of intermediate commits, past review discussion, explanations of what does not rerun,
+and facts another section already states.
 
-- **Summary:** two or three plain sentences that say why the change is needed and how it meets
-  that need.
-- **Risk:** first which stages the change reruns for which models, following [what a change
-  reruns](adding-a-model.md#9-know-what-a-change-reruns), then each other thing that can break.
-- **What changed:** for each change to a shared file, what was added, changed, or removed, what
-  was there before, and why.
-- **One block per changed model:** the upstream source and revision, the research paper or
-  technical report or where you looked for one, the license and its redistribution terms,
-  the components in run order with a text diagram of the pipeline, each graph rewrite with
-  its reason, the quantization and compiler options of each build profile, the variants, the accuracy dataset, and a table with each variant's performance and accuracy. Give the reference used for
-  each dataset, if any, and its source. Use the measured baseline when available.
-  Only non-ONNX models can fall back to a published score for the evaluated split.
-- **Not verified:** each stage or check that did not run, and why.
-- **Tested locally:** which stages you ran for each build and whether each passed:
-  compilation, MPK verification, the compile tests, performance, and accuracy.
+- **High risk:** replace the opening placeholder with a red `> [!CAUTION]` banner whenever the
+  change touches infrastructure (`tools/`, `scripts/`, `.github/`, `schemas/`,
+  `artifact-browser/`, `website/`, or `deps/`), reruns unrelated models (following [what a change
+  reruns](adding-a-model.md#9-know-what-a-change-reruns)), changes permissions or runners, breaks a
+  published release, the deployed browser, or an installed `sima-cli`, or introduces a `develop` to
+  `main` merge blocker. List the exact items that need review and approval.
+- **Architecture review needed:** add an amber `> [!WARNING]` banner at the top whenever the
+  design is new, differs from existing patterns, or has an open trade-off that needs code-owner
+  attention, naming the files and the decision to settle. When neither high risk nor architecture
+  review applies, replace the placeholder with a blue `> [!NOTE]` stating `No high risk` and
+  `Infrastructure untouched`.
+- **Summary:** two to four short bullets with only the critical changes: the architectural shift,
+  the key fix or feature, and the headline outcome.
+- **Model facts:** for a new or changed model, four visible lines under the summary. They give the
+  source and paper, the license with its redistribution terms and whether the model is
+  downloadable, each variant with its calibration method and dataset, and the key graph surgery.
+- **Flow:** a Mermaid flowchart (or text diagram) showing the model pipeline (inputs, MLA
+  components, CPU steps, decoder, and outputs) or how changed scripts, workflows, tests, and
+  consumers connect, with `(new)` and `(changed)` markers.
+- **Results:** for a model change, a timing note and a table directly below the flowgraph, with one
+  row per variant. Its columns give the compile status, performance, accuracy, FP32 reference (or a
+  precision-labelled baseline such as `0.712 BF16`, plus any published reference, or `none`), CI
+  compile time, CI benchmark time, and runner. Below it, add a one-line optimization judgment, the
+  commit the results came from, and a link to the GPU Reference Accuracy run when measured on GPU
+  (otherwise state the reference precision and source, or `none`).
+- **Verification:** unified checkboxes covering impact and infrastructure, host and CI tests, UI
+  and README inspection (open affected pages in the
+  [local preview](https://github.com/sima-neat/models/blob/develop/artifact-browser/README.md#run-the-browser-locally)
+  at phone, tablet, and desktop width in both themes, confirm minimal UI and human-readable docs,
+  and state what you saw rather than "UI checked"), code readability and reference adherence,
+  compile and optimization, DevKit benchmarks and baseline comparison (including the GPU Reference
+  Accuracy run when applicable), and self-review. Check `[x]` only with a short observation of
+  what was verified, and leave pending or non-applicable items unchecked `[ ]` with the reason.
+- **Not verified:** each stage or check that did not run, by build and venue, and why.
+- **Details (collapsed):** place the full list of changes, the test inventory, license file pins,
+  non-default compile parameters, and per-output numerical fidelity inside a collapsed `<details>`
+  block.
 - **Rule, skill, and knowledge updates:** each guide or skill the change corrects or extends,
   or `none` with the reason.
 

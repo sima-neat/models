@@ -29,7 +29,7 @@ with `sima-`, because Claude Code lets a personal skill of the same name hide a 
 - [Write or refactor scripts](agents/skills/models-write-scripts/SKILL.md) and [check the inference graph](agents/skills/models-write-scripts/references/inference.md#check-the-graph).
 - [Write model or repository tests](agents/skills/models-write-tests/SKILL.md).
 - [Update the public guides](agents/skills/models-update-docs/SKILL.md) whenever developer steps or results change.
-- [Review a change](agents/skills/models-review-pr/SKILL.md).
+- [Verify a finished change](agents/skills/models-verify/SKILL.md), its pages included, then [review it](agents/skills/models-review-pr/SKILL.md).
 - [Write a PR description](agents/skills/models-write-pr-description/SKILL.md).
 - Customer skills, used here too: [`sima-compile-model`](skills/sima-compile-model/SKILL.md)
   for operator audit, graph surgery, quantization, and compilation, and
@@ -41,9 +41,10 @@ with `sima-`, because Claude Code lets a personal skill of the same name hide a 
 | When you | Read |
 |---|---|
 | change a field, script, schema, command, or workflow that other files depend on | [agents/change-map.md](agents/change-map.md) |
+| start a change, or check whether it is ready for review | [agents/references/verification.md](agents/references/verification.md) |
 | write or review Python | [Coding style](agents/coding-style.md) and the applicable script or test guides in [Skills](#skills) |
 | decide which model script or helper owns a step, or which stage its edit reruns | [Model scripts](agents/references/architecture.md#model-scripts) |
-| draw or review a model's flowgraph | [agents/references/flowgraph.md](agents/references/flowgraph.md) |
+| draw or review a pull request's flowgraph | [agents/references/flowgraph.md](agents/references/flowgraph.md) |
 | write or review the text of a model README | [agents/references/writing-model-readmes.md](agents/references/writing-model-readmes.md) |
 | write or change a page under `docs/`, or check the wording of any text a person or agent reads | [agents/references/writing-docs.md](agents/references/writing-docs.md) |
 | change shared tooling under `tools/` | [agents/references/architecture.md](agents/references/architecture.md) |
@@ -118,9 +119,8 @@ When a lesson cannot be written without one of these, leave it out and tell the 
 Read [what a pull request submits](docs/contributing.md). Before you request
 review of any change, run `models-review-pr` on it in a fresh session or subagent.
 
-Before a push, run [both Ruff checks](docs/local-development.md#check-python-formatting),
-`python -m pytest` and `model-registry validate models/<model_id>`. Report which stages
-you ran and where. CI publishes the results.
+Before a push, run `models-verify` and meet every criterion of the [acceptance bar](agents/references/verification.md#the-acceptance-bar).
+Its criteria are fixed: only the user can accept a fault the change adds. CI publishes the results.
 
 A pull request runs only `Target Branch Checks` and `PR Sanitization`, on GitHub-hosted
 runners. Every push to a branch of this repository runs `Vulcan Model Orchestrator`. It plans
@@ -131,14 +131,14 @@ plans](agents/references/branch-catalogs.md#which-models-a-push-plans)).
 ## Code Review Rules
 
 Every review, the automatic one included, follows
-[`models-review-pr`](agents/skills/models-review-pr/SKILL.md) and opens with two verdicts:
+[`models-review-pr`](agents/skills/models-review-pr/SKILL.md) and opens with three verdicts:
 
-1. **Shape:** whether the change follows [agents/rules.md](agents/rules.md),
-   [agents/coding-style.md](agents/coding-style.md), and
-   [agents/change-map.md](agents/change-map.md), including the applicable script and test guides.
-2. **Rule, skill, and knowledge updates:** the text the change should add or correct, as
-   [where a lesson goes](agents/rules.md#where-a-lesson-goes) defines, or
-   `Rule, skill, and knowledge updates: none` with the reason.
+1. **Shape:** whether the change follows [agents/rules.md](agents/rules.md), [agents/coding-style.md](agents/coding-style.md),
+   [agents/change-map.md](agents/change-map.md), and the applicable script and test guides.
+2. **Rule, skill, and knowledge updates:** the text to add or correct, as
+   [where a lesson goes](agents/rules.md#where-a-lesson-goes) defines, or `none` with the reason.
+3. **Fit and risk:** whether the change belongs in the repository in this form, what it could
+   break, and whether a code owner should look closely.
 
 Report each of these as P1, because the next agent acts on the stale text:
 

@@ -32,6 +32,9 @@ or the files in its package, check how [`sima-cli`](https://github.com/sima-neat
 
 ## Steps
 
+Read the [acceptance bar](../../references/verification.md#the-acceptance-bar) and
+[check the impact](../../references/verification.md#1-check-the-impact) before step 1.
+
 1. Decide what the product contains, as
    [step 1](../../../docs/adding-a-model.md#1-decide-what-the-product-contains) lists: the
    source and its owner, the license, the components in run order, the build profiles, and the
@@ -112,6 +115,8 @@ or the files in its package, check how [`sima-cli`](https://github.com/sima-neat
    - For an ONNX model, run `baseline_accuracy.py` on the verified conversion output or
      pinned graph, review its `reference.json` and `reference-metrics.yaml`, and copy the
      entry into `reference_metrics` ([baseline](../../../docs/local-accuracy-development.md#baseline)).
+     When the script needs a GPU, dispatch the
+     [reference accuracy workflow](../../references/ci-flow.md#reference-accuracy).
      It is the model's only reference for the model browser and the 8% check; a published
      score never replaces it. Take `tests/tests.yaml` values from the DevKit reports.
 
@@ -139,8 +144,8 @@ or the files in its package, check how [`sima-cli`](https://github.com/sima-neat
 
    Use [models-update-docs](../models-update-docs/SKILL.md) if developers need to
    follow a new step or should expect a different result.
-8. Run [both Ruff checks](../../../docs/local-development.md#check-python-formatting),
-   `python -m pytest` and `model-registry validate models/<model_id>`.
+8. Run the [host checks](../../references/verification.md#2-run-the-host-checks) that apply to
+   the changed files.
    `tests/test_target_branch_checks.py` rejects a committed file that `.gitignore` excludes or
    that is larger than [`rules.md` "Limits"](../../rules.md#limits) allows, unless
    `ALLOWED_FILES` lists it. The step is done when all checks pass.
@@ -162,10 +167,16 @@ or the files in its package, check how [`sima-cli`](https://github.com/sima-neat
     declares accuracy ([benchmark
     locally](../../../docs/local-development.md#benchmark-locally-on-a-modalix-devkit)). A
     direct `performance.py` run sets no clocks and runs no `check-report`, and it needs
-    `--output`, and `--dataset` for a model with an accuracy dataset, beside `--mpk`. The
-    step is done when any standalone example worked, every declared build and stage wrote
-    `model-report.json` and passed its stage test (or its failure or skip is recorded for the
-    description), and each precision step 4 left out has the measurement that rules it out.
+    `--output`, and `--dataset` for a model with an accuracy dataset, beside `--mpk`.
+    After compilation and DevKit runs finish, evaluate the compile log and benchmark numbers:
+    confirm whether every operator lands on the MLA, check surgery and quantization choices
+    against [`sima-compile-model`](../../../skills/sima-compile-model/SKILL.md), compare DevKit
+    accuracy against the GPU CI FP32 baseline, and judge whether throughput, latency, and
+    accuracy make sense or leave room for further optimization. The step is done when any
+    standalone example worked, every declared build and stage wrote `model-report.json` and
+    passed its stage test (or its failure or skip is recorded for the description), each
+    precision step 4 left out has the measurement that rules it out, and the optimization
+    evaluation is ready for the description.
     For an accuracy scheduling change, also record per build the stage wall time and the
     prediction parity with the synchronous path.
 11. Before a push, list the stages the change reruns, per model and build profile, with
@@ -188,10 +199,18 @@ or the files in its package, check how [`sima-cli`](https://github.com/sima-neat
     because customers' agents act on those skills. A step this workflow lacked goes into the
     repository skill that runs it. The step is done when each lesson is written into its file,
     or the description records `Rule, skill, and knowledge updates: none` with the reason.
-13. Write the description with [`models-write-pr-description`](../models-write-pr-description/SKILL.md). It
-    reports which stages ran and where. CI publishes the results. The step is done when every
-    local run appears in the description labelled local, and every stage not run is under
-    `Not verified`.
+13. Judge the finished change against every criterion of the
+    [acceptance bar](../../references/verification.md#the-acceptance-bar), using the evidence
+    from steps 8 to 11, and run [`models-verify`](../models-verify/SKILL.md) whenever a visitor
+    could see a difference (a new model always changes its model page and the catalog, so
+    inspect both). Then write the description with
+    [`models-write-pr-description`](../models-write-pr-description/SKILL.md), filling the top
+    risk and architecture banners, the `Flow` graph, the `Optimization` note, and every item of
+    the `Verification` checklist. It reports which stages ran and where. CI publishes the
+    results. The step is done when every criterion passes, has a reason it does not apply, or
+    needs evidence that only CI or a release can supply and is under `Not verified` with that
+    venue, every local run appears in the description labelled local, and every stage not run
+    is under `Not verified`.
 14. Run [`models-review-pr`](../models-review-pr/SKILL.md) in a fresh session or subagent, and give
     it the issue, the target branch, and the description. The step is done when each blocker is
     fixed, and each other finding is fixed or reported to the user.

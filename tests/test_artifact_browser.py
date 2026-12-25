@@ -701,6 +701,24 @@ def test_browser_performance_metrics_match_the_model_report_metrics() -> None:
     assert not [m["label"] for m in expected.values() if re.search(r"\b(EV74|A65)\b", m["label"])]
 
 
+def test_customer_view_hides_exactly_the_metrics_marked_internal() -> None:
+    # Customers can read every reported accuracy score. A performance metric says who reads it.
+    audiences = {name: metric.get("audience") for name, metric in _report_metrics("performance").items()}
+    unmarked = [name for name, audience in audiences.items() if audience not in ("public", "internal")]
+    assert not unmarked, f'Set "audience" to "public" or "internal" in tools/model_report/metrics.json: {unmarked}'
+
+    hidden = subprocess.run(
+        [
+            "node", "--input-type=module", "--eval",
+            "const {CUSTOMER_HIDDEN_METRICS} = await import('./artifact-browser/model-report.js');"
+            "console.log(JSON.stringify(CUSTOMER_HIDDEN_METRICS));",
+        ],
+        cwd=ROOT, check=True, capture_output=True, text=True,
+    )  # fmt: skip
+
+    assert set(json.loads(hidden.stdout)) == {name for name, audience in audiences.items() if audience == "internal"}
+
+
 def test_browser_telemetry_readings_match_the_model_report_metrics() -> None:
     # The browser takes each telemetry metric's minimum, maximum and samples from the reading metrics.json names.
     source = (BROWSER / "model-report.js").read_text(encoding="utf-8")
@@ -970,8 +988,9 @@ def test_developer_docs_workflow_only_validates_the_combined_portal() -> None:
     assert portal_build["env"] == {
         "DOCS_SITE_URL": "${{ inputs.environment == 'production' && 'https://developer.sima.ai'"
         " || 'https://developer-stg.sima.ai' }}",
-        "DOCS_BASE_URL": "/models/",
     }
+    # The smoke test needs the path the build used, so both steps take it from the job.
+    assert build["env"]["DOCS_BASE_URL"] == "/models/"
     assert not any("pages" in step.get("uses", "") for step in build["steps"])
 
 
