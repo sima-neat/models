@@ -4,40 +4,46 @@
 
 ## Overview
 
-SSD-MobileNet V2 is a lightweight single-shot object detector trained on COCO.
-It combines a MobileNet V2 backbone with predictions from 1,917 reference
-boxes, also called anchors, over six grid levels. The network returns separate
-box offsets and class logits. Your application can decode these predictions
-with the source reference steps below, or select Neat's SSD decoder for a
-single bounding-box result in the original image's coordinates.
+SSD-MobileNet V2 finds everyday objects in an image, such as people, vehicles, and
+animals, and returns a box, a class, and a score for each one. Use it to count,
+track, or monitor objects in live camera streams. It is trained on the 80 object
+classes of the COCO dataset. The whole image is resized to a small square, so
+small or distant objects are often missed.
 
-## Inputs and outputs
+## Inputs
 
-**Input.** The network expects 300×300 RGB values scaled to -1 to 1. With the
-Model API image route, pass the original RGB image and enable stretch resizing
-with explicit mean and standard deviation of 0.5. Do not resize or normalize
-again in the application. The source reference uses TensorFlow's asymmetric
-bilinear resize; the native image route is not claimed to be bit-equivalent.
+One 300×300×3 (height, width, channel) RGB image with values from -1 to 1.
 
-**Compiled outputs.** Twelve tensors over grids of 19, 10, 5, 3, 2 and 1 cells.
-The first grid has three anchors per cell; the others have six:
+Preprocessing:
 
-- `ssd_loc_0` to `ssd_loc_5`: box offsets (y, x, height, width), four values per anchor.
-- `ssd_confidence_0` to `ssd_confidence_5`: 91 class logits per anchor.
+1. Resize the whole image to 300×300 with bilinear resampling, without keeping its aspect ratio.
+2. Divide by 127.5 and subtract 1.
 
-The independent source reference decodes them as follows:
+## Outputs
 
-1. Reconstruct the source export's exact FP32 reference boxes for the six grids.
-2. Multiply offsets by FP32 0.1, 0.1, 0.2 and 0.2, adjust each reference box, clip to the image and discard nonpositive-area boxes.
-3. Apply a sigmoid to the foreground logits.
-4. Suppress overlapping boxes within each class and keep the best 100 detections overall.
-5. Map the boxes to the original image dimensions.
+| Output | Grid | Per anchor |
+|---|---|---|
+| `ssd_loc_0` to `ssd_loc_5` | 19×19, 10×10, 5×5, 3×3, 2×2, 1×1 | encoded y, x, height, width |
+| `ssd_confidence_0` to `ssd_confidence_5` | same | 91 class logits |
 
-Class index i is COCO category ID i; index 0 is background and ten indexes are
-unused. `BoxDecodeType.Ssd` selects Neat's native multiclass SSD
-policy and returns one typed bounding-box tensor. Its results are not claimed to be bit-equivalent to
-the floating-point source reference. The pinned V1 and V2 exports share this
-TF300 decoding contract; no backbone-specific decoder option is needed.
+There are 3 anchors per cell on the first grid, then 6.
+
+Postprocessing:
+
+[BoxDecode](https://developer.sima.ai/software/reference/boxdecode_decode_types) with decode type `Ssd` runs these steps with `top_k=100`, `score_threshold=1e-8`, and `nms_iou_threshold=0.6`:
+
+1. The cell in column c and row r of a g×g grid has its anchors centered at ((c + 0.5) / g, (r + 0.5) / g).
+2. The six grids have the scales s = 0.2, 0.35, 0.5, 0.65, 0.8, 0.95, followed by 1. Each cell has six anchors, in this order: s×s, width s√a and height s/√a for a = 2, 1/2, 3, 1/3, then a square of √(s × next scale). The first grid has three instead: 0.1×0.1, then a = 2 and 1/2.
+3. The box center is the anchor center plus 0.1 × (x, y) × the anchor size. The box size is the anchor size × exp(0.2 × (width, height)).
+4. Apply a sigmoid to the class logits. Class 0 is the background.
+5. Keep the highest-scoring class from 1 to 90 for each anchor if its score is at least 1e-8.
+6. Within each class, remove a box that overlaps a higher-scoring one with an IoU above 0.6. Keep the best 100 boxes.
+7. Multiply by the image width and height, and clip to the image.
+
+A decoder that ranks every anchor-class pair in step 5 can return different
+detections.
+
+The class index is the COCO category ID.
 
 ## Building applications
 

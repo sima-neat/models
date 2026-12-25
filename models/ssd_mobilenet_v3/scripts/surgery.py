@@ -1,182 +1,83 @@
-"""Cut the complete TorchVision source at normalized input and twelve raw heads.
-
-Only ONNX/compiler-declared dependencies are required. The original source owns
-preprocessing, decode and NMS; the native pipeline implements those removed steps.
-"""
+"""Cut SSD-MobileNet V3 from its normalized input to its raw heads for convert.py, before in-graph decode and NMS."""
 
 from __future__ import annotations
 
-import hashlib
-from collections import Counter
 from pathlib import Path
 
 import onnx
+from model_utils.onnx_graph import finalize_graph, prune, rename_value
 
-SOURCE_INPUT = "image"
-WEIGHTS_SHA256 = "a79551df90c79834bcd3bb3845ef9d966b5449a3a9b2833ae8404778ca5d65d2"
-INPUT_NAME = "images"
-INPUT_SHAPE = (1, 3, 320, 320)
-FEATURE_SIZES = (20, 10, 5, 3, 2, 1)
-OUTPUTS = tuple(
-    (f"ssd_{role}_{level}", (1, 6 * columns, size, size))
-    for role, columns in (("loc", 4), ("confidence", 91))
-    for level, size in enumerate(FEATURE_SIZES)
-)
+IMAGE_SIZE = 320
+# COCO category IDs 1 to 90 after the background class 0.
+CLASS_COUNT = 91
+GRIDS = (20, 10, 5, 3, 2, 1)
+ANCHORS = (6, 6, 6, 6, 6, 6)
 
-HEADS = tuple(
-    f"/detector/head/{role}_head/module_list.{level}/module_list.{level}.1/Conv_output_0"
-    for role in ("regression", "classification")
-    for level in range(6)
-)
+# The export takes a [0, 1] image and returns decoded detections. The network reads the image after TorchVision's
+# normalization and resize, at its first convolution.
+SOURCE_INPUTS = ["image"]
+SOURCE_OUTPUTS = ["boxes", "scores", "labels"]
+FIRST_CONV = "/detector/backbone/features.0/features.0.0/features.0.0.0/Conv"
 
-
-def sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
-def audit(path: Path) -> dict:
-    graph = onnx.load(path, load_external_data=False)
-    onnx.checker.check_model(graph, full_check=True)
-    operators = Counter(node.op_type for node in graph.graph.node)
-    if (
-        operators["Conv"] != 98
-        or operators["BatchNormalization"]
-        or operators["QuantizeLinear"]
-        or operators["DequantizeLinear"]
-    ):
-        raise ValueError(f"unexpected FP32 operator contract: {operators}")
-    if [(item.domain, item.version) for item in graph.opset_import] != [("", 17)]:
-        raise ValueError("unexpected ONNX opset")
-
-    def contract(values):
-        return [
-            (
-                item.name,
-                tuple(dim.dim_value for dim in item.type.tensor_type.shape.dim),
-                item.type.tensor_type.elem_type,
-            )
-            for item in values
-        ]
-
-    if contract(graph.graph.input) != [(INPUT_NAME, INPUT_SHAPE, onnx.TensorProto.FLOAT)]:
-        raise ValueError("unexpected public input contract")
-    if contract(graph.graph.output) != [(name, shape, onnx.TensorProto.FLOAT) for name, shape in OUTPUTS]:
-        raise ValueError("unexpected ordered public output contract")
-    if any(tensor.data_location == onnx.TensorProto.EXTERNAL for tensor in graph.graph.initializer):
-        raise ValueError("source must be one self-contained ONNX file")
-    return {
-        "sha256": sha256(path),
-        "size_bytes": path.stat().st_size,
-        "operators": dict(sorted(operators.items())),
-    }
+INPUT = "images"
+INPUT_SHAPE = [1, 3, IMAGE_SIZE, IMAGE_SIZE]
+# Neat's Ssd decoder takes the box heads, then the class heads, each from the finest grid to the coarsest. Every head
+# tensor is the output of the last convolution in its predictor.
+HEADS = {
+    f"{name}_{level}": f"/detector/head/{branch}_head/module_list.{level}/module_list.{level}.1/Conv_output_0"
+    for name, branch in (("ssd_loc", "regression"), ("ssd_confidence", "classification"))
+    for level in range(len(GRIDS))
+}
+OUTPUT_SHAPES = {
+    f"{name}_{level}": [1, anchors * values, grid, grid]
+    for name, values in (("ssd_loc", 4), ("ssd_confidence", CLASS_COUNT))
+    for level, (anchors, grid) in enumerate(zip(ANCHORS, GRIDS))
+}
+OUTPUTS = list(OUTPUT_SHAPES)
 
 
-def audit_source(path: Path) -> dict:
-    """Require the full upstream graph; conversion receipts separately bind its bytes."""
-    graph = onnx.load(path, load_external_data=False)
-    onnx.checker.check_model(graph, full_check=True)
-    operators = Counter(node.op_type for node in graph.graph.node)
+def prepare_model(source: Path, output_dir: Path) -> Path:
+    output_dir.mkdir(parents=True, exist_ok=True)
 
-    props = {item.key: item.value for item in graph.metadata_props}
-    if props.get("sima.torchvision.weights_sha256") != WEIGHTS_SHA256:
-        raise ValueError("unexpected source weights provenance")
+    model = onnx.load(source)
+    onnx.checker.check_model(model)
+    inputs = [value.name for value in model.graph.input]
+    outputs = [value.name for value in model.graph.output]
+    _require(inputs == SOURCE_INPUTS, f"inputs {inputs}")
+    _require(outputs == SOURCE_OUTPUTS, f"outputs {outputs}")
 
-    def nested_nodes(graph):
-        for node in graph.node:
-            yield node
-            for attr in node.attribute:
-                if attr.type == onnx.AttributeProto.GRAPH:
-                    yield from nested_nodes(attr.g)
-                elif attr.type == onnx.AttributeProto.GRAPHS:
-                    for subgraph in attr.graphs:
-                        yield from nested_nodes(subgraph)
+    cut_at_raw_heads(model)
 
-    if sum(node.op_type == "NonMaxSuppression" for node in nested_nodes(graph.graph)) != 1:
-        raise ValueError("full source must retain the original NMS")
-    if operators["Conv"] != 98 or operators["BatchNormalization"] != 70 or operators["Softmax"] != 1:
-        raise ValueError(f"unexpected full-source operator contract: {operators}")
-    if operators["QuantizeLinear"] or operators["DequantizeLinear"]:
-        raise ValueError("expected an FP32 source, not QAT")
-    if [(item.domain, item.version) for item in graph.opset_import] != [("", 17)]:
-        raise ValueError("unexpected source ONNX opset")
-    inputs = graph.graph.input
-    if (
-        len(inputs) != 1
-        or inputs[0].name != SOURCE_INPUT
-        or (
-            tuple(dim.dim_value for dim in inputs[0].type.tensor_type.shape.dim) != INPUT_SHAPE
-            or inputs[0].type.tensor_type.elem_type != onnx.TensorProto.FLOAT
-        )
-    ):
-        raise ValueError("unexpected full-source input contract")
-    outputs = graph.graph.output
-    if [value.name for value in outputs] != ["boxes", "scores", "labels"]:
-        raise ValueError("unexpected full-source output order")
-    for value, rank, dtype in zip(
-        outputs, (2, 1, 1), (onnx.TensorProto.FLOAT, onnx.TensorProto.FLOAT, onnx.TensorProto.INT64), strict=True
-    ):
-        tensor = value.type.tensor_type
-        if tensor.elem_type != dtype or len(tensor.shape.dim) != rank:
-            raise ValueError("unexpected full-source output type/shape")
-        if not tensor.shape.dim[0].dim_param:
-            raise ValueError("source detection count must remain dynamic")
-    if outputs[0].type.tensor_type.shape.dim[1].dim_value != 4:
-        raise ValueError("source boxes must contain four coordinates")
-    if any(tensor.data_location == onnx.TensorProto.EXTERNAL for tensor in graph.graph.initializer):
-        raise ValueError("source must be self-contained")
-    return {"sha256": sha256(path), "size_bytes": path.stat().st_size, "operators": dict(sorted(operators.items()))}
+    model = finalize_graph(model)
+    path = output_dir / "ssd_mobilenet_v3_heads.onnx"
+    onnx.save(model, path)
+
+    return path
 
 
-def cut_raw_heads(graph: onnx.ModelProto) -> onnx.ModelProto:
-    """Extract exactly the declared normalized-input/raw-head boundary."""
-    convolutions = [node for node in graph.graph.node if node.op_type == "Conv"]
-    # Scope the input cut to the pinned backbone, never to an arbitrary first Conv.
-    first = [
-        node for node in convolutions if node.name == "/detector/backbone/features.0/features.0.0/features.0.0.0/Conv"
-    ]
-    if len(first) != 1:
-        raise ValueError("missing unique TorchVision backbone input cut")
-    entry = first[0].input[0]
-    cuts = list(HEADS)
-    for name in cuts:
-        matches = [node for node in convolutions if name in node.output]
-        if len(matches) != 1:
-            raise ValueError(f"missing unique raw-head Conv: {name}")
-    infos = {entry: INPUT_SHAPE, **{name: shape for name, (_, shape) in zip(cuts, OUTPUTS, strict=True)}}
-    # Replace inferred shapes at the explicit boundary with its fixed contract.
-    kept = [value for value in graph.graph.value_info if value.name not in infos]
-    del graph.graph.value_info[:]
-    graph.graph.value_info.extend(kept)
-    graph.graph.value_info.extend(
-        onnx.helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape) for name, shape in infos.items()
+def cut_at_raw_heads(model: onnx.ModelProto) -> None:
+    producers = {name: node for node in model.graph.node for name in node.output}
+    first_convs = [node for node in model.graph.node if node.name == FIRST_CONV and node.op_type == "Conv"]
+    _require(len(first_convs) == 1, f"expected one Conv named {FIRST_CONV}, found {len(first_convs)}")
+    network_input = first_convs[0].input[0]
+    _require(network_input in producers, f"no node produces {network_input}")
+    # Without its producer, the renamed value becomes the graph input, and prune drops the image preprocessing.
+    model.graph.node.remove(producers[network_input])
+    rename_value(model, network_input, INPUT)
+
+    for name, head in HEADS.items():
+        _require(head in producers and producers[head].op_type == "Conv", f"no Conv produces {head}")
+        rename_value(model, head, name)
+
+    del model.graph.input[:]
+    model.graph.input.append(onnx.helper.make_tensor_value_info(INPUT, onnx.TensorProto.FLOAT, INPUT_SHAPE))
+    del model.graph.output[:]
+    model.graph.output.extend(
+        onnx.helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape) for name, shape in OUTPUT_SHAPES.items()
     )
-    raw = onnx.utils.Extractor(graph).extract_model([entry], cuts)
-    rename = {entry: INPUT_NAME, **{old: name for old, (name, _) in zip(cuts, OUTPUTS, strict=True)}}
-    for node in raw.graph.node:
-        for values in (node.input, node.output):
-            for index, value in enumerate(values):
-                if value in rename:
-                    values[index] = rename[value]
-    for values in (raw.graph.input, raw.graph.output, raw.graph.value_info):
-        for value in values:
-            if value.name in rename:
-                value.name = rename[value.name]
-    return raw
+    prune(model)
 
 
-def prepare_model(source: Path, output: Path) -> Path:
-    from onnxsim import simplify
-
-    audit_source(source)
-    raw = cut_raw_heads(onnx.load(source))
-    raw, valid = simplify(raw)
-    if not valid:
-        raise ValueError("onnxsim could not validate SSD BatchNorm/constant folding")
-    output.parent.mkdir(parents=True, exist_ok=True)
-    onnx.save(raw, output)
-    audit(output)
-    return output
+def _require(condition: bool, message: str) -> None:
+    if not condition:
+        raise ValueError(f"Unsupported SSD-MobileNet V3 graph: {message}")

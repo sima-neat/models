@@ -1,48 +1,88 @@
 display_name: SSD-MobileNet V3
-description: TorchVision SSDLite320 with a MobileNet V3 Large backbone and COCO weights.
+description: Detects COCO objects with a MobileNet V3 Large backbone and SSDLite heads.
 model_type: vision
 tasks: [object_detection]
+
 modalities:
   inputs: [image]
   outputs: [bounding_boxes, class_scores]
+
 architecture: ssd_mobilenet
+
 license:
   spdx: BSD-3-Clause
   redistribution: allowed
-  attribution: Derived from the TorchVision SSDLite320 MobileNet V3 Large COCO weights; see scripts/LICENSE.torchvision.
+  attribution: Derived from TorchVision's SSDLite320 MobileNet V3 Large COCO weights (COCO_V1) and distributed under BSD-3-Clause.
+
 upstream:
   repository: https://github.com/pytorch/vision
   revision: 824e8c8726b65fd9d5abdc9702f81c2b0c4c0dc8
-  derived_from: https://download.pytorch.org/models/ssdlite320_mobilenet_v3_large_coco-a79551df.pth
+  paper_url: https://arxiv.org/abs/1905.02244
+  derived_from: https://github.com/pytorch/vision/blob/824e8c8726b65fd9d5abdc9702f81c2b0c4c0dc8/torchvision/models/detection/ssdlite.py
+
+resources:
+  license:
+    source:
+      uri: https://raw.githubusercontent.com/pytorch/vision/824e8c8726b65fd9d5abdc9702f81c2b0c4c0dc8/LICENSE
+      sha256: 6502f676851cfe25f8af75531dfb32375b7325b73c37e7b43741fa422893e71d
+      size_bytes: 1517
+    install_path: licenses/LICENSE
+
 conversion:
-  # Canonical public TorchVision checkpoint, verified by full SHA-256 and byte count.
+  # TorchVision publishes this checkpoint only here. Neither its Hugging Face organization nor its GitHub releases hold it.
   source:
     uri: https://download.pytorch.org/models/ssdlite320_mobilenet_v3_large_coco-a79551df.pth
     sha256: a79551df90c79834bcd3bb3845ef9d966b5449a3a9b2833ae8404778ca5d65d2
     size_bytes: 14069355
+
 compilation:
   format: onnx
   source: conversion
+
 calibrations:
 - id: coco-2017-cal
   dataset: {id: coco-2017, variant: cal, sha256: 54c64d84122eba371ac014d7b43849a461551c2e6c5c430b5ead90ec1dec12b1, size_bytes: 187510866}
+
 build_profiles:
-  # A new PTQ build from the original FP32 source, NOT the historical QAT export.
-  w8a8:
-    calibration_dataset: coco-2017-cal
-    components:
-      model:
-        parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 128}
   w16a16:
     components:
       model:
         parameters: {precision: w16a16}
+
+  w8a8:
+    calibration_dataset: coco-2017-cal
+    components:
+      model:
+        parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
+
 accuracy:
   datasets:
   - {id: coco-2017, variant: val, sha256: a40de1caf42b47c5a8976eb97efe3c83f3a41337c4d16d318eb15d65c293f2da, size_bytes: 898368520}
+
 performance: {}
+
 reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: coco-2017
+    split: val
+  conditions: FP32 ONNX Runtime, 5000 samples, 320x320 stretch, best class per anchor,
+    score at least 0.001, class-wise NMS IoU 0.55, top 300
+  metrics:
+    coco_map: 0.20993118428940652
+    coco_ap50: 0.33820226390003094
+    coco_ap75: 0.21803945066944774
+    coco_ap_small: 0.010816962962840725
+    coco_ap_medium: 0.1987878002054266
+    coco_ap_large: 0.43793141657590257
+    coco_ar1: 0.1986541525707088
+    coco_ar10: 0.2910915717678951
+    coco_ar100: 0.3179756270674537
+    coco_ar_small: 0.03896757808402901
+    coco_ar_medium: 0.3280314919205056
+    coco_ar_large: 0.610399181787763
 - source: https://github.com/pytorch/vision/blob/824e8c8726b65fd9d5abdc9702f81c2b0c4c0dc8/torchvision/models/detection/ssdlite.py
   dataset: {id: coco-2017, split: val}
-  conditions: TorchVision COCO_V1, 320x320, original FP32 weights
+  conditions: 320x320, several classes per anchor, up to 300 candidates per class
   metrics: {coco_map: 0.213}
