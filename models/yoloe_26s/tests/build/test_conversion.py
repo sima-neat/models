@@ -23,10 +23,15 @@ from model_registry.model import load_model
 OPSET = onnx_opset_version()
 INT64, FLOAT = onnx.TensorProto.INT64, onnx.TensorProto.FLOAT
 # What the compile reads: the token embeddings of MobileCLIP2's 77-token context and the end-of-text selector to one
-# class embedding, and the detector's 640x640 image with 80 class embeddings and their prompt mask to the box distances
-# and class logits of each level, at strides 8, 16 and 32.
+# class embedding; a 640x640 image and the mask of an example region on its stride-8 grid to one class embedding; and
+# the detector's 640x640 image with 80 class embeddings and their prompt mask to the box distances and class logits of
+# each level, at strides 8, 16 and 32.
 TEXT_ENCODER = (
     {"token_embeddings": (FLOAT, [1, 512, 1, 77]), "eos_selector": (FLOAT, [1, 1, 1, 77])},
+    {"class_embedding": (FLOAT, [1, 512, 1, 1])},
+)
+VISUAL_PROMPT_ENCODER = (
+    {"images": (FLOAT, [1, 3, 640, 640]), "region_mask": (FLOAT, [1, 1, 80, 80])},
     {"class_embedding": (FLOAT, [1, 512, 1, 1])},
 )
 DETECTOR = (
@@ -42,6 +47,8 @@ TOKENIZER = "tokenizer/tokenizer.json"
 # Ultralytics' sample image, as the pinned Ultralytics wheel ships it.
 BUS_SHA256 = "c02019c4979c191eb739ddd944445ef408dad5679acab6fd520ef9d434bfbc63"
 BUS_CLASSES = ["person", "bus", "shoe"]
+# The person at the bus image's right edge, in its pixels: the example region of the visual prompt tests.
+EXAMPLE_PERSON = (670, 395, 810, 875)
 PHRASES = [
     "hard hat",
     "traffic cone",
@@ -83,8 +90,8 @@ def surgery(load_script: Callable[[str], ModuleType]) -> ModuleType:
 def published(converted: Path, model_dir: Path) -> dict[str, Path]:
     """The conversion's files, in the order model.yaml declares them."""
     names = conversion_outputs(model_dir)
-    assert len(names) == 4 and converted.name == names[0]
-    roles = ("text_encoder", "detector", "tokenizer", "token_table")
+    assert len(names) == 5 and converted.name == names[0]
+    roles = ("text_encoder", "visual_prompt_encoder", "detector", "tokenizer", "token_table")
     return dict(zip(roles, (converted.with_name(name) for name in names), strict=True))
 
 
@@ -114,7 +121,11 @@ def coco_names(converter: ModuleType, tmp_path: Path) -> list[str]:
 
 
 def test_converted_graphs_have_the_declared_interface(published: dict[str, Path]) -> None:
-    for path, (inputs, outputs) in ((published["text_encoder"], TEXT_ENCODER), (published["detector"], DETECTOR)):
+    for path, (inputs, outputs) in (
+        (published["text_encoder"], TEXT_ENCODER),
+        (published["visual_prompt_encoder"], VISUAL_PROMPT_ENCODER),
+        (published["detector"], DETECTOR),
+    ):
         graph = onnx.load(path)
         onnx.checker.check_model(graph, full_check=True)
         assert [(opset.domain, opset.version) for opset in graph.opset_import] == [("", OPSET)]
@@ -308,6 +319,101 @@ def test_decode_matches_ultralytics_nms(
         np.testing.assert_allclose(rows[match, :4], corners, rtol=0, atol=1 / gain)
         assert int(rows[match, 5]) == int(reference.cls[index])
         assert abs(float(rows[match, 4]) - float(reference.conf[index])) <= 1e-3
+
+
+def _model_class(load_script: Callable[[str], ModuleType], model_dir: Path) -> type:
+    """inference.py's model class, which maps an example box onto the visual prompt encoder's grid."""
+    pytest.importorskip("cv2")
+    pytest.importorskip("tokenizers")
+    # Imported here, as in the benchmark tests: the class is named after the model folder.
+    from tests.test_inference_scripts import class_name_for
+
+    return getattr(load_script("inference"), class_name_for(model_dir.name))
+
+
+def visual_embedding(published: dict[str, Path], images: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    from model_utils.onnx_graph import open_session
+
+    session = open_session(published["visual_prompt_encoder"])
+    return session.run(["class_embedding"], {"images": images, "region_mask": mask})[0].reshape(1, -1)
+
+
+def test_visual_embedding_matches_get_visual_pe(
+    published: dict[str, Path], load_script: Callable[[str], ModuleType], model_dir: Path, yoloe: Any
+) -> None:
+    """One person marked in the bus image: the visual prompt encoder gives get_visual_pe's class embedding for the
+    region region_mask marks."""
+    torch = pytest.importorskip("torch")
+    images, image, _ = bus_inputs(yoloe)
+    height, width = image.shape[:2]
+    mask = _model_class(load_script, model_dir).region_mask(np.array(EXAMPLE_PERSON), (width, height))
+
+    actual = visual_embedding(published, images, mask)
+    with torch.inference_mode():
+        expected = yoloe.model.get_visual_pe(torch.from_numpy(images), torch.from_numpy(mask)).numpy().reshape(1, -1)
+
+    cosine = float((actual * expected).sum() / np.linalg.norm(actual) / np.linalg.norm(expected))
+    assert mask.shape == (1, 1, 80, 80) and mask.sum() > 1
+    # Both are unit vectors, as a text embedding is, so either fills a detector slot.
+    assert abs(float(np.linalg.norm(actual)) - 1) <= 1e-5
+    assert cosine >= 0.999
+
+
+@pytest.mark.parametrize(
+    ("size", "box"),
+    [
+        ((810, 1080), EXAMPLE_PERSON),
+        ((810, 1080), (20.4, 230.9, 800.2, 740.5)),
+        ((1280, 720), (101.3, 64.0, 140.7, 333.3)),
+        ((333, 1000), (3.0, 900.0, 333.0, 1000.0)),
+    ],
+)
+def test_region_mask_marks_the_cells_ultralytics_marks(
+    load_script: Callable[[str], ModuleType], model_dir: Path, converter: ModuleType, tmp_path: Path, size, box
+) -> None:
+    """A box inside the image marks the cells Ultralytics' visual prompt predictor marks for it: the box through the
+    letterbox onto the stride-8 grid, each cell whose top-left corner lies inside. (Where a box holds no corner along
+    an axis, Ultralytics marks nothing and region_mask the cell holding it: test_tiny_box_marks_one_cell.)"""
+    pytest.importorskip("torch")
+    pytest.importorskip("ultralytics")
+    converter.import_ultralytics(tmp_path)
+    from ultralytics.models.yolo.yoloe.predict import YOLOEVPDetectPredictor
+
+    width, height = size
+    expected = YOLOEVPDetectPredictor()._process_single_image((640, 640), (height, width), [0], bboxes=[box])
+    actual = _model_class(load_script, model_dir).region_mask(np.array(box), size)
+
+    assert actual.dtype == np.float32 and actual.shape == (1, 1, 80, 80)
+    np.testing.assert_array_equal(actual[0], expected.numpy())
+
+
+def test_one_example_finds_the_other_instances(
+    published: dict[str, Path], load_script: Callable[[str], ModuleType], model_dir: Path, yoloe: Any
+) -> None:
+    """The float graphs: one person marked in the bus image gives a class embedding that, in slot 0, finds at least
+    three of the four people Ultralytics predicts for "person", and not the bus."""
+    torch = pytest.importorskip("torch")
+    from model_utils.onnx_graph import open_session
+    from ultralytics.utils import ASSETS
+    from ultralytics.utils.metrics import box_iou
+
+    images, image, embeddings = bus_inputs(yoloe)
+    yoloe.set_classes(BUS_CLASSES, embeddings)
+    reference = yoloe.predict(ASSETS / "bus.jpg", rect=False, verbose=False)[0].boxes
+    threshold = yoloe.predictor.args.conf
+    people, bus = reference.xyxy[reference.cls == 0], reference.xyxy[reference.cls == 1]
+    assert (len(people), len(bus)) == (4, 1)
+
+    height, width = image.shape[:2]
+    mask = _model_class(load_script, model_dir).region_mask(np.array(EXAMPLE_PERSON), (width, height))
+    slots = prompt_slots(torch.from_numpy(visual_embedding(published, images, mask)[None]))
+    detector = open_session(published["detector"])
+    rows = load_script("baseline_accuracy").detect(detector, slots, images, width, height)
+    found = torch.from_numpy(rows[rows[:, 4] >= threshold][:, :4]).float()
+
+    assert len(found) and set(rows[:, 5].astype(int)) <= {0}
+    assert int((box_iou(people, found).max(dim=1).values >= 0.5).sum()) >= 3
+    assert float(box_iou(bus, found).max()) < 0.5
 
 
 def test_source_must_be_the_pinned_checkpoint_text_tower_and_tokenizer(model_dir: Path, converter: ModuleType) -> None:

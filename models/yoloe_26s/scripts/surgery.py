@@ -1,4 +1,5 @@
-"""Rebuild YOLOE-26's text encoder in the MLA's 4-D form and cut its detector at the masked one-to-many heads."""
+"""Rebuild YOLOE-26's text encoder and visual prompt encoder in the MLA's 4-D form and cut its detector at the masked
+one-to-many heads."""
 
 from __future__ import annotations
 
@@ -7,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import onnx
 from model_registry.dependencies import onnx_opset_version
-from model_utils.onnx_graph import finalize_graph, prune, rename_value
+from model_utils.onnx_graph import finalize_graph, prune, rename_value, shapes
 from onnx import helper, numpy_helper
 from utils import surgery_helpers as graph
 
@@ -23,15 +24,24 @@ MASK_COEFFICIENTS = 32
 TEXT_LAYERS, TEXT_HEADS, TEXT_HIDDEN, REPRTA_HIDDEN = 12, 8, 2048, 1024
 # The class logit of a slot the prompt mask leaves out. A power of two, so BF16 holds it exactly, and its sigmoid is 0.
 MASKED_LOGIT = -16384.0
-# Bounds the 4-D graph gives what upstream leaves open: the causal mask's -inf, and a normalization's maximum.
+# Bounds the 4-D graphs give what upstream leaves open: the causal mask's -inf, the attention score of a cell outside
+# an example region (upstream's float32 minimum), and a normalization's maximum. A softmax gives either finite score a
+# weight of 0, and BF16 holds both.
 CAUSAL_MASK = -10000.0
+REGION_MASK = -10000.0
 BF16_MAX = 3.3895313892515355e38
 
-# The graphs convert.py exports: Ultralytics' get_text_pe from token IDs, and YOLOE's predict with the class embeddings
-# as an input, which decodes the one-to-many branch into boxes, class scores and mask coefficients per anchor.
+# An example region is marked on the grid of the finest level, stride 8.
+MASK_GRID = GRIDS[0]
+
+# The graphs convert.py exports: Ultralytics' get_text_pe from token IDs; get_visual_pe from an image and the mask of
+# one example region; and YOLOE's predict with the class embeddings as an input, which decodes the one-to-many branch
+# into boxes, class scores and mask coefficients per anchor.
 ANCHORS = sum(grid * grid for grid in GRIDS)
 SOURCE_TEXT_INPUTS = {"token_ids": [1, CONTEXT_TOKENS]}
 SOURCE_TEXT_OUTPUTS = {"class_embedding": [1, EMBEDDING]}
+SOURCE_VISUAL_INPUTS = {"images": [1, 3, IMAGE_SIZE, IMAGE_SIZE], "region_mask": [1, 1, MASK_GRID, MASK_GRID]}
+SOURCE_VISUAL_OUTPUTS = {"class_embedding": [1, EMBEDDING]}
 SOURCE_DETECTOR_INPUTS = {"images": [1, 3, IMAGE_SIZE, IMAGE_SIZE], "text_embeddings": [1, PROMPT_SLOTS, EMBEDDING]}
 SOURCE_DETECTOR_OUTPUTS = {
     "output0": [1, 4 + PROMPT_SLOTS + MASK_COEFFICIENTS, ANCHORS],
@@ -42,6 +52,10 @@ SOURCE_DETECTOR_OUTPUTS = {
 # one-hot selector. prompt_mask is 1 for each slot that holds a class embedding and 0 for the others.
 TEXT_INPUTS = {"token_embeddings": [1, EMBEDDING, 1, CONTEXT_TOKENS], "eos_selector": [1, 1, 1, CONTEXT_TOKENS]}
 TEXT_OUTPUTS = {"class_embedding": [1, EMBEDDING, 1, 1]}
+# region_mask is 1 in each grid cell of the example region and 0 elsewhere. The class embedding is a unit vector, as
+# the text encoder's: either fills a detector slot.
+VISUAL_INPUTS = SOURCE_VISUAL_INPUTS
+VISUAL_OUTPUTS = TEXT_OUTPUTS
 DETECTOR_INPUTS = {**SOURCE_DETECTOR_INPUTS, "prompt_mask": [1, PROMPT_SLOTS]}
 DETECTOR_OUTPUTS = {
     **{f"bbox_{level}": [1, 4, grid, grid] for level, grid in enumerate(GRIDS)},
@@ -54,10 +68,25 @@ HEAD = "/model.23"
 BOX_HEADS = {f"bbox_{level}": f"{HEAD}/cv2.{level}/cv2.{level}.2/Conv_output_0" for level in range(len(STRIDES))}
 CLASS_EMBEDDINGS = [f"{HEAD}/cv3.{level}/cv3.{level}.2/Conv_output_0" for level in range(len(STRIDES))]
 CLASS_HEADS = {f"class_logit_{level}": f"{HEAD}/cv4.{level}/Add_output_0" for level in range(len(STRIDES))}
+# Ultralytics' SAVPE in the exported get_visual_pe: cv6's attention maps [1, 16, 80, 80], one per group of 32 embedding
+# channels, from the prompt features cv4 and the mask convolution cv5; the embedding features cv3 [1, 512, 80, 80]; and
+# the normalization of the pooled embedding. Upstream reshapes the mask and the prompt features for a batch of prompts
+# on their way into cv5 and cv6's Concat.
+SAVPE = "/savpe"
+SAVPE_GROUPS = 16
+SAVPE_ATTENTION = f"{SAVPE}/cv6/cv6.1/Conv_output_0"
+SAVPE_FEATURES = f"{SAVPE}/cv3/Conv_output_0"
+SAVPE_PROMPT_FEATURES = f"{SAVPE}/cv4/Conv_output_0"
+SAVPE_MASK_CONV = f"{SAVPE}/cv5/Conv"
+SAVPE_ATTENTION_CONCAT = f"{SAVPE}/Concat_2"
+SAVPE_NORMALIZATION = f"{SAVPE}/Clip"
 
 
-def prepare_model(text_encoder: Path, detector: Path, output_dir: Path) -> tuple[Path, Path, Path]:
-    """Write the compiler's text encoder and detector and the token table, from the graphs convert.py exported."""
+def prepare_model(
+    text_encoder: Path, visual_prompt_encoder: Path, detector: Path, output_dir: Path
+) -> tuple[Path, Path, Path, Path]:
+    """Write the compiler's text encoder, visual prompt encoder and detector and the token table, from the graphs
+    convert.py exported."""
     output_dir.mkdir(parents=True, exist_ok=True)
 
     source_text = onnx.load(text_encoder)
@@ -65,18 +94,23 @@ def prepare_model(text_encoder: Path, detector: Path, output_dir: Path) -> tuple
     token_table = source_token_table(source_text)
     text = finalize_graph(four_d_text_encoder(source_text))
 
+    visual = four_d_visual_prompt_encoder(onnx.load(visual_prompt_encoder))
+    finite_clip_bounds(visual)
+    visual = finalize_graph(visual)
+
     source_detector = onnx.load(detector)
     graph.require_interface(source_detector, SOURCE_DETECTOR_INPUTS, SOURCE_DETECTOR_OUTPUTS)
     masked = masked_raw_heads(source_detector)
     finite_clip_bounds(masked)
     prepared_detector = finalize_graph(masked)
 
-    written = output_dir / "text_encoder.onnx", output_dir / "detector.onnx", output_dir / "token_embedding_table.npy"
-    onnx.save(text, written[0])
-    onnx.save(prepared_detector, written[1])
-    np.save(written[2], token_table, allow_pickle=False)
+    graphs = {"text_encoder.onnx": text, "visual_prompt_encoder.onnx": visual, "detector.onnx": prepared_detector}
+    for name, prepared in graphs.items():
+        onnx.save(prepared, output_dir / name)
+    table = output_dir / "token_embedding_table.npy"
+    np.save(table, token_table, allow_pickle=False)
 
-    return written
+    return (*(output_dir / name for name in graphs), table)
 
 
 def token_lookup(token_ids: np.ndarray, table: np.ndarray) -> dict[str, np.ndarray]:
@@ -251,6 +285,87 @@ def l2_normalize(builder: graph.GraphBuilder, weights: graph.Weights, x: str, so
     norm = builder.op("Clip", [norm, epsilon, maximum], f"{name}/clip")[0]
 
     return builder.op("Div", [x, norm], f"{name}/div")[0]
+
+
+def four_d_visual_prompt_encoder(model: onnx.ModelProto) -> onnx.ModelProto:
+    """The exported get_visual_pe with SAVPE's masked softmax pooling in 4-D, for one example region.
+
+    The backbone, the neck and SAVPE's convolutions stay as exported. Upstream gives each cell outside the region the
+    float32 minimum as attention score, flattens the grid, and pools each group of 32 embedding channels with one
+    MatMul over a 5-D view. Here a cell outside the region scores REGION_MASK, the grid's rows are laid along the width
+    of [1, C, 1, 6400] by Split and Concat, the softmax runs over that width, and each group's pooling is a multiply
+    and a width sum. With one prompt, upstream's reshapes of the mask and the prompt features keep their shapes, so cv5
+    and cv6 read both directly. The pooled embedding is L2-normalized, as upstream's.
+    """
+    graph.require_interface(model, SOURCE_VISUAL_INPUTS, SOURCE_VISUAL_OUTPUTS)
+    weights = graph.Weights(model)
+    for value in (SAVPE_ATTENTION, SAVPE_FEATURES, SAVPE_PROMPT_FEATURES):
+        graph.require(any(value in node.output for node in model.graph.node), f"no SAVPE tensor {value}")
+    skip_shape_preserving_chain(model, weights.node(SAVPE_MASK_CONV, "Conv"), "region_mask")
+    skip_shape_preserving_chain(model, weights.node(SAVPE_ATTENTION_CONCAT, "Concat"), SAVPE_PROMPT_FEATURES)
+
+    # The exported output becomes an inner value until prune drops upstream's pooling.
+    rename_value(model, "class_embedding", f"{SAVPE}/upstream_class_embedding")
+    builder = graph.GraphBuilder("/savpe4d")
+    mask = "region_mask"
+    kept = builder.op("Mul", [SAVPE_ATTENTION, mask], "kept")[0]
+    outside = builder.op("Sub", [mask, builder.constant("one", np.array(1, np.float32))], "outside")[0]
+    offset = builder.op("Mul", [outside, builder.constant("score", np.array(-REGION_MASK, np.float32))], "offset")[0]
+    scores = to_width(builder, builder.op("Add", [kept, offset], "scores")[0], "scores")
+    attention = builder.op("Softmax", [scores], "softmax", axis=3)[0]
+
+    features = to_width(builder, SAVPE_FEATURES, "features")
+    group_channels = builder.constant("group_channels", np.array([EMBEDDING // SAVPE_GROUPS] * SAVPE_GROUPS))
+    feature_groups = builder.op("Split", [features, group_channels], "feature_groups", SAVPE_GROUPS, axis=1)
+    attention_maps = builder.constant("attention_maps", np.ones(SAVPE_GROUPS, np.int64))
+    attention_groups = builder.op("Split", [attention, attention_maps], "attention_groups", SAVPE_GROUPS, axis=1)
+    width_axis = builder.constant("width_axis", np.array([3]))
+    pooled = []
+    for group, (feature, weight) in enumerate(zip(feature_groups, attention_groups, strict=True)):
+        weighted = builder.op("Mul", [feature, weight], f"group{group}/weighted")[0]
+        pooled.append(builder.op("ReduceSum", [weighted, width_axis], f"group{group}/pool", keepdims=1)[0])
+    embedding = builder.op("Concat", pooled, "embedding", axis=1)[0]
+    embedding = l2_normalize(builder, weights, embedding, SAVPE_NORMALIZATION, "class_embedding")
+
+    model.graph.node.extend(builder.nodes)
+    model.graph.initializer.extend(builder.initializers)
+    del model.graph.output[:]
+    model.graph.output.append(helper.make_tensor_value_info(embedding, onnx.TensorProto.FLOAT, None))
+    prune(model)
+    rename_value(model, embedding, "class_embedding")
+    del model.graph.output[:]
+    model.graph.output.extend(
+        helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape) for name, shape in VISUAL_OUTPUTS.items()
+    )
+
+    return model
+
+
+def skip_shape_preserving_chain(model: onnx.ModelProto, node: onnx.NodeProto, source: str) -> None:
+    """Make node read source instead of its first input, which only Reshape and Expand compute from source, keeping
+    its shape, in place."""
+    producers = {value: producer for producer in model.graph.node for value in producer.output}
+    value = node.input[0]
+    while value != source:
+        producer = producers.get(value)
+        graph.require(
+            producer is not None and producer.op_type in {"Reshape", "Expand"},
+            f"{node.name} reads {node.input[0]}, not a reshape of {source}",
+        )
+        value = producer.input[0]
+
+    inferred = onnx.shape_inference.infer_shapes(model)
+    known = shapes([*inferred.graph.input, *inferred.graph.value_info, *inferred.graph.output])
+    graph.require(known.get(node.input[0]) == known.get(source), f"{node.name}: {node.input[0]} reshapes {source}")
+    node.input[0] = source
+
+
+def to_width(builder: graph.GraphBuilder, x: str, name: str) -> str:
+    """[1, C, H, W] to [1, C, 1, H * W], row after row along the width, as upstream flattens the grid."""
+    rows = builder.constant(f"{name}/rows", np.ones(MASK_GRID, np.int64))
+    split = builder.op("Split", [x, rows], f"{name}/split_rows", MASK_GRID, axis=2)
+
+    return builder.op("Concat", split, f"{name}/to_width", axis=3)[0]
 
 
 def masked_raw_heads(model: onnx.ModelProto) -> onnx.ModelProto:
