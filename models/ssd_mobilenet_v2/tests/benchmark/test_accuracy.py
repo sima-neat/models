@@ -205,3 +205,23 @@ def test_baseline_decodes_one_class_per_anchor_onto_the_image(load_script: Calla
     assert best[5] == 18
     assert 44 not in baseline.decode(heads, width=1000, height=500)[:, 5]
     assert sum(len(sizes) * grid**2 for sizes, grid in zip(baseline.PRIOR_SIZES, surgery.GRIDS)) == 1917
+
+
+def test_baseline_anchors_match_the_source(load_script: Callable[[str], ModuleType]) -> None:
+    pytest.importorskip("cv2")
+    pytest.importorskip("onnxruntime")
+    baseline = load_script("baseline_accuracy")
+    # Widths and heights that TensorFlow's create_ssd_anchors gives for this model's config, and never clips:
+    # https://github.com/tensorflow/models/blob/ac8d0651935ecf8a5e7c73ff4aaa97ca1b3623b5/research/object_detection/anchor_generators/multiple_grid_anchor_generator.py
+    first = [[0.1, 0.1], [0.2828, 0.1414], [0.1414, 0.2828]]
+    fourth = [
+        [0.65, 0.65],
+        [0.9192, 0.4596],
+        [0.4596, 0.9192],
+        [1.1258, 0.3753],
+        [0.3753, 1.1258],
+        [0.7211, 0.7211],
+    ]
+
+    np.testing.assert_allclose(baseline.PRIOR_SIZES[0], first, atol=1e-4)
+    np.testing.assert_allclose(baseline.PRIOR_SIZES[3], fourth, atol=1e-4)

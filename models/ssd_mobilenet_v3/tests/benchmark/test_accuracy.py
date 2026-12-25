@@ -205,3 +205,30 @@ def test_baseline_decodes_one_class_per_anchor_onto_the_image(load_script: Calla
     assert best[5] == 18
     assert 44 not in baseline.decode(heads, width=1000, height=500)[:, 5]
     assert sum(len(sizes) * grid**2 for sizes, grid in zip(baseline.PRIOR_SIZES, surgery.GRIDS)) == 3234
+
+
+def test_baseline_anchors_match_the_source(load_script: Callable[[str], ModuleType]) -> None:
+    pytest.importorskip("cv2")
+    pytest.importorskip("onnxruntime")
+    baseline = load_script("baseline_accuracy")
+    # Widths and heights that TorchVision's DefaultBoxGenerator gives for this model, clipped to the input:
+    # https://github.com/pytorch/vision/blob/824e8c8726b65fd9d5abdc9702f81c2b0c4c0dc8/torchvision/models/detection/anchor_utils.py
+    first = [
+        [0.2, 0.2],
+        [0.2646, 0.2646],
+        [0.2828, 0.1414],
+        [0.1414, 0.2828],
+        [0.3464, 0.1155],
+        [0.1155, 0.3464],
+    ]
+    fourth = [
+        [0.65, 0.65],
+        [0.7211, 0.7211],
+        [0.9192, 0.4596],
+        [0.4596, 0.9192],
+        [1, 0.3753],
+        [0.3753, 1],
+    ]
+
+    np.testing.assert_allclose(baseline.PRIOR_SIZES[0], first, atol=1e-4)
+    np.testing.assert_allclose(baseline.PRIOR_SIZES[3], fourth, atol=1e-4)
