@@ -30,4 +30,5 @@ performance:
         text_encoder:
           throughput_fps: 431.4
         detector:
+          # Bound by A65 mask decoding at score 0.001 (its time grows with kept mask crop area); stand-in calibration.
           throughput_fps: 188.2
