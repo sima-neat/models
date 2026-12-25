@@ -143,7 +143,7 @@ def test_a_wrong_rewrite_exceeds_a_tolerance(case: str, load_script: Callable[[s
             compare()
 
 
-def test_converted_graphs_hold_no_operator_that_calibrates(
+def test_converted_graphs_hold_only_operators_a_bf16_build_accepts(
     converted: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
     surgery = load_script("surgery")
@@ -157,6 +157,10 @@ def test_converted_graphs_hold_no_operator_that_calibrates(
         constants = {value.name for value in graph.initializer}
         constants |= {node.output[0] for node in graph.node if node.op_type == "Constant"}
         assert not [node.name for node in graph.node if node.op_type == "Div" and node.input[1] not in constants]
+        # An absent bound is a missing input or an empty name. Either passes quantization and fails in the compile.
+        assert not [
+            node.name for node in graph.node if node.op_type == "Clip" and len(list(filter(None, node.input))) < 3
+        ]
 
     source = load_model(MODEL_DIR)["conversion"]["default"]["source"]
     (pin,) = [item["sha256"] for item in source["files"] if item["path"] == surgery.TOKENIZER_FILE]

@@ -88,7 +88,8 @@ RECIPROCAL_SQRT = (
 )
 RECIPROCAL_SQRT_DOMAIN = (1e-5, 1e3)
 # c * x reaches 3e7. A term is nothing beside the others long before this exponent, which keeps Exp's input small.
-SMALLEST_EXPONENT = -80.0
+# The exponents are never positive. The compiler accepts only a Clip that has both bounds.
+EXPONENT_DOMAIN = (-80.0, 0.0)
 NEWTON_STEPS = 3
 
 
@@ -169,7 +170,7 @@ def log(x: Any) -> Any:
 
 def reciprocal_sqrt(x: Any) -> Any:
     """Return 1/sqrt(x) for a tensor with values in RECIPROCAL_SQRT_DOMAIN."""
-    y = sum(a * (x * -c).clamp(min=SMALLEST_EXPONENT).exp() for a, c in RECIPROCAL_SQRT)
+    y = sum(a * (x * -c).clamp(*EXPONENT_DOMAIN).exp() for a, c in RECIPROCAL_SQRT)
     for _ in range(NEWTON_STEPS):
         y = y * (1.5 - 0.5 * x * y * y)
 
