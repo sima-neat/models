@@ -95,7 +95,7 @@ def compile_component(component: str, graph: Path, profile_id: str, work: Path) 
     quantized.compile(
         output_path=str(work / name),
         log_level=compiler_log_level(),
-        # BF16 LayerNorm intermediates lose precision over the text encoder's 24 and the image model's 58 norms.
+        # BF16 LayerNorm intermediates lose precision over the text encoder's 49 and the image model's 58 norms.
         layer_norm_use_fp32_intermediates=True,
     )
 

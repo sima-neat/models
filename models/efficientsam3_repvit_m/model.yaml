@@ -19,6 +19,7 @@ license:
 upstream:
   repository: https://huggingface.co/Simon7108528/EfficientSAM3
   revision: 85b05896928f974e308f889d7ccb2eefc069de98
+  paper_url: https://arxiv.org/abs/2511.15833
   derived_from: https://github.com/SimonZeng7108/efficientsam3/tree/bd0936c788fed8d51fa799437f05abd97b401b06
 
 conversion:

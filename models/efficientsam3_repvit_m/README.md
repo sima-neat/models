@@ -6,7 +6,7 @@
 
 EfficientSAM3 RepViT-M finds every object a short text prompt names, such as "dog" or "traffic light", and returns a box, a mask, and a score for each. Use it to label images, count objects, or cut them out without training on a fixed class list. Each run answers one prompt for one image. Encode a prompt once and reuse it for every image.
 
-This is not the released EfficientSAM3 network. It uses SAM 3's text encoder instead of the release's MobileCLIP-S0, and a 48×48 image grid instead of 72×72, so its results differ from the original's.
+This is not the released EfficientSAM3 network. It uses SAM 3's text encoder instead of the release's MobileCLIP-S0, and a 48×48 image grid instead of 72×72, so its results differ from the original's. Its boxes are slightly less accurate, mostly because of the smaller grid.
 
 ## Inputs
 

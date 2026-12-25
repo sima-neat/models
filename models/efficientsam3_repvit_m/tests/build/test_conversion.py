@@ -102,7 +102,7 @@ def test_the_checkpoints_must_share_their_detector_weights(helpers: ModuleType) 
         helpers.detector_weights(stage1, student)
 
 
-@pytest.mark.parametrize("case", ["valid", "padding", "confident_box", "score", "mask", "shape", "nan"])
+@pytest.mark.parametrize("case", ["valid", "padding", "confident_box", "score", "mask", "shape", "nan", "unconfident"])
 def test_a_wrong_rewrite_exceeds_a_tolerance(case: str, load_script: Callable[[str], ModuleType]) -> None:
     recipe = load_script("convert")
     rng = np.random.default_rng(0)
@@ -121,12 +121,14 @@ def test_a_wrong_rewrite_exceeds_a_tolerance(case: str, load_script: Callable[[s
         actual[1][0, 3, 4] += 0.01
     elif case == "mask":
         actual[2][0, 7] += 0.1
+    elif case == "unconfident":
+        expected[1][0, 0, 4] = actual[1][0, 0, 4] = 0.04
     elif case == "shape":
         actual = (*actual[:2], actual[2][:, :-1])
     else:
         actual[2][0, 0, 0, 0] = np.nan
     recipe.CASES = ((0, "person"),)
-    recipe.random_pixels = lambda seed: None
+    recipe.case_pixels = lambda image: None
     recipe.tokenize = lambda prompt, tokenizer: [49406, 2533, 49407]
 
     def compare() -> dict[str, float]:

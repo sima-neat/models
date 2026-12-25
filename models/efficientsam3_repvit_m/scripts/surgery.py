@@ -20,6 +20,11 @@ CONTEXT, VOCABULARY, FEATURES = 16, 49408, 256
 QUERIES = 200
 # Upstream resamples the image features to 72x72 tokens. A 48x48 grid has 2.25 times fewer tokens and returns
 # 192x192 instead of 288x288 masks. It changes predictions, so convert.py compares the rewrites at 72 first.
+# FP32 COCO box and mask AP in percent, on the 100 seeded val2017 images accuracy.py scores and on the 100 lowest IDs:
+#                                         seeded          lowest IDs
+#   released text encoder, 72x72       16.83 / 13.87    21.87 / 17.84
+#   SAM 3's text encoder, 72x72        17.15 / 14.01    20.23 / 16.30
+#   SAM 3's text encoder, 48x48        16.24 / 14.04    18.62 / 16.47
 UPSTREAM_GRID, GRID = 72, 48
 MASK_SIZE = 4 * GRID
 
@@ -134,8 +139,9 @@ def position_encoding(grid: int) -> Any:
     return torch.cat((y, x), dim=2).permute(2, 0, 1)[None].contiguous()
 
 
-# The compiler runs Sin, Cos, Log and Sqrt as INT8 lookup tables even in a BF16 build. Those tables are coarser than
-# BF16 and need calibration images. The functions below use only operators that stay in BF16.
+# The compiler runs Sin, Cos, Log and Sqrt as INT8 lookup tables even in a BF16 build, and those tables need calibration
+# images. The functions below use only operators that stay in BF16. They remove the calibration, not rounding: BF16
+# arithmetic leaves up to 0.03 of error in a sine or cosine, 0.02 in a logarithm and 0.7% in a reciprocal square root.
 
 
 def sin_cos(angle: Any) -> tuple[Any, Any]:

@@ -79,6 +79,30 @@ def test_function_replacements_stay_within_their_bounds_over_the_whole_domain(
     assert (scale.double() * variance.double().sqrt() - 1).abs().max() <= 5e-7
 
 
+def test_function_replacements_stay_within_their_bounds_in_bf16(load_script: Callable[[str], ModuleType]) -> None:
+    torch = pytest.importorskip("torch")
+    from torch.overrides import TorchFunctionMode
+
+    surgery = load_script("surgery")
+
+    class RoundToBf16(TorchFunctionMode):
+        def __torch_function__(self, function, types, args=(), kwargs=None):
+            return function(*args, **(kwargs or {})).bfloat16().float()
+
+    angle = torch.linspace(0, 2 * np.pi, 100_001).bfloat16().float()
+    x = torch.linspace(*surgery.LOG_DOMAIN, 100_001).bfloat16().float()
+    variance = torch.logspace(*np.log10(surgery.RECIPROCAL_SQRT_DOMAIN), 100_001).bfloat16().float()
+    with RoundToBf16():
+        sine, cosine = surgery.sin_cos(angle)
+        logarithm, scale = surgery.log(x), surgery.reciprocal_sqrt(variance)
+
+    # surgery.py states these bounds.
+    assert (sine.double() - angle.double().sin()).abs().max() <= 0.03
+    assert (cosine.double() - angle.double().cos()).abs().max() <= 0.03
+    assert (logarithm.double() - x.double().log()).abs().max() <= 0.02
+    assert (scale.double() * variance.double().sqrt() - 1).abs().max() <= 0.007
+
+
 @pytest.mark.parametrize("scale", [0.02, 1.0, 20.0])
 def test_group_norm_matches_torch_without_a_square_root(scale: float, load_script: Callable[[str], ModuleType]) -> None:
     torch = pytest.importorskip("torch")

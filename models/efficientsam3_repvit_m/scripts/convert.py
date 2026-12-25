@@ -27,6 +27,7 @@ from surgery import (
     prepare_model,
 )
 from utils.convert_helpers import (
+    CONFIDENT,
     build_upstream,
     check_layout,
     check_tokenizer,
@@ -42,8 +43,16 @@ STUDENT = "efficientsam3_repvit.pt"
 # The pinned CLIP tokenizer, fetched beside the checkpoints.
 SOURCE_FILES = {CHECKPOINT, STUDENT, TOKENIZER_FILE}
 
-# Random images, each with a prompt of one to three word pieces.
-CASES = ((123, "person"), (123, "traffic light"), (124, "fire hydrant"), (124, "giraffe"))
+# Seeded noise images, each with a prompt of one to three word pieces, and a drawn ball. Upstream finds nothing in the
+# noise. It scores the ball far above CONFIDENT, which the two *_confident tolerances need.
+DRAWN_BALL = "drawn ball"
+CASES = (
+    (123, "person"),
+    (123, "traffic light"),
+    (124, "fire hydrant"),
+    (124, "giraffe"),
+    (DRAWN_BALL, "red ball"),
+)
 # Fused and reordered float32 sums change rounding only, and a wrong rewrite moves values by O(1). Six refinement
 # layers amplify that rounding in queries the model rejects, so boxes and masks are bounded relative to their scale
 # over all queries, and absolutely over the queries upstream scores at 0.05 or more.
@@ -85,7 +94,7 @@ def convert(source, output_dir):
 
     print(
         f"Upstream check at grid {UPSTREAM_GRID} and ONNX Runtime check of the exported graphs passed on "
-        f"{len(CASES)} seeded cases, largest score difference from upstream {largest['scores']:.2e}: {output_files[0]}"
+        f"{len(CASES)} cases, largest score difference from upstream {largest['scores']:.2e}: {output_files[0]}"
     )
 
     return output_files
@@ -159,20 +168,30 @@ def pytorch_runner(text_encoder, image_model):
 
 def compare_outputs(reference, candidate, tokenizer):
     """Run every case through both models and return the largest differences, failing beyond TOLERANCES."""
-    largest = dict.fromkeys(TOLERANCES, 0.0)
-    for seed, prompt in CASES:
-        pixels, tokens = random_pixels(seed), tokenize(prompt, tokenizer)
+    largest, best_score = dict.fromkeys(TOLERANCES, 0.0), 0.0
+    for image, prompt in CASES:
+        pixels, tokens = case_pixels(image), tokenize(prompt, tokenizer)
         expected, actual = reference(pixels, prompt, tokens), candidate(pixels, prompt, tokens)
         for name, value in differences(expected, actual, len(tokens)).items():
             if not value <= TOLERANCES[name]:
                 raise ValueError(f"{prompt!r}: {name} differs by {value:.2e}, more than {TOLERANCES[name]:.0e}")
             largest[name] = max(largest[name], value)
+        best_score = max(best_score, float(expected[1][0, :, 4].max()))
+
+    if best_score < CONFIDENT:
+        raise ValueError(f"no case has a detection of score {CONFIDENT}, so nothing checked the confident tolerances")
 
     return largest
 
 
-def random_pixels(seed):
-    image = np.random.RandomState(seed).randint(0, 256, (3, IMAGE_SIZE, IMAGE_SIZE), dtype=np.uint8)
+def case_pixels(image):
+    """Return the model input of a red disc on light blue for DRAWN_BALL, and of seeded noise for a number."""
+    if image == DRAWN_BALL:
+        rows, columns = np.ogrid[:IMAGE_SIZE, :IMAGE_SIZE]
+        disc = (rows - IMAGE_SIZE / 2) ** 2 + (columns - IMAGE_SIZE / 2) ** 2 < 220**2
+        image = np.where(disc, np.uint8([210, 30, 30])[:, None, None], np.uint8([135, 180, 220])[:, None, None])
+    else:
+        image = np.random.RandomState(image).randint(0, 256, (3, IMAGE_SIZE, IMAGE_SIZE), dtype=np.uint8)
 
     return (image.astype(np.float32) / np.float32(127.5) - 1)[None]
 

@@ -196,6 +196,41 @@ def test_queued_predictions_match_the_public_infer(
     np.testing.assert_array_equal(found[0]["segmentation"], expected.masks[0])
 
 
+def test_coco_scores_every_sampled_image_with_boxes_and_masks_apart(
+    load_script: Callable[[str], ModuleType], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = load_script("accuracy")
+    # COCO's IDs are sparse, and its file does not promise an order.
+    categories = [{"id": 90, "name": "toothbrush"}, *({"id": i, "name": f"class {i}"} for i in range(79, 0, -1))]
+    ground_truth = MagicMock(dataset={"categories": categories})
+    ground_truth.getImgIds.return_value = [9, 5]
+    ground_truth.loadRes.side_effect = lambda rows: rows
+    monkeypatch.setattr(script, "COCO", lambda path: ground_truth)
+    scorers = {}
+
+    def scorer(truth, results, iou_type, print_function):
+        assert truth is ground_truth
+        values = dict.fromkeys(script.LABELS.values(), {"bbox": 0.5, "segm": 0.25}[iou_type])
+        params = SimpleNamespace(maxDets=[1, 10, 100], imgIds=None)
+        scorers[iou_type] = MagicMock(results=results, params=params, stats_as_dict=values)
+        return scorers[iou_type]
+
+    monkeypatch.setattr(script, "COCOeval_faster", scorer)
+    # Image 9 has no prediction, and COCO must still count its objects as missed.
+    row = {"image_id": 5, "category_id": 90, "bbox": [0.0, 0.0, 2.0, 2.0], "score": 0.5, "segmentation": "rle"}
+
+    truth, image_ids, available, names, category_ids = script.load_dataset(tmp_path, None)
+    stats, _ = script.evaluate(truth, [row], image_ids)
+
+    assert (image_ids, available) == ([5, 9], 2)
+    assert category_ids == [*range(1, 80), 90]
+    assert names == [*(f"class {index}" for index in range(1, 80)), "toothbrush"]
+    assert scorers["bbox"].params.imgIds == scorers["segm"].params.imgIds == [5, 9]
+    assert scorers["bbox"].results == [{key: row[key] for key in row if key != "segmentation"}]
+    assert scorers["segm"].results == [{key: row[key] for key in row if key != "bbox"}]
+    assert (stats["coco_map"], stats["coco_mask_map"]) == (0.5, 0.25)
+
+
 def test_the_baseline_maps_the_board_layouts_onto_the_onnx_graphs(
     pyneat, encoded_masks, load_script: Callable[[str], ModuleType], tmp_path: Path
 ) -> None:
