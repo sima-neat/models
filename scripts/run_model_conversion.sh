@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Convert a model to ONNX with its scripts/convert.py in a fresh environment built from requirements-convert.txt.
+# Convert a model to ONNX with its scripts/convert.py in a fresh environment built from its conversion requirements.
 #
 # Usage: run_model_conversion.sh <model_dir> <conversion> <output_dir>
 #
@@ -16,6 +16,8 @@ MODEL_DIR="$(cd "$1" && pwd)"
 CONVERSION="$2"
 OUTPUT_DIR="$3"
 REPOSITORY="$(cd "$MODEL_DIR/../.." && pwd)"
+# Model scripts read shared pins, such as the ONNX opset, from this clone's deps/manifest.json.
+export MODEL_REGISTRY_ROOT="${MODEL_REGISTRY_ROOT:-$REPOSITORY}"
 CONVERSION_PYTHON="${CONVERSION_PYTHON:-python3.12}"
 CONVERSION_VENV="${CONVERSION_VENV:-${OUTPUT_DIR%/}-venv}"
 
@@ -35,5 +37,8 @@ fi
 "$CONVERSION_PYTHON" -E -s -m venv "$CONVERSION_VENV"
 "${pip_install[@]}" "$REPOSITORY"
 "${pip_install[@]}" --only-binary=:all: -r "$MODEL_DIR/scripts/requirements-convert.txt"
+if [[ -f "$MODEL_DIR/scripts/requirements-convert-nodeps.txt" ]]; then
+  "${pip_install[@]}" --only-binary=:all: --no-deps -r "$MODEL_DIR/scripts/requirements-convert-nodeps.txt"
+fi
 "$CONVERSION_VENV/bin/python" -E -s "$MODEL_DIR/scripts/convert.py" \
   --conversion "$CONVERSION" --output-dir "$OUTPUT_DIR"

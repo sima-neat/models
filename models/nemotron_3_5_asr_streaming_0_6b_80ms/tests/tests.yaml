@@ -1,0 +1,17 @@
+conversion:
+  run_tests: true
+compile:
+  run_tests: true
+accuracy:
+  run_tests: true
+  expected:
+    w8a16:
+      fleurs-en-us-test:
+        wer: 0.0963
+        wer_as_written: 0.1221
+        cer: 0.0445
+performance:
+  run_tests: true
+  expected:
+    w8a16:
+      rtfx: 2.7

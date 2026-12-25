@@ -1,18 +1,25 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from pathlib import Path
 
 import pytest
 import yaml
 from model_registry.errors import SourcePolicyError
-from model_registry.source import SourceSpec, redact_url
+from model_registry.source import SourceSpec, redact_url, source_identity
 
 DIGEST = "a" * 64
 REVISION = "0123456789abcdef0123456789abcdef01234567"
 ROOT = Path(__file__).resolve().parents[1]
 GITHUB_RELEASE_FILE = "https://github.com/ultralytics/assets/releases/download/v8.4.0/yolov8n-obb.pt"
-GITHUB_RELEASE_DOWNLOAD = re.compile(r"github\.com/(?:repos/)?[\w.-]+/[\w.-]+/releases/(?:download|assets)/")
+GITHUB_RELEASE_DOWNLOAD = re.compile(
+    r"github\.com(?::443)?/(?:repos/)?[\w.-]+/[\w.-]+/releases/(?:download|assets)/", re.IGNORECASE
+)
+# A GitHub release file or a Meta AI Research checkpoint: no commit or hash addresses it, so its owner can replace or
+# delete it. Hostnames match in any case and with the explicit default port, as SourceSpec.resolve_url accepts both.
+REPLACEABLE_FILE = re.compile(rf"{GITHUB_RELEASE_DOWNLOAD.pattern}|dl\.fbaipublicfiles\.com(?::443)?/", re.IGNORECASE)
 
 
 def test_hugging_face_uri_resolves_full_commit() -> None:
@@ -78,11 +85,80 @@ def test_github_release_file_addressed_by_tag_is_a_source() -> None:
     assert source.filename == "yolov8n-obb.pt"
 
 
+@pytest.mark.parametrize("path", ["LICENSE", "licenses/LICENSE"])
+def test_github_raw_file_requires_a_full_commit(path: str) -> None:
+    uri = f"https://raw.githubusercontent.com/NVlabs/SegFormer/{REVISION}/{path}"
+    source = SourceSpec(uri=uri, sha256=DIGEST, size_bytes=10)
+    assert source.resolve_url() == uri
+    assert source.filename == "LICENSE"
+
+
+OPENMMLAB_CHECKPOINT = (
+    "https://download.openmmlab.com/mmsegmentation/v0.5/hrnet/fcn_hr18_512x512_160k_ade20k/"
+    "fcn_hr18_512x512_160k_ade20k_20200614_214426-ca961836.pth"
+)
+
+
+def test_openmmlab_released_checkpoint_is_a_source() -> None:
+    source = SourceSpec(uri=OPENMMLAB_CHECKPOINT, sha256=DIGEST, size_bytes=10)
+    assert source.resolve_url() == OPENMMLAB_CHECKPOINT
+    assert source.filename == "fcn_hr18_512x512_160k_ade20k_20200614_214426-ca961836.pth"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "mmsegmentation/v0.5/hrnet/fcn_hr18_512x512_160k_ade20k/fcn_hr18_512x512_160k_ade20k.pth",
+        "mmsegmentation/latest/hrnet/fcn_hr18/fcn_hr18_20200614_214426-ca961836.pth",
+        "mmsegmentation/v0.5/hrnet/fcn_hr18/fcn_hr18_20200614_214426-ca961836.onnx",
+        "mmsegmentation/v0.5/fcn_hr18_20200614_214426-ca961836.pth",
+        "misc/v0.5/hrnet/fcn_hr18/fcn_hr18_20200614_214426-ca961836.pth",
+    ],
+)
+def test_other_openmmlab_files_are_not_sources(path: str) -> None:
+    with pytest.raises(SourcePolicyError, match="released checkpoint"):
+        SourceSpec(uri=f"https://download.openmmlab.com/{path}", sha256=DIGEST, size_bytes=10).resolve_url()
+
+
+META_RESEARCH_CHECKPOINT = "https://dl.fbaipublicfiles.com/dino/dino_resnet50_pretrain/dino_resnet50_pretrain.pth"
+
+
+@pytest.mark.parametrize(
+    ("uri", "filename"),
+    [
+        (META_RESEARCH_CHECKPOINT, "dino_resnet50_pretrain.pth"),
+        ("https://dl.fbaipublicfiles.com/dino/x.pth", "x.pth"),
+    ],
+)
+def test_meta_research_released_checkpoint_is_a_source(uri: str, filename: str) -> None:
+    source = SourceSpec(uri=uri, sha256=DIGEST, size_bytes=10)
+    assert source.resolve_url() == uri
+    assert source.filename == filename
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "dino_resnet50_pretrain.pth",
+        "dino/dino_resnet50_pretrain/dino_resnet50_pretrain.onnx",
+        "dino/dino_resnet50_pretrain/",
+        "Dino/dino_resnet50_pretrain/dino_resnet50_pretrain.pth",
+        "dino/dino resnet50/dino_resnet50_pretrain.pth",
+    ],
+)
+def test_other_meta_research_files_are_not_sources(path: str) -> None:
+    with pytest.raises(SourcePolicyError, match="released .pth checkpoint"):
+        SourceSpec(uri=f"https://dl.fbaipublicfiles.com/{path}", sha256=DIGEST, size_bytes=10).resolve_url()
+
+
 @pytest.mark.parametrize(
     ("uri", "reason"),
     [
         ("https://api.github.com/repos/ultralytics/assets/releases/assets/508126877", "host is not approved"),
-        ("https://raw.githubusercontent.com/ultralytics/assets/main/yolov8n-obb.pt", "host is not approved"),
+        ("https://raw.githubusercontent.com/ultralytics/assets/main/yolov8n-obb.pt", "full commit"),
+        ("https://raw.githubusercontent.com/NVlabs/SegFormer/master/LICENSE", "full commit"),
+        ("https://raw.githubusercontent.com/NVlabs/SegFormer/1022b45/LICENSE", "full commit"),
+        (f"https://raw.githubusercontent.com/NVlabs/SegFormer/{REVISION}/", "file path"),
         ("https://github.com/ultralytics/assets/raw/main/yolov8n-obb.pt", "by its tag"),
         ("https://github.com/ultralytics/assets/archive/refs/tags/v8.4.0.zip", "by its tag"),
         ("https://github.com/ultralytics/assets/releases/latest/download/yolov8n-obb.pt", "by its tag"),
@@ -116,28 +192,37 @@ def test_scripts_and_shared_tooling_download_nothing_from_github_releases() -> N
     assert offenders == []
 
 
-def pins_release_file_outside_conversion(model_yaml: str) -> bool:
+def pins_replaceable_file_outside_conversion(model_yaml: str) -> bool:
     document = yaml.safe_load(model_yaml)
     document.get("conversion", {}).pop("source", None)
-    return bool(GITHUB_RELEASE_DOWNLOAD.search(yaml.safe_dump(document, width=float("inf"))))
+    return bool(REPLACEABLE_FILE.search(yaml.safe_dump(document, width=float("inf"))))
 
 
 @pytest.mark.parametrize(
-    ("section", "expected"),
-    [("conversion", False), ("compilation", True)],
+    ("uri", "section", "expected"),
+    [
+        (GITHUB_RELEASE_FILE, "conversion", False),
+        (GITHUB_RELEASE_FILE, "compilation", True),
+        (META_RESEARCH_CHECKPOINT, "conversion", False),
+        (META_RESEARCH_CHECKPOINT, "compilation", True),
+        (GITHUB_RELEASE_FILE.replace("github.com", "GitHub.com"), "compilation", True),
+        (META_RESEARCH_CHECKPOINT.replace("dl.fbaipublicfiles.com", "DL.FBAIPUBLICFILES.COM"), "compilation", True),
+        (GITHUB_RELEASE_FILE.replace("github.com", "github.com:443"), "compilation", True),
+        (META_RESEARCH_CHECKPOINT.replace("dl.fbaipublicfiles.com", "dl.fbaipublicfiles.com:443"), "compilation", True),
+    ],
 )
-def test_release_file_pin_is_found_outside_the_conversion_source(section: str, expected: bool) -> None:
-    model_yaml = yaml.safe_dump({section: {"source": {"uri": GITHUB_RELEASE_FILE, "sha256": DIGEST, "size_bytes": 10}}})
-    assert pins_release_file_outside_conversion(model_yaml) is expected
+def test_replaceable_file_pin_is_found_outside_the_conversion_source(uri: str, section: str, expected: bool) -> None:
+    model_yaml = yaml.safe_dump({section: {"source": {"uri": uri, "sha256": DIGEST, "size_bytes": 10}}})
+    assert pins_replaceable_file_outside_conversion(model_yaml) is expected
 
 
-def test_only_conversion_sources_pin_github_release_files() -> None:
+def test_only_conversion_sources_pin_replaceable_files() -> None:
     # A conversion reads its checkpoint once and the registry keeps the converted model. A compile source is
     # fetched on every build, so it stays on a host whose pinned files cannot be replaced or deleted.
     offenders = [
         path.relative_to(ROOT).as_posix()
         for path in sorted((ROOT / "models").glob("*/model.yaml"))
-        if pins_release_file_outside_conversion(path.read_text(encoding="utf-8"))
+        if pins_replaceable_file_outside_conversion(path.read_text(encoding="utf-8"))
     ]
     assert offenders == []
 
@@ -147,52 +232,12 @@ def test_vulcan_onnx_source() -> None:
     assert SourceSpec(uri=uri, sha256=DIGEST, size_bytes=10).resolve_url() == uri
 
 
-@pytest.mark.parametrize("name", ["source.pth", "weights.pth", "source.pt"])
-def test_vulcan_does_not_admit_unused_checkpoint_transports(name: str) -> None:
-    uri = f"https://artifacts.stg.neat.sima.ai/models-onnx/ssd_mobilenet_v3/{DIGEST}/123-2/{name}"
-    with pytest.raises(SourcePolicyError):
-        SourceSpec(uri=uri, sha256=DIGEST, size_bytes=10).resolve_url()
+def test_a_file_set_without_an_entrypoint_keeps_compile_source_identities_unchanged() -> None:
+    members = [{"path": "model.onnx", "sha256": "a" * 64, "size_bytes": 1}]
+    compile_source = {"type": "file_set", "entrypoint": "model.onnx", "files": members}
+    # The identity a compile source had before resources could omit the entrypoint; a change here recompiles models.
+    document = {"entrypoint": "model.onnx", "files": [{**members[0], "media_type": "application/octet-stream"}]}
+    expected = hashlib.sha256(json.dumps(document, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
-
-TORCHVISION_SHA256 = "a79551df90c79834bcd3bb3845ef9d966b5449a3a9b2833ae8404778ca5d65d2"
-TORCHVISION_PATH = "/models/ssdlite320_mobilenet_v3_large_coco-a79551df.pth"
-
-
-def test_official_torchvision_weights_are_content_pinned() -> None:
-    uri = f"https://download.pytorch.org{TORCHVISION_PATH}"
-    source = SourceSpec.from_mapping({"uri": uri, "sha256": TORCHVISION_SHA256, "size_bytes": 14069355})
-    assert source.resolve_url() == uri
-    assert source.filename == "ssdlite320_mobilenet_v3_large_coco-a79551df.pth"
-
-
-@pytest.mark.parametrize(
-    "uri",
-    [
-        f"http://download.pytorch.org{TORCHVISION_PATH}",
-        f"https://download.pytorch.org:443{TORCHVISION_PATH}",
-        f"https://download.pytorch.org:444{TORCHVISION_PATH}",
-        f"https://user:secret@download.pytorch.org{TORCHVISION_PATH}",
-        f"https://download.pytorch.org{TORCHVISION_PATH}?download=1",
-        f"https://download.pytorch.org{TORCHVISION_PATH}#weights",
-        f"https://download.pytorch.org/other{TORCHVISION_PATH}",
-        f"https://download.pytorch.org/../{TORCHVISION_PATH.lstrip('/')}",
-        "https://download.pytorch.org/models/%2e%2e/ssdlite-a79551df.pth",
-        "https://download.pytorch.org/models/ssdlite%2da79551df.pth",
-        "https://download.pytorch.org/models/nested/ssdlite-a79551df.pth",
-        "https://download.pytorch.org/models/ssdlite-a79551df.onnx",
-        "https://download.pytorch.org/models/ssdlite-a79551df.tar.gz",
-        "https://download.pytorch.org/models/ssdlite.pth",
-        "https://download.pytorch.org/models/ssdlite-00000000.pth",
-        f"https://download.pytorch.org.example.com{TORCHVISION_PATH}",
-        f"https://pytorch.org{TORCHVISION_PATH}",
-    ],
-)
-def test_torchvision_weight_source_is_narrowly_bounded(uri: str) -> None:
-    with pytest.raises(SourcePolicyError):
-        SourceSpec(uri=uri, sha256=TORCHVISION_SHA256, size_bytes=14069355).resolve_url()
-
-
-@pytest.mark.parametrize(("digest", "size"), [("a79551df", 1), (TORCHVISION_SHA256, 0)])
-def test_direct_torchvision_source_cannot_omit_integrity(digest: str, size: int) -> None:
-    with pytest.raises(SourcePolicyError):
-        SourceSpec(uri=f"https://download.pytorch.org{TORCHVISION_PATH}", sha256=digest, size_bytes=size).resolve_url()
+    assert source_identity(compile_source) == expected
+    assert source_identity({"type": "file_set", "files": members}) != expected

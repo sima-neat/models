@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
-const {variantDownloads, prepareDownloads, startDownloads, packageFormat, artifactDelivery, deploymentSize, downloadOffered, huggingFaceLocation, modelDownloadCommand} = await import(new URL('../../artifact-browser/downloads.js', import.meta.url));
+const {variantDownloads, prepareDownloads, downloadLink, packageFormat, artifactDelivery, deploymentSize, downloadOffered, huggingFaceLocation, modelDownloadCommand} = await import(new URL('../../artifact-browser/downloads.js', import.meta.url));
 const run = {
   id: 'decoder-run', repository: 'sima-neat/models', git_ref: 'refs/heads/develop',
   commit_sha: 'commit', toolchain_name: 'compiler', toolchain_version: '2.1.3', target_platform: 'modalix',
@@ -114,16 +114,13 @@ test('a failed URL prevents starting the batch', async () => {
   assert.equal(started, false);
 });
 
-test('each file gets an independent download context without navigating the page', () => {
-  const frames = [];
-  startDownloads([{component: 'backbone', url: '/one'}, {component: 'decoder', url: '/two'}], {
-    createElement: tag => { assert.equal(tag, 'iframe'); return {}; },
-    body: {append: frame => frames.push(frame)},
-  });
-  assert.deepEqual(frames.map(frame => frame.src), ['/one', '/two']);
-  assert.ok(frames.every(frame => frame.hidden));
+test('each component has its own direct archive link', () => {
+  const document = {createElement: tag => { assert.equal(tag, 'a'); return {}; }};
+  for (const filename of ['backbone.zip', 'decoder.zip']) {
+    const url = `https://downloads.example/${filename}?signature=private`;
+    assert.deepEqual(downloadLink({filename, url}, document), {href: url, download: filename});
+  }
 });
-
 
 test('shows the actual archive filename instead of the logical artifact name', async () => {
   const items = [{runId: 'one', name: 'mpk', component: 'backbone'}];
@@ -140,7 +137,7 @@ test('shows the actual archive filename instead of the logical artifact name', a
 });
 
 
-test('a single-component package is an MPK and any other package is a ZIP', () => {
+test('a package published before ZIPs stays an MPK and any other package is a ZIP', () => {
   assert.equal(packageFormat({media_type: 'application/gzip'}), 'MPK');
   assert.equal(packageFormat({}, 'yolo26n_w8a8_mpk.tar.gz'), 'MPK');
   assert.equal(packageFormat({media_type: 'application/zip'}, 'rf_detr_nano_w8a8_w16a16_default.zip'), 'ZIP');
@@ -182,9 +179,9 @@ test('native folder uses aggregate deployment size and never requests an archive
   });
   assert.equal(ready[0].delivery, 'directory');
   assert.equal(ready[0].url, null);
-  let frames = 0;
-  assert.throws(() => startDownloads(ready, {createElement: () => { frames += 1; }}), /Folder deployments/);
-  assert.equal(frames, 0);
+  let links = 0;
+  assert.throws(() => downloadLink(ready[0], {createElement: () => { links += 1; }}), /Folder deployments/);
+  assert.equal(links, 0);
 });
 
 test('resolved storage location determines Hugging Face delivery independently of source and S3', async () => {
@@ -197,7 +194,7 @@ test('resolved storage location determines Hugging Face delivery independently o
   assert.equal(huggingFaceLocation(ready.artifact).url,
     `https://huggingface.co/sima-ai/compiled/tree/${revision}/a16w4/context%204096`);
   assert.equal(ready.size, 4_000_000_000);
-  assert.throws(() => startDownloads([ready], {}), /Folder deployments/);
+  assert.throws(() => downloadLink(ready, {}), /Folder deployments/);
 });
 
 test('Hugging Face deployment links require immutable revisions and safe repository paths', () => {
@@ -247,6 +244,8 @@ test('CLI commands preserve branch, variant and staging and quote shell argument
     'sima-cli models download --id qwen3_5_0_8b --variant w4a16 --branch feature/llima-models --stg');
   assert.equal(modelDownloadCommand('model', 'int8', 'main'),
     'sima-cli models download --id model --variant int8 --branch main');
+  assert.equal(modelDownloadCommand('model', 'int8', null),
+    'sima-cli models download --id model --variant int8');
   assert.ok(modelDownloadCommand('model', 'int8', 'feat/$(touch bad)').includes("--branch 'feat/$(touch bad)'"));
 });
 
@@ -254,6 +253,7 @@ test('a download is offered only under a listed license that permits redistribut
   const {readFile} = await import('node:fs/promises');
   const licenses = JSON.parse(await readFile(new URL('../../artifact-browser/licenses.json', import.meta.url), 'utf8'));
   assert.equal(downloadOffered('Apache-2.0', licenses), true);
+  assert.equal(downloadOffered('LicenseRef-NVIDIA-Source-Code-License-SegFormer', licenses), true);
   assert.equal(downloadOffered('LicenseRef-MagicLeap-Noncommercial-Research', licenses), false);
   assert.equal(downloadOffered('LicenseRef-Unlisted', licenses), false);
   assert.equal(downloadOffered(undefined, licenses), false);

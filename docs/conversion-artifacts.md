@@ -1,5 +1,10 @@
 # Converted ONNX artifacts
 
+This page describes how a model's official checkpoint becomes the ONNX files that
+`compile.py` and the host [baseline](local-accuracy-development.md#baseline) read. Look here
+when you write a conversion or change one. To run an existing conversion, follow [Getting
+started](getting-started.md#4-convert-the-checkpoint-to-onnx).
+
 Models with an upstream checkpoint can use this declaration:
 
 ```yaml
@@ -13,9 +18,79 @@ compilation:
   source: conversion
 ```
 
-The checkpoint is a pinned Hugging Face file or a release file of a public
-GitHub repository. [Pin every input](adding-a-model.md#3-pin-every-input)
-lists the approved forms.
+The checkpoint is a pinned Hugging Face file or, as a fallback, a file on
+another approved host, such as a release file of a public GitHub repository.
+[Pin every input](adding-a-model.md#3-pin-every-input) lists the approved forms.
+
+`scripts/convert.py` is the one script that makes the official model ready for the
+compiler. It exports the model, rewrites it with `scripts/surgery.py` when the compiler
+needs a rewrite, checks the graphs, and writes the files `compile.py` and the
+application read. `compile.py` compiles the graphs as they are.
+
+## What `convert.py` exports
+
+`convert.py` exports the official model as it is: its forward pass at the input shape
+the package ships, from the model's input to the final outputs the package keeps. It may
+simplify the ONNX with `onnxsim.simplify`, including constant folding, when that keeps
+the same inputs, outputs, and computation.
+
+Every model exports at one ONNX opset, which
+[`deps/manifest.json`](../deps/manifest.json) sets as `onnx.opset`. The export passes
+`onnx_opset_version()` from `model_registry.dependencies`, and `validate_export` checks
+the written file with `require_onnx_opset_version(model)`. A `surgery.py` that exports
+a graph does the same.
+
+Every other change made for the compiler belongs in `surgery.py`, even one that leaves
+the results exactly the same. That includes a cut: an export that ends at an inner
+tensor, such as the raw heads before the official decode step, or one that starts after
+an official step. This split keeps the export comparable with the official model.
+
+Run conversion through `convert.py`. It imports `prepare_model` from `surgery.py`.
+CLIP ViT-B/16 and SigLIP 2 also let maintainers run `surgery.py` separately to
+regenerate test inputs. Conversion needs no separate surgery command.
+
+`convert.py` calls `prepare_model` in one of two orders:
+
+- When surgery edits an ONNX graph, `convert.py` exports to a temporary directory,
+  checks the export's interface, and passes the export to `prepare_model`.
+  [`yolo26n`](../models/yolo26n/scripts/convert.py) cuts its graph at the raw heads, and
+  [`rf_detr_nano`](../models/rf_detr_nano/scripts/convert.py) splits its graph into a
+  backbone and a decoder.
+- When surgery rewrites the model in PyTorch, `convert.py` passes the checkpoint to
+  `prepare_model`, which rewrites the model and exports the graphs, as in
+  [`nemotron_3_5_asr_streaming_0_6b_80ms`](../models/nemotron_3_5_asr_streaming_0_6b_80ms/scripts/convert.py).
+
+When the official model is already an ONNX graph that needs a rewrite,
+`conversion.source` pins that graph and `surgery.py` rewrites it. Nothing is
+exported, so the published graph keeps the official opset.
+[`vit_b_16`](../models/vit_b_16/scripts/convert.py) fuses its attention projections
+this way. An official ONNX that compiles as it is needs no conversion: pin it under
+`compilation.source`, as [`resnet_50`](../models/resnet_50/model.yaml) does.
+
+Use the files in `--output-dir` only if the conversion command succeeded. Some
+converters, including [ResNet-18](../models/resnet_18/scripts/convert.py), write
+the graph there before checking it. If the command fails, discard its outputs
+and retry in a new directory. CI publishes nothing when conversion fails.
+
+## What a conversion check proves
+
+A numerical check compares a converted graph with a reference on the same seeded inputs.
+It establishes agreement only for the outputs and inputs it tests. To check a rewrite,
+the reference must compute the expected outputs independently of that rewrite.
+
+- [YOLO-World](../models/yolo_world_s/scripts/surgery.py) compares its ONNX graphs with
+  the rewritten PyTorch modules it exported. This checks the export. A mistake in the
+  rewrite can affect both sides and pass the check.
+- [Nemotron](../models/nemotron_3_5_asr_streaming_0_6b_80ms/scripts/convert.py) compares
+  the converted encoder with the official streaming encoder over consecutive chunks.
+  Its [build tests](../models/nemotron_3_5_asr_streaming_0_6b_80ms/tests/build/test_compile.py)
+  compare the predictor and joiner on a small, randomly initialized model. The conversion
+  does not run that comparison on the pinned checkpoint.
+
+Read the converter's last line for the check it ran and the first output path.
+When writing a converter, name the reference and the outputs you compared.
+
+## What to keep in Git
 
 Keep upstream pins and exporter dependencies in Git. Do not copy the output URL,
 checksum, size, or run ID into `model.yaml`. The folder identifies the model and
@@ -24,171 +99,152 @@ files. Direct file and file-set sources continue to work.
 
 ## Publish other files
 
-To publish several ONNX models, or a PyTorch checkpoint, list the files under
-`conversion.outputs`:
+To publish several graphs, or files that only the official model can produce and that
+the compile or the application reads, list the files under `conversion.outputs`.
+[`supertonic_3`](../models/supertonic_3/model.yaml) publishes the graph of each model
+component and the runtime data its rewrite moved to the host:
 
 ```yaml
 conversion:
   source:
-    uri: hf://models/owner/repository@0123456789012345678901234567890123456789/model.pt
-    sha256: <upstream checksum>
-    size_bytes: <upstream size>
-  outputs: [vector_estimator.onnx, vocoder.onnx]
+    repository: Supertone/supertonic-3
+    revision: <commit>
+    main_file: onnx/vector_estimator.onnx
+    files:
+      onnx/vector_estimator.onnx: {sha256: <upstream checksum>, size_bytes: <upstream size>}
+      onnx/vocoder.onnx: {sha256: <upstream checksum>, size_bytes: <upstream size>}
+  outputs: [vector_estimator.onnx, vocoder.onnx, supertonic_runtime_data.npz]
 compilation:
   format: onnx
   source: conversion
   components: [vector_estimator, vocoder]
 ```
 
-Each name is a file name you choose, ending in `.onnx`, `.pt` or `.pth`, without
-a folder. Order matters: `compile.py` receives the first file as `--model`, and
-the others sit beside it. The default is `[model.onnx]`, so a model with one ONNX
-leaves the field out.
+Each name is a file name you choose, without a folder. The first name ends in `.onnx`.
+The others end in `.onnx`, `.json`, `.npy`, or `.npz`, and none is `manifest.json`,
+which names the published bundle's own manifest. A file the package ships that only
+the official model can produce, such as a tokenizer or a token table, is a conversion
+output under the name the package ships it with. The default is `[model.onnx]`, so a
+model with one graph leaves the field out.
 
-Scripts read the names from `model.yaml` and never hard-code them. Renaming a
-file then takes one edit in `model.yaml`, followed by a new conversion:
+Use `conversion_outputs()` in `convert.py` and build tests to read the declared
+names in order. Pass one `--model` per output to `compile.py` in any order.
+`parse_arguments` checks the file names and returns the paths in `conversion.outputs`
+order. For example, Supertonic uses each path by position.
 
 ```python
+from model_utils.compile import parse_arguments
 from model_registry.conversion import conversion_outputs
 
 # convert.py
-estimator, vocoder = conversion_outputs(MODEL_DIR)
-export_estimator(args.output_dir / estimator)
-export_vocoder(args.output_dir / vocoder)
+output_files = [output_dir / name for name in conversion_outputs(MODEL_DIR)]
+for derived_file, output_file in zip(derived_files, output_files, strict=True):
+    shutil.move(derived_file, output_file)
 
 # compile.py
-_, vocoder = conversion_outputs(MODEL_DIR)
-vocoder_path = args.model.with_name(vocoder)
+arguments = parse_arguments(__doc__, MODEL_DIR)
+estimator_graph, vocoder_graph, runtime_data = arguments.models
 ```
 
-`compile.py` and `surgery.py` can also pick a file for each build profile by
-branching on `--build-profile`.
+When renaming an output, update `conversion.outputs` and every script or test
+that uses the old name. For example, [CLIP's converter](../models/clip_vit_b_16/scripts/convert.py)
+copies `tokenizer.json` from the checkpoint. Its `compile.py` packages the file
+under that name, and `inference.py` opens it by name. Keep the upstream file name
+when changing only the output name. Run the conversion again after a rename.
 
-For graph surgery in PyTorch, publish the checkpoint with `outputs: [weights.pth]`.
-`compile.py` receives `weights.pth`, and `surgery.py` edits the model and exports
-the ONNX to compile, so `compilation.format` stays `onnx`.
+A published graph does not depend on a build profile. When a build profile needs a
+structurally different graph, the conversion publishes both, and `compile.py` picks
+one from the profile's parameters.
+[`depth_anything_v2_small`](../models/depth_anything_v2_small/model.yaml) publishes
+`model.onnx` and `model_batched.onnx` this way.
+
+A model whose graph surgery runs in PyTorch publishes the graphs `surgery.py` exports
+with the files its application reads.
+[`nemotron_3_5_asr_streaming_0_6b_80ms`](../models/nemotron_3_5_asr_streaming_0_6b_80ms/model.yaml)
+publishes:
+
+```yaml
+outputs: [model.onnx, predictor.onnx, joiner.onnx, tokenizer.json, processor_config.json, frontend.npz, runtime_config.json]
+```
+
+Its encoder keeps its weights in `model.onnx.ext`. The conversion publishes that file
+with `model.onnx`, because ONNX loads external data from beside the graph. Besides the
+declared outputs, only such an external-data file reaches `--output-dir`.
 
 Convert fails when a listed file is missing, and runs the ONNX checker on every
-`.onnx` file. Nothing shared checks a `.pt` or `.pth` file, so the model's
-conversion tests must do that. Their `converted` fixture is the first file, and
-the others sit beside it. The bundle keeps the `onnx` artifact name and the
-`model-onnx` type whatever it holds.
+`.onnx` file. Nothing shared checks a `.json`, `.npy`, or `.npz` file, so the model's
+conversion tests must do that. Their `converted` fixture is the first file, and the
+others sit beside it.
 
-## Publication and selection
+## Publish a conversion
 
-Run **Vulcan Model Convert** in the selected environment. The explicit
-`staging`/`production` input selects the matching GitHub environment and runner;
-the shared configuration resolver returns `stg`/`prod` aliases for infrastructure
-lookup, which must not be used as GitHub environment names. It installs the model's
-exporter requirements, runs conversion and model tests, checks the ONNX, and
-publishes a deterministic bundle under `models/conversions/`. The bundle contains
-the declared outputs, any referenced external tensor files, and a checked file
-manifest.
-Skipped or failed model tests do not publish successful conversions.
+Running this workflow needs write access to the repository. From a fork, ask a maintainer
+to run it.
 
-Vulcan stores ordinary `model_conversion` runs with upstream inputs, parameters,
-validation and the `onnx` artifact.
+Push your changes first so **Vulcan Model Convert** can check out the commit.
+In **Actions**, run that workflow on your branch for each registry environment
+that builds the model. Give it the model's ID and the environment, `staging` or
+`production`.
+
+The workflow installs the model's exporter requirements and runs `convert.py` and the
+model's conversion tests. It then publishes the declared outputs, with any external
+tensor files the ONNX files reference. A failed or skipped conversion test publishes
+nothing.
+
+A conversion belongs to the environment it ran in. To move a pinned model to
+`compilation.source: conversion`, run Convert in each environment that builds the
+model, then change the source.
+
+CI resolves `compilation.source: conversion` to the latest published conversion that
+matches the model's current conversion inputs. When none matches, CI stops with
+`<model-id>: no matching validated conversion; run Vulcan Model Convert first`. Rerun
+the failed workflow after Convert publishes the matching conversion.
+
+The compile fingerprint uses the content of the converted files, so editing `convert.py`
+or `requirements-convert.txt` recompiles nothing when the published bytes stay
+identical. Some exporters include a timestamp, so two equivalent graphs can still have
+different file hashes. Changes to `surgery.py` or `utils/surgery_helpers.py` also affect
+compilation directly.
 
 ### When to run Convert again
 
-Run **Vulcan Model Convert** again after changing anything that can change the ONNX:
+Run **Vulcan Model Convert** again after changing anything that can change the
+converted files:
 
-- the upstream pins under `conversion.source`, or `conversion.outputs`
-- `scripts/convert.py`, `scripts/requirements-convert.txt`, or a module in `scripts/`
-  that `convert.py` imports
-- any other file under `scripts/` that is not a Python module beside `convert.py`,
-  except `requirements-compile.txt` and `requirements-accuracy.txt`
+- the checkpoint pin under `conversion.source`, or `conversion.outputs`
+- `scripts/convert.py`, or a module that `convert.py` imports from `scripts/`,
+  such as `surgery.py`, `utils/surgery_helpers.py` or `utils/convert_helpers.py`, directly or through
+  another such module
+- any other file directly in `scripts/` that is not a `.py` file, such as
+  `requirements-convert.txt` or an exporter patch
+- `tools/model_utils/convert.py` for recipes that import it
+- nested exporter files and assets under `scripts/`. Other stages’ helpers and the
+  empty `utils/__init__.py` stay outside conversion.
+- the ONNX opset, `onnx.opset` in `deps/manifest.json`, which changes every
+  conversion-backed model at once
+- the model ID, which is its folder name: a renamed or copied model folder has
+  no conversion until Convert runs for it, and the orchestrator cannot plan the
+  branch before that
 
-Everything else leaves the conversion valid, including shared tooling, tests,
+Three files never count, wherever they sit: `requirements-compile.txt`,
+`requirements-accuracy.txt`, and `requirements-performance.txt`.
+
+Everything else leaves the conversion valid, including tests,
 compile and benchmark code, and the taxonomy. A changed conversion test runs the
 next time Convert runs.
 
-Shared tooling is not on the list because the checkpoint is verified against its
-pinned SHA-256: where it is hosted and how it is fetched cannot change the output.
-When a shared change does alter converted output, such as a new Python version in
+The checkpoint must match its pinned SHA-256 wherever you fetch it.
+When other shared tooling changes the output, such as a new Python version in
 `scripts/run_model_conversion.sh` or a new bundle layout, raise
 `FINGERPRINT_VERSION` in `tools/model_registry/conversion.py` in the same change.
 Every conversion-backed model then needs Convert again.
 
-Leave a successful conversion alone. Planning selects the latest completed run
-for a fingerprint, so a repeated Convert whose output bytes differ recompiles
-that model on every branch.
+Leave a successful conversion alone. A repeated Convert whose output bytes differ
+recompiles that model on every branch.
 
-Use a normal `import` for helpers, because a module loaded dynamically is not
-detected. Pin exporter requirements too, because packages they pull in indirectly
-are not tracked.
-
-Catalog planning resolves conversion declarations for the requested models (all
-models when no `--models` filter is supplied), including on-demand models,
-so their build requirements have concrete content identities. This does not
-schedule compilation of an on-demand model. During targeted catalog publication,
-unselected conversion-backed models keep their previous build/package entries
-and on-demand requirements, along with any existing pending build records;
-documentation receipts are refreshed for the current
-catalog revision. Their conversions are not re-resolved or
-marked pending. A new unselected conversion-backed model enters the catalog when
-it has a selected conversion plan. Before deciding compile reuse, planning resolves the latest completed matching
-run and checks its artifact. The plan uses ordinary `model_compile_plan` run
-records and versioned inputs. Its identity includes the GitHub workflow run,
-commit, model and conversion fingerprint. Rerunning that workflow resumes its
-saved selection, including after interrupted publication. A new workflow can
-select a newer compatible conversion. Missing or unavailable output fails with
-an instruction to run conversion; it never falls back to an older artifact.
-
-The selected metadata travels as `MODEL_REGISTRY_CONVERSIONS` to compile,
-publication and catalog jobs. It contains exact object versions, not signed
-URLs. Downloads request fresh URLs for that exact artifact and verify both the
-bundle checksum and member checksums. Compile fingerprints use output content;
-another run or environment with identical bundle bytes does not change them.
-Compile publication records the conversion as a versioned registry input.
-
-For explicit local reproduction, save the original plan's `conversion_sources`
-JSON map and use it with the same checkout and compiler:
-
-```bash
-export MODEL_REGISTRY_CONVERSIONS="$(cat conversion-sources.json)"
-model-registry fetch models/<model-id> --json
-scripts/run_model_compilation.sh models/<model-id> <profile> <profile> /tmp/compiled
-```
-
-The plan is also recoverable through its run's `/provenance` endpoint: its
-`conversion` input records producer/artifact IDs and content metadata. Retained
-compile inputs record the same selection. Use the original environment's reader;
-do not substitute a current resolve result when reproducing an older build.
-
-## Retention and rollout
-
-Deploy Vulcan's conversion validation and migration
-`019_model_conversion_retention` before enabling registry sources. Plans protect
-selected conversions for 24 hours, covering the normal six-hour compile limit
-and queue time. Abandoned plans do not create permanent holds. After publication,
-retained compile inputs protect conversion bytes and provenance, including when
-the conversion branch is deleted. After the plan window, an unpublished build
-has no retention guarantee; unavailable outputs require a new workflow.
-
-Completed conversions without consumers follow normal branch retention. Newer
-conversion publication alone does not delete older outputs. The legacy S3
-sweeper skips the shared `models/conversions/` prefix because it has no branch
-`latest.tag`; registry cleanup owns these versioned objects.
-
-To move a pinned model to `compilation.source: conversion`, publish its conversion in
-each environment that needs it, then change the source. Conversions are not promoted
-between environments, and nothing runs Convert automatically.
-
-### Private production reads
-
-When a selection uses the IAM API, compile fetches sign artifact metadata requests
-with SigV4, including cache hits. The compile job assumes the registry role with
-an inline session policy restricted to `GET /v1/runs/*/artifacts/onnx`; the session
-cannot publish, write objects, or access KMS directly. These credentials are
-passed only to the registry reader. Immediately after compilation, the job assumes
-a fresh session with the same restricted policy for provenance verification, so a
-long compilation cannot leave cached-source verification using an expired session.
-Dataset access retains the runner credentials. Vulcan must grant that GET
-route to the role before enabling this path. Public metadata reads stay unsigned,
-and the artifact body uses the version-specific signed download URL. Exact version,
-checksum, size, and validation checks apply to both paths.
-
-The offline browser preview supplies deterministic synthetic conversion identities
-for its fixture catalog. It does not resolve real conversions or require registry
-credentials; production planning still requires validated registry selections.
+Import helpers with an `import` statement, such as `import surgery`,
+`from surgery import prepare_model` or `from utils import convert_helpers`. The check
+reads those statements, relative ones included, but does not detect a module that
+`convert.py` loads dynamically, such as through `importlib`, so a change to that module
+does not ask for a new conversion. Pin exporter requirements too. The check does not
+track the packages they pull in indirectly.

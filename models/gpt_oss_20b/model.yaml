@@ -1,5 +1,6 @@
 build-on-demand: true
 display_name: GPT-OSS 20B
+parameter_count_billion: 20.9
 description: Generates text from instructions and conversation history.
 model_type: llm
 tasks: [text_generation]
@@ -14,6 +15,11 @@ license:
   spdx: Apache-2.0
   redistribution: allowed
   attribution: Derived from openai/gpt-oss-20b via unsloth/gpt-oss-20b-BF16 under Apache-2.0; AutoRound checkpoint provided by SiMa.ai.
+
+upstream:
+  repository: https://huggingface.co/simaai/gpt-oss-20b-Autoround-Safetensors
+  revision: 0967315d67d104d5fe89022a48a672157eda20c1
+  paper_url: https://arxiv.org/abs/2508.10925
 
 compilation:
   format: huggingface
@@ -38,3 +44,5 @@ build_profiles:
     components:
       model:
         parameters: {precision: a16w4, max_num_tokens: 4096, language_group_size: 128}
+
+performance: {}

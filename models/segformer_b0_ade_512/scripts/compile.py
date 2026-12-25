@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""Compile the converted SegFormer-B0 ONNX into one Modalix MPK and measure its numerical fidelity.
+
+See docs/getting-started.md for environment setup and compile commands.
+"""
+
+from __future__ import annotations
+
+import logging
+import shutil
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import onnx
+import onnxruntime as ort
+from afe.apis.defines import InputName, gen2_target
+from afe.apis.loaded_net import load_model
+from afe.core.utils import convert_data_generator_to_iterable
+from afe.load.importers.general_importer import onnx_source
+from calibration import INPUT, fidelity_samples, prepare_calibration_data
+from model_registry.model import load_model as load_metadata
+from model_utils.compile import (
+    compiler_log_level,
+    component_parameters,
+    find_one_mpk,
+    parse_arguments,
+    temporary_build_dir,
+)
+from model_utils.fidelity import fidelity_report
+from quantize import apply_mixed_precision, quantization_config, require_mixed_precision
+from sima_utils.data.data_generator import DataGenerator
+from utils.compile_helpers import (
+    INPUT_SHAPE,
+    annotated_precisions,
+    audit_mpk,
+    logits_to_nchw,
+    save_fidelity_report,
+)
+
+MODEL_DIR = Path(__file__).resolve().parents[1]
+MODEL_ID = "segformer_b0_ade_512"
+COMPONENT_ID = "model"
+
+
+def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path | None) -> tuple[Path, Any]:
+    """Quantize and compile one build profile and return its audited MPK and quantized model."""
+    parameters = component_parameters(MODEL_DIR, profile_id, COMPONENT_ID)
+    # Checks the profile's bf16_regions before it returns the source unmarked.
+    marked = apply_mixed_precision(onnx.load(source), profile_id)
+    marks = annotated_precisions(marked)
+
+    calibration_data = None
+    if "calibration_samples" in parameters:
+        if dataset is None:
+            raise ValueError(f"{profile_id} requires --dataset: a dataset-registry archive or an equivalent directory")
+
+        samples = prepare_calibration_data(dataset, int(parameters["calibration_samples"]))
+        calibration_data = convert_data_generator_to_iterable(DataGenerator({InputName(INPUT): samples}))
+
+    component_dir = output_dir / COMPONENT_ID
+    component_dir.mkdir(parents=True, exist_ok=False)
+
+    with temporary_build_dir() as build_dir:
+        graph = source
+        if marks:
+            # The marks go on a copy, so the fidelity check still compares with the unmarked source.
+            graph = build_dir / "model.onnx"
+            onnx.save(marked, graph)
+            logging.info("Precision marks for %s: %s", parameters["bf16_regions"], dict(Counter(marks.values())))
+
+        importer = onnx_source(str(graph), shape_dict={INPUT: INPUT_SHAPE}, layout="NCHW")
+        loaded = load_model(importer, target=gen2_target)
+
+        logging.info("Quantizing %s", parameters["precision"])
+        quantized = loaded.quantize(
+            calibration_data=calibration_data,
+            quantization_config=quantization_config(parameters),
+            model_name=f"{MODEL_ID}_{profile_id}",
+            log_level=compiler_log_level(),
+        )
+        if marks:
+            require_mixed_precision(quantized, marks, parameters["bf16_regions"])
+
+        quantized.compile(output_path=str(build_dir / "mpk"), log_level=compiler_log_level())
+
+        compiled = find_one_mpk(build_dir / "mpk")
+        audit_mpk(compiled)
+        archive = component_dir / compiled.name
+        shutil.copyfile(compiled, archive)
+
+    return archive, quantized
+
+
+def measure_fidelity(source: Path, candidate: Any, dataset: Path, config: dict[str, Any], profile_id: str) -> dict:
+    """Compare the quantized graph's logits and per-pixel classes with the ONNX source on val2017 images."""
+    samples = fidelity_samples(dataset, config["selection"])
+
+    reference = ort.InferenceSession(str(source), providers=["CPUExecutionProvider"])
+    compared = []
+    agreeing = pixels = 0
+
+    for sample in samples:
+        expected = reference.run(None, {INPUT: sample.transpose(2, 0, 1)[None]})[0]
+        actual = logits_to_nchw(candidate.execute(inputs={InputName(INPUT): sample[None]}, use_jax=True))
+        compared.append({"logits": (expected, actual)})
+        agreeing += int(np.sum(actual.argmax(1) == expected.argmax(1)))
+        pixels += expected.shape[2] * expected.shape[3]
+
+    # The fidelity schema holds only the numerical metrics, so the class agreement goes to the log.
+    logging.info("Per-pixel class agreement with the ONNX source: %.4f over %d images", agreeing / pixels, len(samples))
+
+    return fidelity_report(
+        MODEL_ID,
+        profile_id,
+        config,
+        compared,
+        reference="ONNX source (ONNX Runtime)",
+        candidate="Quantized AFE graph (JAX execute)",
+    )
+
+
+def main() -> int:
+    arguments = parse_arguments(__doc__, MODEL_DIR)
+    # force replaces any handler an import installed first, which would otherwise drop these lines from the job log.
+    logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s", force=True)
+
+    fidelity = load_metadata(MODEL_DIR)["numerical_fidelity"]
+    (model,) = arguments.models
+    archive, quantized = compile_model(model, arguments.output_dir, arguments.build_profile, arguments.dataset)
+    print(f"Compiled MPK: {archive}", flush=True)
+
+    logging.info("Measuring numerical fidelity on %d images", fidelity["selection"]["samples"])
+    report = measure_fidelity(model, quantized, arguments.fidelity_dataset, fidelity, arguments.build_profile)
+    save_fidelity_report(report, arguments.output_dir)
+    logging.info("Fidelity: %s", report["metrics"][0])
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

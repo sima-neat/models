@@ -7,8 +7,11 @@ from types import ModuleType
 import numpy as np
 import onnx
 import pytest
+from model_registry.dependencies import onnx_opset_version
 from model_registry.model import load_model as load_metadata
+from model_utils.onnx_graph import validate_export
 
+OPSET = onnx_opset_version()
 ROOT = Path(__file__).resolve().parents[4]
 
 
@@ -17,32 +20,60 @@ def converter(load_script: Callable[[str], ModuleType]) -> ModuleType:
     return load_script("convert")
 
 
-@pytest.mark.parametrize("case", ["valid", "shape", "nan", "changed"])
-def test_complete_upstream_output_agreement(case, converter: ModuleType):
-    expected = np.random.default_rng(352).normal(0, 1, (1, 84, 8400)).astype(np.float32)
-    actual = expected.copy()
-    if case == "valid":
-        converter.compare_outputs(expected, actual)
+@pytest.fixture
+def convert_helpers(load_script: Callable[[str], ModuleType]) -> ModuleType:
+    return load_script("utils.convert_helpers")
+
+
+class Reference:
+    """Stands in for the torch tensors Ultralytics returns: compare_heads only calls numpy()."""
+
+    def __init__(self, array):
+        self.array = array
+
+    def numpy(self):
+        return self.array
+
+
+def _heads():
+    levels = [80, 40, 20]
+    boxes = [np.random.RandomState(level).normal(0, 4, (1, 64, level, level)).astype(np.float32) for level in levels]
+    scores = [
+        np.random.RandomState(level + 1).normal(0, 4, (1, 80, level, level)).astype(np.float32) for level in levels
+    ]
+    expected = {
+        "boxes": Reference(np.concatenate([value.reshape(1, 64, -1) for value in boxes], axis=2)),
+        "scores": Reference(np.concatenate([value.reshape(1, 80, -1) for value in scores], axis=2)),
+    }
+    return expected, [*boxes, *scores]
+
+
+@pytest.mark.parametrize("case", ["valid", "level_order", "shape", "nan"])
+def test_head_agreement(case, converter: ModuleType, convert_helpers: ModuleType):
+    expected, actual = _heads()
+    error, match = ValueError, "Unexpected or non-finite"
+    if case == "level_order":
+        actual[3], actual[4] = actual[4], actual[3]
+        error, match = AssertionError, "scores"
     elif case == "shape":
-        with pytest.raises(ValueError, match="predictions"):
-            converter.compare_outputs(expected, actual[:, :, :-1])
+        actual[0] = actual[0][:, :, :-1]
     elif case == "nan":
-        actual[0, 0, 0] = np.nan
-        with pytest.raises(ValueError, match="non-finite"):
-            converter.compare_outputs(expected, actual)
+        actual[5] = actual[5].copy()
+        actual[5][0, 0, 0, 0] = np.nan
     else:
-        actual[0, 0, 0] += 1
-        with pytest.raises(AssertionError):
-            converter.compare_outputs(expected, actual)
+        actual = [value + 1e-5 for value in actual]
+        convert_helpers.compare_heads(expected, actual, rtol=converter.RTOL, atol=converter.ATOL)
+        return
+    with pytest.raises(error, match=match):
+        convert_helpers.compare_heads(expected, actual, rtol=converter.RTOL, atol=converter.ATOL)
 
 
 @pytest.mark.parametrize("case", ["valid", "opset", "order", "dtype", "shape"])
-def test_fixed_onnx_interface(tmp_path, case, converter: ModuleType):
+def test_fixed_onnx_interface(tmp_path, case, load_script: Callable[[str], ModuleType]):
+    surgery = load_script("surgery")
+    interface = {surgery.INPUT: surgery.INPUT_SHAPE, **surgery.SOURCE_OUTPUT_SHAPES}
     helper = onnx.helper
-    values = [
-        helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape)
-        for name, shape in converter.INTERFACE.items()
-    ]
+    values = [helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape) for name, shape in interface.items()]
     if case == "order":
         values.reverse()
     elif case == "dtype":
@@ -56,14 +87,27 @@ def test_fixed_onnx_interface(tmp_path, case, converter: ModuleType):
         value=helper.make_tensor(values[1].name, onnx.TensorProto.FLOAT, [1, 84, 8400], np.zeros(84 * 8400)),
     )
     graph = helper.make_graph([node], "fixture", values[:1], values[1:])
-    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13 if case == "opset" else 12)])
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", OPSET + 1 if case == "opset" else OPSET)])
     path = tmp_path / "model.onnx"
     onnx.save(model, path)
     if case == "valid":
-        converter.validate_export(path)
+        validate_export(path, {surgery.INPUT: surgery.INPUT_SHAPE}, surgery.SOURCE_OUTPUT_SHAPES)
     else:
         with pytest.raises(ValueError):
-            converter.validate_export(path)
+            validate_export(path, {surgery.INPUT: surgery.INPUT_SHAPE}, surgery.SOURCE_OUTPUT_SHAPES)
+
+
+def test_converted_graph_is_cut_at_the_six_raw_heads(converted: Path, load_script: Callable[[str], ModuleType]):
+    surgery = load_script("surgery")
+    model = onnx.load(converted)
+    onnx.checker.check_model(model, full_check=True)
+
+    def shapes(values):
+        return {value.name: [d.dim_value for d in value.type.tensor_type.shape.dim] for value in values}
+
+    assert [(opset.domain, opset.version) for opset in model.opset_import] == [("", OPSET)]
+    assert shapes(model.graph.input) == {surgery.INPUT: surgery.INPUT_SHAPE}
+    assert list(shapes(model.graph.output).items()) == list(surgery.OUTPUT_SHAPES.items())
 
 
 def test_source_must_be_the_pinned_checkpoint(converter: ModuleType):

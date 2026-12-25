@@ -1,5 +1,6 @@
 build-on-demand: true
 display_name: Llama 3.1 8B Instruct
+parameter_count_billion: 8.0
 description: Generates text from instructions and conversation history.
 model_type: llm
 tasks: [text_generation]
@@ -18,6 +19,7 @@ license:
 upstream:
   repository: https://huggingface.co/simaai/Llama-3.1-8B-Instruct-GPTQ-Safetensors
   revision: 0d200c7702b5197600c94a58895642c19c870d84
+  paper_url: https://arxiv.org/abs/2407.21783
   derived_from: https://huggingface.co/meta-llama/Llama-3.1-8B-Instruct
 
 compilation:
@@ -44,3 +46,11 @@ build_profiles:
     components:
       model:
         parameters: {precision: a16w4, max_num_tokens: 4096, language_group_size: 128}
+
+accuracy:
+  datasets:
+  # 80 questions keep an 8B model's run near half an hour, at about 24 seconds a question. At 95% confidence the
+  # score is within 11 points of the full test split near 50%, and within 8 near 85%.
+  - {id: gsm8k, variant: val, sha256: 76827afa392693d4e0461d7cd8017492a7f6da91e84610ada5079d311e384729, size_bytes: 365032, samples: 80}
+
+performance: {}

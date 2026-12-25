@@ -2,63 +2,57 @@ from __future__ import annotations
 
 import io
 import json
-import random
 import sys
 import tarfile
 from collections.abc import Callable
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
+from model_registry.model import load_model as load_metadata
 from PIL import Image
 
 MODEL_DIR = Path(__file__).resolve().parents[2]
+# The checkpoint's ImageNet normalization, written out so a wrong constant in calibration.py fails.
+MEAN = np.asarray([0.485, 0.456, 0.406], np.float32)
+STD = np.asarray([0.229, 0.224, 0.225], np.float32)
+CENTRE = 112
 
 
-def _png(width: int, height: int, colour: tuple[int, int, int] = (255, 0, 0)) -> bytes:
+def _png(image: Image.Image) -> bytes:
     stream = io.BytesIO()
-    Image.new("RGB", (width, height), colour).save(stream, format="PNG")
+    image.save(stream, format="PNG")
     return stream.getvalue()
 
 
-def _write_archive(path: Path, files: dict[str, bytes]) -> Path:
-    with tarfile.open(path, "w:gz") as archive:
-        for name, content in files.items():
-            member = tarfile.TarInfo(name)
-            member.size = len(content)
-            archive.addfile(member, io.BytesIO(content))
-    return path
+def _numbered_png(index: int) -> bytes:
+    """A small image whose red level, 40 * index, survives preprocessing and identifies it."""
+    return _png(Image.new("RGB", (260, 300), (40 * index, 0, 0)))
 
 
-def test_preprocessing_follows_the_checkpoints_config(load_script: Callable[[str], ModuleType]) -> None:
-    calibration = load_script("calibration")
-
-    assert calibration.SHORTEST_EDGE == 256
-    assert calibration.CROP == 224
-    assert calibration.RESCALE == pytest.approx(1 / 255)
-    np.testing.assert_allclose(calibration.MEAN, [0.485, 0.456, 0.406])
-    np.testing.assert_allclose(calibration.STD, [0.229, 0.224, 0.225])
+def _image_indices(samples: np.ndarray) -> list[int]:
+    """The numbers of _numbered_png images, read back from their preprocessed centre pixels."""
+    red = samples[:, CENTRE, CENTRE, 0] * STD[0] + MEAN[0]
+    return [int(value) for value in np.rint(red * 255 / 40)]
 
 
 def test_preprocessing_resizes_the_shortest_edge_then_crops_the_centre(
     load_script: Callable[[str], ModuleType],
 ) -> None:
     calibration = load_script("calibration")
-    # A portrait image, red above blue, resizes to 256x512; the centre crop keeps 112 rows of each.
-    image = Image.new("RGB", (128, 256), (255, 0, 0))
-    image.paste((0, 0, 255), (0, 128, 128, 256))
-    stream = io.BytesIO()
-    image.save(stream, format="PNG")
+    # A 512x1024 portrait, red in its top 384 rows, resizes to 256x512, where red fills 192 rows. The centre crop
+    # starts at row 144, so red ends at row 48. Resizing to 224 instead would move the boundary to row 56.
+    image = Image.new("RGB", (512, 1024), (0, 0, 255))
+    image.paste((255, 0, 0), (0, 0, 512, 384))
 
-    result = calibration.preprocess_image(stream.getvalue())
+    result = calibration.preprocess_image(_png(image))
 
     assert result.shape == (224, 224, 3)
     assert result.dtype == np.float32
-    red = (np.asarray([1, 0, 0], np.float32) - calibration.MEAN) / calibration.STD
-    blue = (np.asarray([0, 0, 1], np.float32) - calibration.MEAN) / calibration.STD
-    np.testing.assert_allclose(result[100, 112], red, atol=1e-5)
-    np.testing.assert_allclose(result[124, 112], blue, atol=1e-5)
+    np.testing.assert_allclose(result[44, CENTRE], (np.asarray([1, 0, 0]) - MEAN) / STD, atol=1e-5)
+    np.testing.assert_allclose(result[52, CENTRE], (np.asarray([0, 0, 1]) - MEAN) / STD, atol=1e-5)
 
 
 def test_preprocessing_rounds_the_crop_offset_like_torchvision(load_script: Callable[[str], ModuleType]) -> None:
@@ -67,50 +61,50 @@ def test_preprocessing_rounds_the_crop_offset_like_torchvision(load_script: Call
     # round(35 / 2) = 18, not 17, so the 18 green rows on top stay out of the crop.
     image = Image.new("RGB", (256, 259), (255, 0, 0))
     image.paste((0, 255, 0), (0, 0, 256, 18))
-    stream = io.BytesIO()
-    image.save(stream, format="PNG")
 
-    result = calibration.preprocess_image(stream.getvalue())
+    result = calibration.preprocess_image(_png(image))
 
-    red = (np.asarray([1, 0, 0], np.float32) - calibration.MEAN) / calibration.STD
-    np.testing.assert_allclose(result[0, 112], red, atol=1e-5)
+    np.testing.assert_allclose(result[0, CENTRE], (np.asarray([1, 0, 0]) - MEAN) / STD, atol=1e-5)
 
 
-def test_calibration_samples_the_requested_cal_images_from_the_archive(
-    tmp_path: Path,
-    load_script: Callable[[str], ModuleType],
+def test_calibration_data_is_a_seeded_sample_of_cal2012(
+    tmp_path: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
     calibration = load_script("calibration")
-    archive = _write_archive(
-        tmp_path / "cal.tar.gz",
-        {
-            "imagenet/cal2012/n01440764_1.JPEG": _png(300, 260),
-            "imagenet/cal2012/n01443537_1.JPEG": _png(260, 300),
-            "imagenet/cal2012.txt": b"n01440764_1.JPEG\nn01443537_1.JPEG\n",
-            "imagenet/val2012/ILSVRC2012_val_00000001.JPEG": _png(256, 256),
-        },
-    )
+    files = {f"imagenet/cal2012/n01440764_{index}.JPEG": _numbered_png(index) for index in range(6)}
+    files["imagenet/val2012/ILSVRC2012_val_00000001.JPEG"] = _png(Image.new("RGB", (256, 256), (0, 255, 0)))
+    archive = tmp_path / "cal.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        for name, content in files.items():
+            member = tarfile.TarInfo(name)
+            member.size = len(content)
+            tar.addfile(member, io.BytesIO(content))
 
-    samples = calibration.calibration_samples(archive, 1)
+    samples = calibration.prepare_calibration_data(archive, 4)
 
-    assert samples.shape == (1, 224, 224, 3)
-    assert samples.dtype == np.float32
-    np.testing.assert_array_equal(samples, calibration.calibration_samples(archive, 1))
-    with pytest.raises(ValueError, match="calibration requires 3 images"):
-        calibration.calibration_samples(archive, 3)
+    assert (samples.shape, samples.dtype) == ((4, 224, 224, 3), np.float32)
+    # The seed-42 draw of four from six; a fixed prefix would return 0, 1, 2, 3.
+    assert _image_indices(samples) == [5, 0, 4, 2]
+    with pytest.raises(ValueError, match="calibration requires 7 images, but .* has 6"):
+        calibration.prepare_calibration_data(archive, 7)
 
 
-def test_split_names_read_an_extracted_directory_and_require_the_split(
-    tmp_path: Path,
-    load_script: Callable[[str], ModuleType],
+def test_fidelity_samples_are_the_declared_seeded_selection(
+    tmp_path: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
     calibration = load_script("calibration")
-    (tmp_path / "val2012").mkdir()
-    (tmp_path / "val2012" / "x.JPEG").write_bytes(_png(256, 256))
+    (tmp_path / "cal2012").mkdir()
+    for index in range(6):
+        (tmp_path / "cal2012" / f"n01440764_{index}.JPEG").write_bytes(_numbered_png(index))
 
-    assert calibration.split_names(tmp_path, "val2012") == ["val2012/x.JPEG"]
-    with pytest.raises(ValueError, match="no images under cal2012/"):
-        calibration.split_names(tmp_path, "cal2012")
+    samples = calibration.fidelity_samples(tmp_path)
+
+    # model.yaml declares the first 5 of a seed-42 shuffle of cal2012/.
+    assert _image_indices(np.stack(samples)) == [3, 1, 2, 4, 0]
+    (tmp_path / "cal2012" / "n01440764_5.JPEG").unlink()
+    (tmp_path / "cal2012" / "n01440764_4.JPEG").unlink()
+    with pytest.raises(ValueError, match="fidelity selection needs 5 images"):
+        calibration.fidelity_samples(tmp_path)
 
 
 def test_validation_labels_come_from_the_labels_file(tmp_path: Path, load_script: Callable[[str], ModuleType]) -> None:
@@ -137,130 +131,96 @@ def test_validation_labels_come_from_the_labels_file(tmp_path: Path, load_script
         calibration.validation_labels(tmp_path)
 
 
-def test_read_images_reports_a_missing_image(tmp_path: Path, load_script: Callable[[str], ModuleType]) -> None:
-    calibration = load_script("calibration")
-    archive = _write_archive(tmp_path / "cal.tar.gz", {"imagenet/cal2012/a.JPEG": b"a"})
-
-    assert calibration.read_images(archive, ["imagenet/cal2012/a.JPEG"]) == {"imagenet/cal2012/a.JPEG": b"a"}
-    with pytest.raises(ValueError, match="missing 1 requested images"):
-        calibration.read_images(archive, ["imagenet/cal2012/a.JPEG", "imagenet/cal2012/b.JPEG"])
-
-
-def test_fidelity_selection_is_the_declared_seeded_sample(
-    tmp_path: Path,
-    load_script: Callable[[str], ModuleType],
-) -> None:
-    calibration = load_script("calibration")
-    names = [f"cal2012/n01440764_{index:02d}.JPEG" for index in range(10)]
-    for name in names:
-        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / name).write_bytes(b"")
-    expected = sorted(names)
-    random.Random(42).shuffle(expected)
-
-    assert calibration.fidelity_names(tmp_path, 42, 2, 5) == expected[2:7]
-    with pytest.raises(ValueError, match="needs 11 images"):
-        calibration.fidelity_names(tmp_path, 42, 1, 10)
-
-
-@pytest.mark.parametrize("profile_id", ["w16a16", "w8a8"])
-def test_compile_reads_each_declared_build_profile(load_script: Callable[[str], ModuleType], profile_id: str) -> None:
-    recipe = load_script("compile")
-    parameters = recipe._parameters(profile_id)
-
-    assert parameters["precision"] == profile_id
-
-
-def test_compile_rejects_an_undeclared_build_profile(load_script: Callable[[str], ModuleType]) -> None:
-    recipe = load_script("compile")
-
-    with pytest.raises(ValueError, match="exactly one build profile named 'w32a32'"):
-        recipe._parameters("w32a32")
-
-
-def test_numerical_fidelity_compares_the_logits(load_script: Callable[[str], ModuleType]) -> None:
-    recipe = load_script("compile")
-
-    assert recipe.load_metadata(recipe.MODEL_DIR)["numerical_fidelity"]["outputs"] == ["logits"]
-
-
-@pytest.mark.parametrize(("precision", "calibrates"), [("w8a8", True), ("w16a16", False)])
-def test_quantization_calibrates_only_int8_activations(
-    load_script: Callable[[str], ModuleType], precision: str, calibrates: bool
+@pytest.mark.parametrize(
+    ("profile_id", "expected"),
+    [
+        (
+            "w16a16",
+            {
+                "calibration_method": "skip",
+                "activation_quantization_scheme": "bfloat16",
+                "weight_quantization_scheme": "bfloat16",
+            },
+        ),
+        (
+            "w8a8",
+            {
+                "calibration_method": "mse",
+                "activation_quantization_scheme": {"asymmetric": True, "per_channel": False, "bits": 8},
+                "weight_quantization_scheme": {"asymmetric": False, "per_channel": True, "bits": 8},
+            },
+        ),
+    ],
+)
+def test_each_declared_profile_quantizes_with_its_scheme(
+    monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType], profile_id: str, expected: dict
 ) -> None:
     recipe = load_script("compile")
-
-    recipe._quantization(precision)
-
-    arguments = recipe.QuantizationParams.call_args.kwargs
-    calibration = recipe.CalibrationMethod.from_str.return_value if calibrates else recipe.SkipCalibration.return_value
-    assert arguments["calibration_method"] is calibration
-
-
-def test_quantization_rejects_an_undeclared_precision(load_script: Callable[[str], ModuleType]) -> None:
-    recipe = load_script("compile")
-
-    with pytest.raises(ValueError, match="unsupported precision 'w8a16'"):
-        recipe._quantization("w8a16")
-
-
-def test_bf16_builds_quantize_without_calibration_data(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    load_script: Callable[[str], ModuleType],
-) -> None:
-    recipe = load_script("compile")
-    monkeypatch.setattr(
-        recipe,
-        "_parameters",
-        lambda profile_id: {"precision": "w16a16", "input_name": "pixel_values", "input_shape": [1, 3, 224, 224]},
+    # The compiler's settings as plain data, so the configuration compares as a dictionary.
+    defines = SimpleNamespace(
+        QuantizationParams=dict,
+        CalibrationMethod=SimpleNamespace(from_str=lambda name: name),
+        SkipCalibration=lambda: "skip",
+        bfloat16_scheme=lambda: "bfloat16",
+        quantization_scheme=lambda **scheme: scheme,
     )
+    monkeypatch.setitem(sys.modules, "afe.apis.defines", defines)
+    parameters = recipe.component_parameters(recipe.MODEL_DIR, profile_id, recipe.COMPONENT_ID)
 
-    with pytest.raises(RuntimeError, match="expected exactly one MPK archive"):
-        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "model", "w16a16", None)
-    assert recipe.load_model.return_value.quantize.call_args.args[0] is None
+    config = recipe.quantization_config(parameters)
+
+    assert config == expected
+    # Calibration images are read only for a scheme that calibrates.
+    assert ("calibration_samples" in parameters) is (config["calibration_method"] != "skip")
 
 
-def test_compile_rejects_an_undeclared_precision_before_compiling(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    load_script: Callable[[str], ModuleType],
+def test_int8_build_requires_a_calibration_dataset_before_writing(
+    tmp_path: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
     recipe = load_script("compile")
-    monkeypatch.setattr(recipe, "_parameters", lambda profile_id: {"precision": "fp32"})
 
-    with pytest.raises(ValueError, match="only the declared BF16 and INT8 build profiles"):
-        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "model", "w16a16", None)
+    with pytest.raises(ValueError, match="w8a8 requires --dataset"):
+        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "model", "w8a8", None)
+
     assert not (tmp_path / "model").exists()
 
 
-@pytest.mark.parametrize(
-    ("arguments", "message"),
-    [
-        (["--compile-invocation", "model"], "a build profile compiles in one invocation named after it"),
-        (["--compile-invocation", "w16a16"], "pass --fidelity-dataset"),
-    ],
-)
-def test_compile_main_rejects_an_unknown_invocation_or_missing_fidelity_dataset(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    load_script: Callable[[str], ModuleType],
-    arguments: list[str],
-    message: str,
+def test_a_failed_audit_publishes_no_mpk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
 ) -> None:
     recipe = load_script("compile")
-    source = tmp_path / "model.onnx"
-    source.touch()
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        ["compile.py", "--model", str(source), "--output-dir", str(tmp_path / "out"), "--build-profile", "w16a16"]
-        + arguments,
+    monkeypatch.setattr(recipe, "audit_float32_single_mla_mpk", MagicMock(side_effect=RuntimeError("invalid MPK")))
+    compile = recipe.AfeModel.load.return_value.compile
+    compile.side_effect = lambda output_path, log_level: (Path(output_path) / "dla_34_w16a16_mpk.tar.gz").touch()
+
+    with pytest.raises(RuntimeError, match="invalid MPK"):
+        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "model", "w16a16", None)
+
+    assert not list((tmp_path / "model").glob("*_mpk.tar.gz"))
+    assert not Path(compile.call_args.kwargs["output_path"]).exists()
+
+
+def test_compiled_mpk_has_the_declared_interface_and_fidelity(
+    compiled: Path, build_profile: str, load_script: Callable[[str], ModuleType]
+) -> None:
+    recipe = load_script("compile")
+    parameters = recipe.component_parameters(recipe.MODEL_DIR, build_profile, recipe.COMPONENT_ID)
+    declared = load_metadata(recipe.MODEL_DIR)["numerical_fidelity"]
+    archive = recipe.find_one_mpk(compiled / recipe.COMPONENT_ID)
+
+    fidelity = json.loads((compiled / "fidelity.json").read_text(encoding="utf-8"))
+
+    output_kernel = "dequantization_transform" if parameters["precision"] == "w8a8" else "cast_transform"
+    recipe.audit_float32_single_mla_mpk(
+        archive,
+        {parameters["input_name"]: parameters["input_shape"]},
+        [(1, recipe.CLASSES)],
+        output_kernel=output_kernel,
     )
-
-    with pytest.raises(SystemExit) as stopped:
-        recipe.main()
-
-    assert stopped.value.code == 2
-    assert message in capsys.readouterr().err
+    assert fidelity["build_profile_id"] == build_profile
+    assert (fidelity["status"], fidelity["selection"], fidelity["samples"]) == (
+        declared["status"],
+        declared["selection"],
+        declared["selection"]["samples"],
+    )
+    assert [metric["name"] for metric in fidelity["metrics"]] == declared["outputs"]

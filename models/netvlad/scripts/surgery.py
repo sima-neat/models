@@ -1,0 +1,109 @@
+"""Rebuild NetVLAD with MatMul pooling and scaled WPCA bias for the MLA and export ONNX for convert.py."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from model_registry.dependencies import onnx_opset_version
+from model_utils.onnx_graph import fold_constants
+
+IMAGE_HEIGHT, IMAGE_WIDTH = 480, 640
+FEATURE_DIM = 512
+CLUSTERS = 64
+DESCRIPTOR_DIM = 4096
+INTERFACE = {"image": [1, 3, IMAGE_HEIGHT, IMAGE_WIDTH], "descriptor": [1, DESCRIPTOR_DIM]}
+# torchvision's VGG16 configuration up to conv5_3: output channels of each 3x3 convolution, "M" for a 2x2 max pool.
+ENCODER_CONFIG = (64, 64, "M", 128, 128, "M", 256, 256, 256, "M", 512, 512, 512, "M", 512, 512, 512)
+# torch.onnx.export names each encoder operation after its module, encoder.<index>.
+ENCODER_SCOPE = "/encoder/"
+# torch.nn.functional.normalize's default epsilon.
+NORM_EPS = 1e-12
+
+
+def prepare_model(checkpoint: Path, output_dir: Path) -> Path:
+    import torch
+
+    output = output_dir / "model.onnx"
+    encoder, pooling = load_netvlad(checkpoint)
+    torch.onnx.export(
+        build_netvlad(encoder, pooling),
+        (torch.zeros(INTERFACE["image"]),),
+        str(output),
+        input_names=["image"],
+        output_names=["descriptor"],
+        opset_version=onnx_opset_version(),
+        dynamo=False,
+    )
+    fold_constants(output, {"image": INTERFACE["image"]})
+
+    return output
+
+
+def build_encoder() -> Any:
+    import torch
+
+    layers = []
+    channels = 3
+    for item in ENCODER_CONFIG:
+        if item == "M":
+            layers.append(torch.nn.MaxPool2d(kernel_size=2, stride=2))
+        else:
+            layers += [torch.nn.Conv2d(channels, item, kernel_size=3, padding=1), torch.nn.ReLU(inplace=True)]
+            channels = item
+    # Patch-NetVLAD takes vgg16().features[:29], which ends at conv5_3 before its ReLU.
+    return torch.nn.Sequential(*layers[:-1])
+
+
+def load_netvlad(checkpoint: Path) -> tuple[Any, dict[str, np.ndarray]]:
+    import torch
+
+    state = torch.load(checkpoint, map_location="cpu", weights_only=True)["state_dict"]
+    # The checkpoint stores WPCA in float64. Upstream's float32 modules cast it when they load it, as this does.
+    state = {name: value.float().contiguous() for name, value in state.items()}
+    encoder = build_encoder()
+    encoder.load_state_dict(
+        {name.removeprefix("encoder."): value for name, value in state.items() if name.startswith("encoder.")}
+    )
+    pooling = {name: value.numpy() for name, value in state.items() if not name.startswith("encoder.")}
+    return encoder.eval(), pooling
+
+
+def build_netvlad(encoder: Any, pooling: dict[str, np.ndarray]) -> Any:
+    import torch
+    import torch.nn.functional as F
+
+    def normalize(value: torch.Tensor, dim: int) -> torch.Tensor:
+        # torch exports F.normalize's expand_as, like flatten, as Shape nodes the SDK's onnxsim 0.4 cannot fold, so
+        # the network normalizes and reshapes its batch of one explicitly. AFE lowers ReduceL2, Clip and Div to L2Norm.
+        return value / value.norm(p=2, dim=dim, keepdim=True).clamp_min(NORM_EPS)
+
+    class NetVLAD(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.encoder = encoder
+            self.assignment = torch.nn.Conv2d(FEATURE_DIM, CLUSTERS, kernel_size=1, bias=False)
+            self.assignment.weight.data.copy_(torch.from_numpy(pooling["pool.conv.weight"]))
+            self.register_buffer("centroids", torch.from_numpy(pooling["pool.centroids"]))
+            self.wpca = torch.nn.Conv2d(CLUSTERS * FEATURE_DIM, DESCRIPTOR_DIM, kernel_size=1, bias=False)
+            self.wpca.weight.data.copy_(torch.from_numpy(pooling["WPCA.0.weight"]))
+            self.register_buffer("wpca_bias", torch.from_numpy(pooling["WPCA.0.bias"]))
+
+        def forward(self, image: torch.Tensor) -> torch.Tensor:
+            features = normalize(self.encoder(image), dim=1)
+            soft = F.softmax(self.assignment(features).reshape(1, CLUSTERS, -1), dim=1)
+            local = features.reshape(1, FEATURE_DIM, -1)
+            # sum_n a_kn (x_n - c_k) = A X^T - c_k sum_n a_kn, the upstream per-cluster loop in one MatMul.
+            vlad = soft @ local.transpose(1, 2) - self.centroids * soft.sum(dim=2, keepdim=True)
+            vlad = normalize(vlad, dim=2)
+            # normalize(W v / |v| + b) == normalize(W v + |v| b): scaling the bias by the VLAD's norm replaces the
+            # 32768-wide L2 normalization, which the Model Compiler cannot segment onto the MLA at INT8. The norm
+            # is reduced per cluster first, so no reduction spans all 32768 values at once. It is not the constant
+            # sqrt(64): a cluster that no cell is assigned to has a residual sum below the normalization's epsilon,
+            # stays near zero instead of unit length, and lowers the norm, as it does upstream.
+            norm = vlad.square().sum(dim=2).sum(dim=1, keepdim=True).sqrt()
+            projected = self.wpca(vlad.reshape(1, -1, 1, 1)).reshape(1, -1) + norm * self.wpca_bias
+            return normalize(projected, dim=1)
+
+    return NetVLAD().eval()

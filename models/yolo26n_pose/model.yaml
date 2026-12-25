@@ -1,5 +1,6 @@
 display_name: YOLO26n-pose
 description: The smallest YOLO26 pose estimator for people and their 17 COCO keypoints.
+example_app: https://developer.sima.ai/examples/app/pose-estimation%2Fmulti-stream-pose-estimator
 model_type: vision
 tasks: [pose_estimation]
 
@@ -17,7 +18,16 @@ license:
 upstream:
   repository: https://huggingface.co/Ultralytics/YOLO26
   revision: 070ac3c51435984d992ba92eb3f234daf4e4500d
+  paper_url: https://arxiv.org/abs/2606.03748
   derived_from: https://github.com/ultralytics/ultralytics/tree/f2d3aed634a5b0e4828024718d4a61ab2f83fb19
+
+resources:
+  license:
+    source:
+      uri: https://raw.githubusercontent.com/ultralytics/ultralytics/f2d3aed634a5b0e4828024718d4a61ab2f83fb19/LICENSE
+      sha256: 0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0
+      size_bytes: 34523
+    install_path: licenses/LICENSE
 
 conversion:
   source:
@@ -29,6 +39,7 @@ compilation:
   format: onnx
   source: conversion
 
+# The w8a8 profile, commented out below, calibrates on it.
 calibrations:
 - id: coco-2017-cal
   dataset: {id: coco-2017, variant: cal, sha256: 54c64d84122eba371ac014d7b43849a461551c2e6c5c430b5ead90ec1dec12b1, size_bytes: 187510866}
@@ -39,11 +50,13 @@ build_profiles:
       model:
         parameters: {precision: w16a16}
 
-  w8a8:
-    calibration_dataset: coco-2017-cal
-    components:
-      model:
-        parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 50}
+  # The previous COCO val2017 keypoint mAP was 0.5197 with 50 calibration samples.
+  # That is 8.61% below the FP32 baseline of 0.5687. Requalify before enabling this build.
+  # w8a8:
+  #   calibration_dataset: coco-2017-cal
+  #   components:
+  #     model:
+  #       parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
 
   w8a16:
     components:
@@ -51,13 +64,33 @@ build_profiles:
         parameters: {precision: w8a16}
 
 accuracy:
-  # The reference uses padded rectangular batches; accuracy.py runs a square 640x640 input.
+  # The published score uses padded rectangular batches. Both benchmarks here use square 640x640 inputs.
   datasets:
   - {id: coco-2017, variant: val, sha256: a40de1caf42b47c5a8976eb97efe3c83f3a41337c4d16d318eb15d65c293f2da, size_bytes: 898368520}
 
 performance: {}
 
 reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: coco-2017
+    split: val
+  conditions: FP32 ONNX Runtime, 2346 samples, 640x640 letterbox, top 300, threshold
+    0.001, no NMS
+  metrics:
+    coco_keypoint_map: 0.5686643751875842
+    coco_keypoint_ap50: 0.8249793130054385
+    coco_keypoint_ap75: 0.6175672414219928
+    coco_keypoint_ap_medium: 0.4961185382339851
+    coco_keypoint_ap_large: 0.6872671440619759
+    coco_keypoint_ar: 0.6349653652392948
+    coco_keypoint_ar50: 0.8740554156171285
+    coco_keypoint_ar75: 0.6835642317380353
+    coco_keypoint_ar_medium: 0.5516252390057361
+    coco_keypoint_ar_large: 0.7510219249349686
+    coco_person_box_map: 0.5000650678461197
+    coco_person_box_ap50: 0.6997706133664869
 - source: https://huggingface.co/Ultralytics/YOLO26/blob/070ac3c51435984d992ba92eb3f234daf4e4500d/README.md
   dataset: {id: coco-2017, split: val}
   conditions: 640x640, NMS-free one-to-one head

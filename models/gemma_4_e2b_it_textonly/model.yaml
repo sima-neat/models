@@ -1,5 +1,7 @@
 build-on-demand: true
 display_name: Gemma 4 E2B Text
+# Includes embeddings, rather than the effective E2B size: https://ai.google.dev/gemma/docs/core/model_card_4
+parameter_count_billion: 5.1
 description: Generates text from instructions and conversation history.
 model_type: llm
 tasks: [text_generation]
@@ -19,6 +21,7 @@ license:
 upstream:
   repository: https://huggingface.co/simaai/Gemma-4-E2B-it-TextOnly-GPTQ-Safetensors
   revision: db99280a9577eb98fa639bfa362ef28750c1eb64
+  paper_url: https://arxiv.org/abs/2607.02770
   derived_from: https://huggingface.co/google/gemma-4-E2B-it
 
 compilation:
@@ -42,3 +45,6 @@ build_profiles:
     components:
       model:
         parameters: {precision: a16w4, max_num_tokens: 4096, language_group_size: 128}
+
+# Accuracy withheld pending #1683. GSM8K scored 50/80 against BF16's 55/80 (9.1% loss).
+performance: {}

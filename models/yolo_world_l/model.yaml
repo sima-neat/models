@@ -1,0 +1,136 @@
+display_name: YOLO-Worldv2-L
+description: Open-vocabulary detection with a BF16 CLIP text encoder and a mostly INT8 image detector, supporting 80 dynamic
+  prompt slots.
+model_type: vlm
+tasks:
+- object_detection
+modalities:
+  inputs:
+  - image
+  - text
+  outputs:
+  - bounding_boxes
+  - class_scores
+architecture: yolo_world
+license:
+  spdx: GPL-3.0-only
+  redistribution: restricted
+  attribution: YOLO-World is developed by Tencent AI Lab under GPL-3.0. CLIP is developed by OpenAI under MIT.
+upstream:
+  repository: https://huggingface.co/wondervictor/YOLO-World
+  revision: 4340b03f4f59f46279a6581bbb818e0f77765d4d
+  paper_url: https://arxiv.org/abs/2401.17270
+  derived_from: https://github.com/AILab-CVC/YOLO-World/tree/b1b09f2f0340ca7dede69e10b7e909c469677fd9
+resources:
+  license:
+    source:
+      uri: https://raw.githubusercontent.com/AILab-CVC/YOLO-World/b1b09f2f0340ca7dede69e10b7e909c469677fd9/LICENSE
+      sha256: e1d283b7a07b0964e38ddd080e69f95b52ecb40f594254168994f1816c7d7829
+      size_bytes: 70296
+    install_path: licenses/LICENSE
+  license_clip:
+    # The text encoder is OpenAI's CLIP, distributed under MIT.
+    source:
+      uri: https://raw.githubusercontent.com/openai/CLIP/d05afc436d78f1c48dc0dbf8e5980a9d471f35f6/LICENSE
+      sha256: 987e63b32f6c89ff5160e429458a872ff048e6860b590a3912e938f9da8f14db
+      size_bytes: 1064
+    install_path: licenses/LICENSE-CLIP
+conversion:
+  # The graphs surgery.py exports, the text encoder first, then the files the build reads beside them: the text
+  # graph that encodes calibration prompts in rows, and the CLIP tokenizer and token embedding table, which the
+  # package ships unchanged in prompt_assets.
+  outputs: [text_encoder.onnx, detector.onnx, text_calibration.onnx, tokenizer.json, token_embedding_table.npy]
+  source:
+    repository: wondervictor/YOLO-World
+    revision: 4340b03f4f59f46279a6581bbb818e0f77765d4d
+    main_file: yolo_world_v2_l_obj365v1_goldg_pretrain-a82b1fe3.pth
+    files:
+      yolo_world_v2_l_obj365v1_goldg_pretrain-a82b1fe3.pth:
+        sha256: a82b1fe3c9212155bfb21b5fdcd75112f95113b03864f02903ee369f4be20d14
+        size_bytes: 441511203
+      tokenizer/config.json:
+        uri: hf://models/openai/clip-vit-base-patch32@3d74acf9a28c67741b2f4f2ea7635f0aaf6f0268/config.json
+        sha256: b575ef3c36f2a057fa19e221650105052d61cc9c1a972ec15019c6261ec98770
+        size_bytes: 4186
+      tokenizer/merges.txt:
+        uri: hf://models/openai/clip-vit-base-patch32@3d74acf9a28c67741b2f4f2ea7635f0aaf6f0268/merges.txt
+        sha256: f526393189112391ce6f9795d4695f704121ce452c3aad1f5335cc41337eba85
+        size_bytes: 524657
+      tokenizer/special_tokens_map.json:
+        uri: hf://models/openai/clip-vit-base-patch32@3d74acf9a28c67741b2f4f2ea7635f0aaf6f0268/special_tokens_map.json
+        sha256: f8c0d6c39aee3f8431078ef6646567b0aba7f2246e9c54b8b99d55c22b707cbf
+        size_bytes: 389
+      tokenizer/tokenizer.json:
+        uri: hf://models/openai/clip-vit-base-patch32@3d74acf9a28c67741b2f4f2ea7635f0aaf6f0268/tokenizer.json
+        sha256: b556ac8c99757ffb677208af34bc8c6721572114111a6e0aaf5fa69ff0b8d842
+        size_bytes: 2224041
+      tokenizer/tokenizer_config.json:
+        uri: hf://models/openai/clip-vit-base-patch32@3d74acf9a28c67741b2f4f2ea7635f0aaf6f0268/tokenizer_config.json
+        sha256: 34b7336e4bee12e0a9730eaf5189f582ef3c3eea5027f65730e5717256755aad
+        size_bytes: 592
+      tokenizer/vocab.json:
+        uri: hf://models/openai/clip-vit-base-patch32@3d74acf9a28c67741b2f4f2ea7635f0aaf6f0268/vocab.json
+        sha256: 5047b556ce86ccaf6aa22b3ffccfc52d391ea4accdab9c2f2407da5b742d4363
+        size_bytes: 862328
+compilation:
+  format: onnx
+  source: conversion
+  components:
+  - text_encoder
+  - detector
+calibrations:
+- id: coco-2017-cal
+  dataset: {id: coco-2017, variant: cal, sha256: 54c64d84122eba371ac014d7b43849a461551c2e6c5c430b5ead90ec1dec12b1, size_bytes: 187510866}
+
+build_profiles:
+  w16a16_w8a8_mixed:
+    calibration_dataset: coco-2017-cal
+    components:
+      text_encoder:
+        parameters:
+          precision: w16a16
+          context_tokens: 77
+      detector:
+        parameters:
+          precision: w8a8
+          prompt_slots: 80
+          calibration_samples: 20
+          calibration_method: mse
+          bf16_regions: [projection_attention]
+pipeline:
+- cpu: Tokenize and look up tokens
+- component: text_encoder
+- cpu: Normalize prompts; resize RGB
+- component: detector
+- cpu: Restore original image coordinates
+accuracy:
+  datasets:
+  - id: coco-2017
+    variant: val
+    sha256: a40de1caf42b47c5a8976eb97efe3c83f3a41337c4d16d318eb15d65c293f2da
+    size_bytes: 898368520
+performance:
+  scope: components
+
+reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: coco-2017
+    split: val
+  conditions: FP32 ONNX Runtime, 5000 samples, FP32 CLIP text encoder, all 80 COCO
+    prompts, 640x640 letterbox, best class per cell, score at least 0.001, class-wise
+    NMS IoU 0.7, top 300
+  metrics:
+    coco_map: 0.44701890931320626
+    coco_ap50: 0.6016497321423899
+    coco_ap75: 0.48666589494504275
+    coco_ap_small: 0.29030049663836854
+    coco_ap_medium: 0.49114222115493106
+    coco_ap_large: 0.5715060631634007
+    coco_ar1: 0.35801231927784616
+    coco_ar10: 0.5876677067608254
+    coco_ar100: 0.6329890651649598
+    coco_ar_small: 0.4559694027986212
+    coco_ar_medium: 0.6876297424239243
+    coco_ar_large: 0.7607153940445174

@@ -1,4 +1,9 @@
 {
+  "GPL-3.0-only": {
+    "name": "GNU General Public License v3.0",
+    "summary": "Copyleft license. Redistribution requires compliance with GPL-3.0, including corresponding-source obligations.",
+    "downloadable": true
+  },
   "AGPL-3.0-only": {
     "name": "GNU Affero General Public License v3.0",
     "summary": "Copyleft license. Anyone who redistributes the model must provide its source under the same license.",
@@ -9,9 +14,24 @@
     "summary": "Permissive license. Redistribution must include the license text and existing notices.",
     "downloadable": true
   },
+  "CC-BY-4.0": {
+    "name": "Creative Commons Attribution 4.0 International",
+    "summary": "Redistribution must give attribution, include the license or a link to it, and indicate modifications.",
+    "downloadable": true
+  },
   "BSD-3-Clause": {
     "name": "BSD 3-Clause License",
     "summary": "Permissive license. Redistribution must keep the copyright notice and disclaimer.",
+    "downloadable": true
+  },
+  "LicenseRef-BigScience-OpenRAIL-M": {
+    "name": "BigScience Open RAIL-M License",
+    "summary": "Responsible AI license. Redistribution must include the license and pass its use restrictions on to every recipient.",
+    "downloadable": true
+  },
+  "LicenseRef-DINOv3": {
+    "name": "DINOv3 License",
+    "summary": "Use and redistribution of the model and its derivatives are subject to Meta’s DINOv3 License, which must accompany every copy and bars military, nuclear, espionage, weapons and other uses that trade controls prohibit. Include the license.",
     "downloadable": true
   },
   "LicenseRef-LFM-Open-1.0": {
@@ -33,6 +53,16 @@
     "name": "Magic Leap noncommercial research license",
     "summary": "Noncommercial research use only. The license does not permit redistribution, so SiMa.ai does not offer this model for download.",
     "downloadable": false
+  },
+  "LicenseRef-NVIDIA-Source-Code-License-SegFormer": {
+    "name": "NVIDIA Source Code License for SegFormer",
+    "summary": "Noncommercial research and evaluation use only, including for derivative works. Redistribution must include the license and retain existing copyright, patent, trademark and attribution notices.",
+    "downloadable": true
+  },
+  "LicenseRef-OpenMDW-1.1": {
+    "name": "OpenMDW License Agreement v1.1",
+    "summary": "Redistribution must retain the license agreement and applicable copyright and origin notices.",
+    "downloadable": true
   },
   "LicenseRef-OpenStereo-Academic": {
     "name": "OpenStereo academic use terms",

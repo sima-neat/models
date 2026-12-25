@@ -1,18 +1,49 @@
-"""Publish SuperGlue outdoor's pinned checkpoint as the weights.pth that surgery.py builds the matcher from.
+"""Export SuperGlue outdoor's matcher with surgery.py and verify match parity against transformers.
 
-Conversion only changes the file format: surgery.py rebuilds the matcher for the MLA at compile time.
+See docs/getting-started.md for setup and commands.
 """
 
-import argparse
+import shutil
+import tempfile
 from pathlib import Path, PurePosixPath
 
-from model_registry.conversion import conversion_outputs
-from model_registry.fetch import Fetcher
-from model_registry.model import load_model as load_metadata
+import numpy as np
+from model_utils.convert import fetch_source, parse_arguments
+from model_utils.onnx_graph import open_session, validate_export
+from surgery import INPUTS, OUTPUT, load_superglue, prepare_model
+from utils.convert_helpers import (
+    compare_matches,
+    couplings_matrix,
+    reference_matcher,
+    synthetic_pair,
+    to_inputs,
+)
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
 CHECKPOINT = "model.safetensors"
+INTERFACE = {**INPUTS, **OUTPUT}
+# Synthetic pairs, and the least share of keypoints on which the exported and transformers' matches must agree.
+SEEDS = range(123, 129)
+MIN_ASSIGNMENT_AGREEMENT = 0.995
+
+
+def convert(checkpoint, output_dir):
+    output_dir.mkdir(parents=True, exist_ok=False)
+    output_graph = output_dir / "model.onnx"
+
+    with tempfile.TemporaryDirectory(prefix="superglue_outdoor-") as temporary:
+        graph = prepare_model(checkpoint, Path(temporary))
+        validate_export(graph, INPUTS, OUTPUT)
+        max_error = compare_outputs(load_superglue(checkpoint), graph)
+        shutil.move(graph, output_graph)
+
+    print(
+        f"Seeded-pair transformers/ONNX match check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}, "
+        f"largest coupling error {max_error:.1e}: {output_graph}"
+    )
+
+    return output_graph
 
 
 def validate_source(source):
@@ -21,30 +52,30 @@ def validate_source(source):
         raise ValueError(f"Expected the checkpoint file {CHECKPOINT}, model.yaml declares {declared!r}")
 
 
-def convert(checkpoint, output_dir):
+def compare_outputs(superglue, graph):
+    """Run transformers' layers and the exported graph on each seeded pair, require the same matches after Sinkhorn
+    and match extraction, and return the largest coupling error."""
     import torch
-    from safetensors.torch import load_file
 
-    output_dir.mkdir(parents=True, exist_ok=False)
-    (weights,) = conversion_outputs(MODEL_DIR)
-    output = output_dir / weights
-    torch.save(load_file(str(checkpoint)), output)
-    print(f"Wrote {output}")
-    return output
+    reference = reference_matcher(superglue)
+    session = open_session(graph)
+    errors = []
+
+    for seed in SEEDS:
+        pair = synthetic_pair(seed)
+        with torch.inference_mode():
+            expected = reference(*(torch.from_numpy(pair[name])[None] for name in INPUTS))[0].numpy()
+        actual = couplings_matrix(session.run(None, to_inputs(pair))[0])
+        compare_matches(expected, actual, MIN_ASSIGNMENT_AGREEMENT)
+        errors.append(float(np.abs(actual - expected).max()))
+
+    return max(errors)
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--conversion", default="default", help="conversion entry in model.yaml")
-    parser.add_argument("--output-dir", type=Path, required=True)
-    args = parser.parse_args()
-    conversions = load_metadata(MODEL_DIR).get("conversion", {})
-    if args.conversion not in conversions:
-        parser.error(f"unknown conversion {args.conversion!r}; model.yaml declares: {', '.join(sorted(conversions))}")
-    source = conversions[args.conversion]["source"]
+    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
     validate_source(source)
-    path, *_ = Fetcher().fetch_source(source)
-    convert(path, args.output_dir.resolve())
+    convert(fetch_source(source), output_dir)
 
 
 if __name__ == "__main__":

@@ -8,8 +8,10 @@ from types import ModuleType
 import numpy as np
 import onnx
 import pytest
+from model_registry.dependencies import onnx_opset_version
 from model_registry.model import load_model as load_metadata
 
+OPSET = onnx_opset_version()
 MODEL_DIR = Path(__file__).resolve().parents[2]
 
 
@@ -31,10 +33,14 @@ def test_output_agreement(case, converter: ModuleType):
         actual[0, 7] = 3.9
     else:
         actual += 1e-5
-        converter.compare_outputs(expected, actual)
+        converter.helpers.require_matching_logits(
+            expected, actual, converter.INTERFACE["logits"], rtol=converter.RTOL, atol=converter.ATOL
+        )
         return
     with pytest.raises((ValueError, AssertionError)):
-        converter.compare_outputs(expected, actual)
+        converter.helpers.require_matching_logits(
+            expected, actual, converter.INTERFACE["logits"], rtol=converter.RTOL, atol=converter.ATOL
+        )
 
 
 @pytest.mark.parametrize("case", ["valid", "opset", "name", "dtype", "shape"])
@@ -52,14 +58,16 @@ def test_fixed_onnx_interface(tmp_path, case, converter: ModuleType):
     zeros = helper.make_tensor(logits.name, onnx.TensorProto.FLOAT, shape, np.zeros(shape).ravel())
     node = helper.make_node("Constant", [], [logits.name], value=zeros)
     graph = helper.make_graph([node], "fixture", [pixels], [logits])
-    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18 if case == "opset" else 17)])
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", OPSET + 1 if case == "opset" else OPSET)])
     path = tmp_path / "model.onnx"
     onnx.save(model, path)
+    inputs = {"pixel_values": converter.INTERFACE["pixel_values"]}
+    outputs = {name: converter.INTERFACE[name] for name in converter.OUTPUTS}
     if case == "valid":
-        converter.validate_export(path)
+        converter.validate_export(path, inputs, outputs)
     else:
         with pytest.raises(ValueError):
-            converter.validate_export(path)
+            converter.validate_export(path, inputs, outputs)
 
 
 def test_source_must_be_the_hugging_face_file_set(converter: ModuleType):
@@ -70,19 +78,21 @@ def test_source_must_be_the_hugging_face_file_set(converter: ModuleType):
         converter.validate_source(pth)
 
 
-@pytest.mark.parametrize(
-    ("architecture", "classes"), [("vgg19_bn", 1000), ("vgg16", 1000), ("vgg19_bn", 11821)]
-)
+@pytest.mark.parametrize(("architecture", "classes"), [("vgg19_bn", 1000), ("vgg16", 1000), ("vgg19_bn", 11821)])
 def test_config_must_name_the_architecture_and_imagenet_classes(tmp_path, architecture, classes, converter: ModuleType):
     (tmp_path / "config.json").write_text(
         json.dumps({"architecture": architecture, "num_classes": classes}), encoding="utf-8"
     )
     if (architecture, classes) == ("vgg19_bn", 1000):
-        converter.validate_config(tmp_path)
+        converter.helpers.validate_config(tmp_path, converter.ARCHITECTURE, converter.CLASS_COUNT)
     else:
         with pytest.raises(ValueError, match="expected"):
-            converter.validate_config(tmp_path)
+            converter.helpers.validate_config(tmp_path, converter.ARCHITECTURE, converter.CLASS_COUNT)
 
 
 def test_converted_onnx_keeps_the_interface(converted: Path, converter: ModuleType):
-    converter.validate_export(converted)
+    converter.validate_export(
+        converted,
+        {"pixel_values": converter.INTERFACE["pixel_values"]},
+        {name: converter.INTERFACE[name] for name in converter.OUTPUTS},
+    )

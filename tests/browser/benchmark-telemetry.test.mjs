@@ -42,7 +42,7 @@ test('leaves out a metric the report did not measure as a number', () => {
   assert.equal(measurements.throughput_fps.value, report.metrics.throughput_fps);
 });
 
-test('reads EV74 memory and drops the CMA pool of earlier reports', () => {
+test('reads DSP memory and drops the CMA pool of earlier reports', () => {
   const report = fixture('performance');
   const {measurements} = performance(report).value;
   assert.equal(measurements.ev74_memory_peak_mib.value, report.telemetry.ev74_memory_mib.maximum);
@@ -52,6 +52,17 @@ test('reads EV74 memory and drops the CMA pool of earlier reports', () => {
   const earlier = performance(report).value.measurements;
   assert.equal(earlier.avg_cma_memory_mib, undefined);
   assert.equal(earlier.peak_cma_memory_mib, undefined);
+});
+
+test('reads the other memory of a report without DSP memory', () => {
+  const report = fixture('performance');
+  delete report.metrics.ev74_memory_avg_mib;
+  delete report.metrics.ev74_memory_peak_mib;
+  delete report.telemetry.ev74_memory_mib;
+  const without = performance(report).value.measurements;
+  assert.equal(without.ev74_memory_avg_mib, undefined);
+  assert.equal(without.ev74_memory_peak_mib, undefined);
+  assert.equal(without.mla_memory_peak_mib.value, report.metrics.mla_memory_peak_mib);
 });
 
 test('names the model, build, runtime, and time of the run that measured it', () => {
@@ -94,8 +105,30 @@ test('reads accuracy per dataset, in the order the run parameters declare them',
     split: 'val', evaluated_samples: 1000, available_samples: 1000,
   });
   assert.deepEqual(imagenet.details, result.details);
+  // A dataset the list names carries that name; one it lacks stays as the report and parameters give it.
+  const named = readAccuracy({run, parameters, report: {...report, datasets}, datasetNames: {'coco-2017': 'COCO 2017'}}).value;
+  assert.deepEqual(named.datasets.map(({dataset}) => dataset.name), ['COCO 2017', undefined]);
   assert.equal(readAccuracy({run, parameters: {}, report: {...report, stage: 'performance'}}).kind, 'unsupported');
   assert.equal(readAccuracy({run, parameters: {}, report: {...report, datasets: null}}).kind, 'unsupported');
+});
+
+test('adapts dataset comparisons without inventing an image size or mixing baseline telemetry', () => {
+  const report = fixture('performance');
+  const metrics = {decode_tps: {value: 32, sample_count: 3}, draft_contribution_pct: {value: 50}, decode_speedup: {value: 1.6}};
+  report.generation = {settings: {decoding: 'speculative'}, workloads: [{
+    id: 'dataset_chartqa', kind: 'image_dataset', dataset: {name: 'chartqa'}, metrics,
+    telemetry: {cpu_usage_pct: {samples: 3, mean: 20}},
+    baseline: {id: 'dataset_chartqa', kind: 'image_dataset', dataset: {name: 'chartqa'},
+      metrics: {decode_tps: {value: 20, sample_count: 3}}, telemetry: {cpu_usage_pct: {samples: 3, mean: 10}}},
+  }]};
+  const workload = performance(report).value.workloads[0];
+  assert.equal(workload.label, 'ChartQA');
+  assert.equal(workload.key, 'dataset_chartqa');
+  assert.equal(workload.measurements.decode_speedup.value, 1.6);
+  assert.equal(workload.measurements.draft_contribution_pct.value, 50);
+  assert.equal(workload.measurements.avg_cpu_usage_pct.value, 20);
+  assert.equal(workload.baseline.measurements.avg_cpu_usage_pct.value, 10);
+  assert.equal(workload.baseline.measurements.decode_tps.value, 20);
 });
 
 test('independent components retain separate metrics, telemetry and workloads without an aggregate', () => {

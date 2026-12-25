@@ -1,0 +1,179 @@
+from __future__ import annotations
+
+import io
+import json
+import sys
+import tarfile
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import numpy as np
+import pytest
+from model_registry.model_tests import measured_shortfalls
+
+TEXT_INPUTS = {"token_embeddings": (1, 77, 512), "eos_selector": (1, 96, 1)}
+DETECTOR_INPUTS = {"images": (640, 640, 3), "text_embeddings": (80, 512), "prompt_mask": (80,)}
+
+
+def test_performance_keeps_encoder_and_detector_separate(performance, model_dir: Path, build_profile):
+    assert measured_shortfalls(model_dir, "performance", build_profile, performance) == []
+    assert performance["scope"] == "components"
+    assert "metrics" not in performance
+    assert set(performance["components"]) == {"text_encoder", "detector"}
+    for component in performance["components"].values():
+        assert component["metrics"]["throughput_fps"] > 0
+        plan = component["execution_plan"]
+        assert (plan["schema"], plan["schema_version"]) == ("sima.neat.execution_plan", 1)
+        assert plan["nodes"] and plan["edges"]
+        assert component["mla_layer_stats"]["status"] == "ok"
+        assert component["mla_stage_stats"]["status"] == "ok"
+
+
+class _Saved(SimpleNamespace):
+    def save(self, path: Path) -> None:
+        Path(path).write_text(json.dumps(vars(self)), encoding="utf-8")
+
+
+class _Tokenizer:
+    """CLIP-like IDs: start, one ID per word, end-of-text, padded with end-of-text to 77."""
+
+    def no_truncation(self) -> None:
+        pass
+
+    def enable_padding(self, **kwargs) -> None:
+        pass
+
+    def encode(self, name: str) -> SimpleNamespace:
+        ids = [49406, *(1000 + len(word) for word in name.split()), 49407]
+        return SimpleNamespace(ids=ids + [49407] * (77 - len(ids)))
+
+
+def _archive(path: Path, inputs: dict[str, tuple[int, ...]]) -> Path:
+    manifest = json.dumps({"input_nodes": [{"name": name} for name in inputs]}).encode()
+    path.parent.mkdir(parents=True)
+    with tarfile.open(path, "w:gz") as archive:
+        info = tarfile.TarInfo("component/model_mpk.json")
+        info.size = len(manifest)
+        archive.addfile(info, io.BytesIO(manifest))
+    return path
+
+
+@pytest.fixture
+def arguments(tmp_path: Path) -> list[str]:
+    """A one-image COCO split and compile output: each component in its own folder, prompt_assets beside them."""
+    cv2 = pytest.importorskip("cv2")
+    dataset = tmp_path / "coco"
+    (dataset / "annotations").mkdir(parents=True)
+    categories = [{"id": index, "name": f"class {index}"} for index in range(80, 0, -1)]
+    images = [{"id": 1, "file_name": "1.png"}]
+    (dataset / "annotations/instances_val2017.json").write_text(
+        json.dumps({"categories": categories, "images": images})
+    )
+    (dataset / "val2017").mkdir()
+    assert cv2.imwrite(str(dataset / "val2017/1.png"), np.full((360, 640, 3), 255, np.uint8))
+
+    compiled = tmp_path / "compiled"
+    build = "yolo_world_m_w16a16_w8a8_mixed"
+    text_encoder = _archive(compiled / f"text_encoder/{build}_text_encoder_mpk.tar.gz", TEXT_INPUTS)
+    detector = _archive(compiled / f"detector/{build}_detector_mpk.tar.gz", DETECTOR_INPUTS)
+    assets = compiled / "prompt_assets"
+    assets.mkdir()
+    (assets / "tokenizer.json").write_text("{}")
+    # Sparse on disk: the real loader reads a full-size table without 96 MiB of fixture values.
+    np.lib.format.open_memmap(assets / "token_embedding_table.npy", mode="w+", dtype=np.float32, shape=(49408, 512))
+
+    mpks = ["--mpk", f"text_encoder={text_encoder}", "--mpk", f"detector={detector}"]
+    return [*mpks, "--dataset", f"coco-2017-val={dataset}", "--output", str(tmp_path / "report")]
+
+
+@pytest.mark.parametrize("prediction", ["passes", "times_out"])
+def test_core_benchmarks_each_component_on_its_real_inputs(tmp_path, load_script, monkeypatch, arguments, prediction):
+    """Core times each component once the check has closed its runners. A failed check prevents any timing."""
+    fixture = Path(__file__).resolve().parents[4] / "tests/fixtures/core-benchmark-report.json"
+    core_report = json.loads(fixture.read_text(encoding="utf-8"))
+    events, detector_inputs, tokenized, benchmarks = [], [], [], {}
+    pyneat = MagicMock(__version__="0.6.2", BenchmarkOptions=SimpleNamespace, BenchmarkReport=_Saved)
+    pyneat.build_info.return_value = {}
+    pyneat.Tensor.from_numpy.side_effect = lambda value, **kwargs: value
+    pyneat.decode_bbox.side_effect = lambda outputs, strict: [
+        SimpleNamespace(to_numpy=lambda copy: np.array([[0, 140, 640, 500, 0.5, 0]], np.float32))
+    ]
+
+    def model(path, options):
+        role = "text_encoder" if "text_encoder" in Path(path).name else "detector"
+        shapes = TEXT_INPUTS if role == "text_encoder" else DETECTOR_INPUTS
+
+        def run(tensors, timeout_ms):
+            events.append(role)
+            if role == "text_encoder":
+                return [SimpleNamespace(to_numpy=lambda copy: np.eye(512)[0])]
+            if prediction == "times_out":
+                raise TimeoutError("detector timed out")
+            detector_inputs.append(tensors)
+            return tensors
+
+        def benchmark(options):
+            # Core reads the archive while it measures.
+            assert Path(path).is_file()
+            events.append(f"benchmark {role}")
+            benchmarks[role] = options
+            return _Saved(**core_report)
+
+        component = MagicMock()
+        component.input_specs.return_value = [SimpleNamespace(shape=shape) for shape in shapes.values()]
+        component.build.return_value.run.side_effect = run
+        component.build.return_value.close.side_effect = lambda: events.append(f"close {role}")
+        component.benchmark.side_effect = benchmark
+        component.execution_plan.return_value.to_json.return_value = json.dumps({"model": role})
+        return component
+
+    pyneat.Model.side_effect = model
+    tokenizer = _Tokenizer()
+    encode = tokenizer.encode
+    tokenizer.encode = lambda name: tokenized.append(name) or encode(name)
+    tokenizers = SimpleNamespace(Tokenizer=SimpleNamespace(from_file=lambda path: tokenizer))
+    monkeypatch.setitem(sys.modules, "tokenizers", tokenizers)
+    monkeypatch.setitem(sys.modules, "pyneat", pyneat)
+    performance = load_script("performance")
+    encoding = ["text_encoder"] * 80 + ["close text_encoder"]
+
+    if prediction == "times_out":
+        with pytest.raises(TimeoutError):
+            performance.main(arguments)
+        assert events == [*encoding, "detector", "close detector"]
+        assert not (tmp_path / "report").exists()
+        return
+
+    performance.main(arguments)
+
+    assert events == [
+        *encoding,
+        "detector",
+        "close detector",
+        "benchmark text_encoder",
+        "benchmark detector",
+    ]
+    for options in benchmarks.values():
+        assert (options.num_samples, options.min_duration_ms) == (1_000, 60_000)
+        assert options.include_mla_layer_stats and options.include_mla_stage_stats
+
+    # After the 80 names, the text encoder's benchmark input is one tokenized prompt.
+    assert tokenized[80:] == ["person"]
+    assert [value.shape for value in benchmarks["text_encoder"].inputs] == list(TEXT_INPUTS.values())
+
+    # The check and the benchmark both take the white 1280x720 frame letterboxed to rows 140 to 499.
+    for image, _, mask in (*detector_inputs, benchmarks["detector"].inputs):
+        np.testing.assert_allclose(image[[139, 140, 499, 500], 0, 0], [114 / 255, 1, 1, 114 / 255], rtol=1e-6)
+        assert mask.sum() == 80
+
+    report = json.loads((tmp_path / "report/model-report.json").read_text(encoding="utf-8"))
+    assert (report["scope"], list(report["components"])) == ("components", ["text_encoder", "detector"])
+    detector = report["components"]["detector"]
+    # Each component's speed and MLA stats are Core's own.
+    for component in report["components"].values():
+        assert component["metrics"]["throughput_fps"] == core_report["fps"]
+        assert component["mla_layer_stats"] == core_report["mla_layer_stats"]
+        assert component["mla_stage_stats"] == core_report["mla_stage_stats"]
+    assert detector["execution_plan"] == {"model": "detector"}
+    assert "coco-2017-val 1.png in a 1280x720 RGB frame" in detector["workload"]

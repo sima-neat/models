@@ -1,0 +1,322 @@
+"""Rebuild RAFT-Stereo realtime as one static MLA-compatible graph (tent lookup, unrolled GRU) and export to ONNX.
+
+convert.py calls prepare_model and verifies parity against the iterative model. compile.py imports the interface.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from model_registry.dependencies import onnx_opset_version
+from scene_flow import HEIGHT, INPUT, MEAN, STD, WIDTH
+from utils import surgery_helpers as graph
+
+# princeton-vl saved raftstereo-realtime.pth from a DataParallel wrapper, so every tensor is named under it.
+WRAPPER = "module."
+
+ITERATIONS = 7
+# Each view, and the rows padded above and below it to a multiple of 32.
+PAD = 2
+PADDED_HEIGHT = HEIGHT + 2 * PAD
+LEVELS, RADIUS = 4, 4
+HIDDEN = 128
+# conv2's output channels: the depth of the correlation features.
+DEPTH = 256
+# The export reads no tensor shape at run time, so the graph holds no Shape node for the compiler environment's
+# onnxsim to fold: the 1/16 GRU state is upsampled by a factor of 2, which equals net[0]'s size because the padded
+# views are multiples of 32 rows and 16 columns, and the correlation reshapes use the sizes below.
+FEATURE_HEIGHT, FEATURE_WIDTH = PADDED_HEIGHT // 8, WIDTH // 8
+OUTPUT = "disparity"
+INTERFACE = {INPUT: [1, 3, HEIGHT, 2 * WIDTH], OUTPUT: [1, 1, HEIGHT, WIDTH]}
+# Edge Pad does not compile for the MLA, InstanceNormalization is written out, and Abs, which the compiler has no
+# layout rule for, costs a transpose on each side of every use. The others are index arithmetic or ops the MLA cannot
+# run.
+FORBIDDEN_OPS = {
+    "Abs",
+    "Shape",
+    "Size",
+    "If",
+    "Loop",
+    "GridSample",
+    "Gather",
+    "GatherND",
+    "ScatterND",
+    "Pad",
+    "InstanceNormalization",
+}
+# Beyond the network's own weights, the export holds the lookup's offsets and the folded batch norms' small constants.
+EXTRA_CONSTANTS = 2_000_000
+
+
+def prepare_model(checkpoint: Path, output_dir: Path) -> Path:
+    """Export the static graph from the realtime checkpoint to output_dir/model.onnx and return its path."""
+    import torch
+
+    torch.set_num_threads(4)
+    output_path = output_dir / "model.onnx"
+    model = load_network(checkpoint)
+    parameters = sum(value.numel() for value in model.state_dict().values())
+    with torch.inference_mode():
+        torch.onnx.export(
+            static_graph(model),
+            (torch.zeros(INTERFACE[INPUT]),),
+            output_path,
+            input_names=[INPUT],
+            output_names=[OUTPUT],
+            opset_version=onnx_opset_version(),
+            dynamo=False,
+        )
+    graph.fold_constants(output_path, INPUT, INTERFACE[INPUT])
+    graph.validate_export(output_path, INTERFACE, FORBIDDEN_OPS, max_constants=parameters + EXTRA_CONSTANTS)
+    return output_path
+
+
+def build_network() -> Any:
+    """RAFT-Stereo's realtime network, with upstream's module names. torch is imported here so the tests can load
+    this script without it."""
+    import torch
+    import torch.nn.functional as F
+    from torch import nn
+
+    class InstanceNorm(nn.Module):
+        """InstanceNorm2d without affine parameters, written out over each channel's pixels."""
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            centred = x - x.mean((2, 3), keepdim=True)
+            return centred / torch.sqrt((centred * centred).mean((2, 3), keepdim=True) + 1e-5)
+
+    class ResidualBlock(nn.Module):
+        def __init__(self, in_planes: int, planes: int, norm: str, stride: int = 1) -> None:
+            super().__init__()
+            self.conv1 = nn.Conv2d(in_planes, planes, 3, padding=1, stride=stride)
+            self.conv2 = nn.Conv2d(planes, planes, 3, padding=1)
+            self.relu = nn.ReLU()
+            make = (lambda: nn.BatchNorm2d(planes)) if norm == "batch" else InstanceNorm
+            self.norm1, self.norm2 = make(), make()
+            self.downsample = None
+            if stride != 1 or in_planes != planes:
+                self.norm3 = make()
+                self.downsample = nn.Sequential(nn.Conv2d(in_planes, planes, 1, stride=stride), self.norm3)
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            y = self.relu(self.norm2(self.conv2(self.relu(self.norm1(self.conv1(x))))))
+            if self.downsample is not None:
+                x = self.downsample(x)
+            return self.relu(x + y)
+
+    class MultiBasicEncoder(nn.Module):
+        """The shared backbone with batch norms and its context heads at 1/8, 1/16 and 1/32 (unused here)."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.conv1 = nn.Conv2d(3, 64, 7, stride=2, padding=3)
+            self.norm1 = nn.BatchNorm2d(64)
+            self.relu1 = nn.ReLU()
+            self.in_planes = 64
+            self.layer1 = self.layer(64, 1)
+            self.layer2 = self.layer(96, 2)
+            self.layer3 = self.layer(128, 2)
+            self.layer4 = self.layer(128, 2)
+            self.layer5 = self.layer(128, 2)
+            head = lambda: nn.Sequential(ResidualBlock(128, 128, "batch"), nn.Conv2d(128, HIDDEN, 3, padding=1))  # noqa: E731
+            self.outputs08 = nn.ModuleList([head(), head()])
+            self.outputs16 = nn.ModuleList([head(), head()])
+            self.outputs32 = nn.ModuleList([nn.Conv2d(128, HIDDEN, 3, padding=1) for _ in range(2)])
+
+        def layer(self, planes: int, stride: int) -> nn.Sequential:
+            blocks = nn.Sequential(
+                ResidualBlock(self.in_planes, planes, "batch", stride), ResidualBlock(planes, planes, "batch")
+            )
+            self.in_planes = planes
+            return blocks
+
+        def features(self, image: torch.Tensor) -> torch.Tensor:
+            x = self.relu1(self.norm1(self.conv1(image)))
+            return self.layer3(self.layer2(self.layer1(x)))
+
+    class ConvGRU(nn.Module):
+        def __init__(self, inputs: int) -> None:
+            super().__init__()
+            self.convz = nn.Conv2d(HIDDEN + inputs, HIDDEN, 3, padding=1)
+            self.convr = nn.Conv2d(HIDDEN + inputs, HIDDEN, 3, padding=1)
+            self.convq = nn.Conv2d(HIDDEN + inputs, HIDDEN, 3, padding=1)
+
+        def forward(self, h: torch.Tensor, cz: torch.Tensor, cr: torch.Tensor, cq: torch.Tensor, *inputs: Any) -> Any:
+            x = torch.cat(inputs, 1)
+            hx = torch.cat([h, x], 1)
+            z = torch.sigmoid(self.convz(hx) + cz)
+            r = torch.sigmoid(self.convr(hx) + cr)
+            q = torch.tanh(self.convq(torch.cat([r * h, x], 1)) + cq)
+            return (1 - z) * h + z * q
+
+    class MotionEncoder(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.convc1 = nn.Conv2d(LEVELS * (2 * RADIUS + 1), 64, 1)
+            self.convc2 = nn.Conv2d(64, 64, 3, padding=1)
+            self.convf1 = nn.Conv2d(2, 64, 7, padding=3)
+            self.convf2 = nn.Conv2d(64, 64, 3, padding=1)
+            self.conv = nn.Conv2d(128, 126, 3, padding=1)
+
+        def forward(self, flow: torch.Tensor, corr: torch.Tensor) -> torch.Tensor:
+            cor = F.relu(self.convc2(F.relu(self.convc1(corr))))
+            flo = F.relu(self.convf2(F.relu(self.convf1(flow))))
+            return torch.cat([F.relu(self.conv(torch.cat([cor, flo], 1))), flow], 1)
+
+    class FlowHead(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.conv1 = nn.Conv2d(HIDDEN, 256, 3, padding=1)
+            self.conv2 = nn.Conv2d(256, 2, 3, padding=1)
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return self.conv2(F.relu(self.conv1(x)))
+
+    class UpdateBlock(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.encoder = MotionEncoder()
+            self.gru08 = ConvGRU(128 + HIDDEN)
+            self.gru16 = ConvGRU(HIDDEN)
+            self.gru32 = ConvGRU(HIDDEN)  # the 1/32 level, unused with two GRU levels
+            self.flow_head = FlowHead()
+            self.mask = nn.Sequential(nn.Conv2d(HIDDEN, 256, 3, padding=1), nn.ReLU(), nn.Conv2d(256, 64 * 9, 1))
+
+        def slow(self, net: list[torch.Tensor], inp: list[list[torch.Tensor]]) -> list[torch.Tensor]:
+            return [net[0], self.gru16(net[1], *inp[1], F.avg_pool2d(net[0], 3, stride=2, padding=1))]
+
+        def forward(self, net: list[torch.Tensor], inp: list[list[torch.Tensor]], corr: Any, flow: Any) -> Any:
+            net = self.slow(net, inp)
+            upsampled = F.interpolate(net[1], scale_factor=2, mode="bilinear", align_corners=True)
+            h08 = self.gru08(net[0], *inp[0], self.encoder(flow, corr), upsampled)
+            return [h08, net[1]], 0.25 * self.mask(h08), self.flow_head(h08)
+
+    class RAFTStereoRealtime(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.cnet = MultiBasicEncoder()
+            self.update_block = UpdateBlock()
+            self.context_zqr_convs = nn.ModuleList([nn.Conv2d(HIDDEN, 3 * HIDDEN, 3, padding=1) for _ in range(2)])
+            self.conv2 = nn.Sequential(ResidualBlock(128, 128, "instance"), nn.Conv2d(128, DEPTH, 3, padding=1))
+
+        def context(self, left_features: torch.Tensor) -> tuple[list[torch.Tensor], list[list[torch.Tensor]]]:
+            outputs08 = [head(left_features) for head in self.cnet.outputs08]
+            sixteenth = self.cnet.layer4(left_features)
+            outputs16 = [head(sixteenth) for head in self.cnet.outputs16]
+            net = [torch.tanh(outputs08[0]), torch.tanh(outputs16[0])]
+            inp = [
+                list(conv(torch.relu(x[1])).split(HIDDEN, dim=1))
+                for x, conv in zip((outputs08, outputs16), self.context_zqr_convs)
+            ]
+            return net, inp
+
+    return RAFTStereoRealtime()
+
+
+def unwrap(state: dict[str, Any]) -> dict[str, Any]:
+    """The network's state dict under its own module names, from the DataParallel checkpoint's."""
+    wrapped = [name for name in state if not name.startswith(WRAPPER)]
+    if not state or wrapped:
+        raise ValueError(f"Expected every tensor of the realtime checkpoint under {WRAPPER!r}; found {wrapped[:3]}")
+    return {name.removeprefix(WRAPPER): value for name, value in state.items()}
+
+
+def load_network(checkpoint: Path) -> Any:
+    import torch
+
+    network = build_network()
+    network.load_state_dict(unwrap(torch.load(checkpoint, map_location="cpu", weights_only=True)), strict=True)
+    return network.eval()
+
+
+def static_graph(model: Any) -> Any:
+    """The realtime network as one static graph from the side-by-side frame to the disparity."""
+    import torch
+    import torch.nn.functional as F
+    from torch import nn
+
+    height, width = FEATURE_HEIGHT, FEATURE_WIDTH
+
+    class Static(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.model = model
+            # Each level's offset from every pixel's column to each target column at that level's scale, for the
+            # columns widened by the radius on both sides: one tent per column covers all 9 offsets of the lookup.
+            for level in range(LEVELS):
+                columns = width // 2**level
+                offsets = (
+                    torch.arange(width, dtype=torch.float32)[None, None, None, :] / 2**level
+                    - torch.arange(-RADIUS, columns + RADIUS, dtype=torch.float32)[None, :, None, None]
+                )
+                self.register_buffer(f"offsets{level}", offsets, persistent=False)  # [1, columns + 8, 1, width]
+            # Each 3x3 neighbour less the centre. The centre's own channel is zero.
+            centre = torch.zeros(9, 1, 3, 3)
+            centre[:, 0, 1, 1] = 1
+            self.register_buffer("neighbours", torch.eye(9).reshape(9, 1, 3, 3) - centre, persistent=False)
+            # ImageNet-normalized RGB back to upstream's 2 * x - 1, for x in [0, 1].
+            self.register_buffer("scale", torch.from_numpy(2 * STD).reshape(1, 3, 1, 1), persistent=False)
+            self.register_buffer("shift", torch.from_numpy(2 * MEAN - 1).reshape(1, 3, 1, 1), persistent=False)
+
+        def lookup(self, shifted: list[list[torch.Tensor]], flow: torch.Tensor) -> torch.Tensor:
+            # Each level's bilinear lookup at 9 offsets as a tent-weighted sum over the columns, relu(1 - |p - j|):
+            # what grid_sample with align_corners=True and zero padding computes on a one-row image. The tents are
+            # computed once per level and iteration, over the columns widened by the radius.
+            samples = []
+            for level, volumes in enumerate(shifted):
+                position = getattr(self, f"offsets{level}") + flow / 2**level  # [1, columns + 8, H, W]
+                # |x| as leaky_relu(x, -1), which the MLA runs without a layout change on each side.
+                weight = torch.relu(1 - F.leaky_relu(position, negative_slope=-1.0))
+                # The tent around column p, read at column i + offset, is the tent around p - offset at column i.
+                samples.extend((volume * weight).sum(1, keepdim=True) for volume in volumes)
+            return torch.cat(samples, 1)
+
+        def forward(self, stereo: torch.Tensor) -> torch.Tensor:
+            image = stereo * self.scale + self.shift
+            # Each view padded to 544 rows, a multiple of 32, by repeating its top and bottom rows as upstream's
+            # replication padding does, by slicing and joining, since edge Pad does not compile for the MLA.
+            top, bottom = image[:, :, :1], image[:, :, -1:]
+            image = torch.cat([top] * PAD + [image] + [bottom] * PAD, 2)
+            # The side-by-side frame is split in the graph, and the backbone runs once per view at batch 1.
+            left = self.model.cnet.features(image[..., :WIDTH])
+            right = self.model.cnet.features(image[..., WIDTH:])
+            net, inp = self.model.context(left)
+            fmap1, fmap2 = self.model.conv2(left), self.model.conv2(right)
+            rows = fmap1.reshape(DEPTH, height, width).permute(1, 2, 0)  # [H, W, D]
+            shifted = []
+            for level in range(LEVELS):
+                # Pooling the right features along the width before the matmul is exact, since pooling is linear.
+                # The right image's columns end on channels.
+                pooled = F.avg_pool2d(fmap2, [1, 2**level], stride=[1, 2**level]) if level else fmap2
+                columns = width // 2**level
+                corr = rows @ pooled.reshape(DEPTH, height, columns).permute(1, 0, 2) / DEPTH**0.5  # [H, W, columns]
+                corr = corr.permute(2, 0, 1).reshape(1, columns, height, width)
+                # Zero columns, computed from the input like the first flow below, pad the volume by twice the radius.
+                zeros = corr[:, : 2 * RADIUS] * 0
+                padded = torch.cat([zeros, corr, zeros], 1)
+                # Offset k's copy, made once before the iterations, holds column i + k at row i of the widened range,
+                # zero outside the volume.
+                shifted.append(
+                    [padded[:, k + RADIUS : k + RADIUS + columns + 2 * RADIUS] for k in range(-RADIUS, RADIUS + 1)]
+                )
+            # The state is the x flow, kept small, instead of absolute coordinates. The y flow, always 0 in stereo, is a
+            # constant. Zero, but computed from the input, so that the first iteration's lookup is not folded into
+            # constants.
+            flow = net[0][:, :1] * 0
+            zero = flow
+            for _ in range(ITERATIONS):  # unrolled in the export
+                corr_features = self.lookup(shifted, flow)
+                # Slow-fast: the 1/16 GRU updates once more before each full update.
+                net = self.model.update_block.slow(net, inp)
+                net, mask, delta = self.model.update_block(net, inp, corr_features, torch.cat([flow, zero], 1))
+                flow = flow + delta[:, :1]
+            # Convex upsampling: the centre plus the softmax-weighted differences of its neighbours from it, then a
+            # pixel shuffle. It equals upstream's weighted sum because the weights sum to 1, but rounds smaller
+            # products.
+            mask = torch.softmax(mask.reshape(1, 9, 64 * height, width), 1).reshape(1, 9 * 64, height, width)
+            differences = F.conv2d(8 * flow, self.neighbours, padding=1)
+            up = 8 * flow + sum(mask[:, k * 64 : (k + 1) * 64] * differences[:, k : k + 1] for k in range(9) if k != 4)
+            return -F.pixel_shuffle(up, 8)[:, :, PAD : PAD + HEIGHT]
+
+    return Static().eval()

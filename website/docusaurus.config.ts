@@ -9,7 +9,7 @@ const basePath = process.env.DOCS_BASE_URL?.trim().replace(/^\/+|\/+$/g, '') ?? 
 const baseUrl = basePath ? `/${basePath}/` : '/';
 
 const config: Config = {
-  title: 'SiMa Neat Model Registry',
+  title: 'SiMa Neat Model Browser',
   tagline: 'Introduce, validate, and qualify models with reproducible evidence.',
   favicon: 'img/favicon.svg',
 
@@ -25,11 +25,15 @@ const config: Config = {
   // <route>/index.html, so the static artifact must use directory indexes.
   trailingSlash: true,
   onBrokenLinks: 'throw',
+  onBrokenAnchors: 'throw',
   storage: {
     type: 'localStorage',
     namespace: false,
   },
-  clientModules: ['./src/clientModules/developer-portal.js'],
+  clientModules: ['./src/clientModules/developer-portal.js', './src/clientModules/analytics.js'],
+  customFields: {
+    analytics: portal.analytics,
+  },
 
   i18n: {
     defaultLocale: 'en',
@@ -64,13 +68,13 @@ const config: Config = {
     metadata: [
       {
         name: 'description',
-        content: 'Developer documentation for contributing models to the SiMa Neat Model Registry.',
+        content: 'Developer documentation for contributing models to the SiMa Neat Model Browser.',
       },
     ],
     navbar: {
-      title: 'Model Registry',
+      title: 'Model Browser',
       logo: {
-        alt: 'SiMa Neat Model Registry mark',
+        alt: 'SiMa Neat Model Browser mark',
         src: 'img/mark.svg',
       },
       items: [
@@ -105,6 +109,7 @@ const config: Config = {
         {
           title: 'Start here',
           items: [
+            {label: 'Getting started', to: '/docs/getting-started'},
             {label: 'Add a model', to: '/docs/adding-a-model'},
             {label: 'Local testing', to: '/docs/local-development'},
             {label: 'Contribution checklist', to: '/docs/contributing'},
@@ -124,10 +129,11 @@ const config: Config = {
             {label: 'Models repository', href: 'https://github.com/sima-neat/models'},
             {label: 'Dataset Registry', href: 'https://github.com/sima-neat/dataset'},
             {label: 'Report a documentation issue', href: 'https://github.com/sima-neat/models/issues/new'},
+            {html: '<button type="button" class="footer__link-item cookie-preferences-link" data-cookie-preferences>Cookie preferences</button>'},
           ],
         },
       ],
-      copyright: `SiMa Neat Model Registry · ${new Date().getFullYear()}`,
+      copyright: `SiMa Neat Model Browser · ${new Date().getFullYear()}`,
     },
     prism: {
       theme: prismThemes.github,

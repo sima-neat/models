@@ -1,5 +1,6 @@
 build-on-demand: true
 display_name: Qwen3-0.6B
+parameter_count_billion: 0.6
 description: Generates text from instructions and conversation history.
 model_type: llm
 tasks: [text_generation]
@@ -18,6 +19,7 @@ license:
 upstream:
   repository: https://huggingface.co/simaai/Qwen3-0.6B-Autoround-Safetensors
   revision: 2c436ed720c650a40f50c25d62ecdc98541d92ef
+  paper_url: https://arxiv.org/abs/2505.09388
   derived_from: https://huggingface.co/Qwen/Qwen3-0.6B
 
 compilation:
@@ -43,3 +45,6 @@ build_profiles:
     components:
       model:
         parameters: {precision: a16w4, max_num_tokens: 4096, language_group_size: 128}
+
+# Accuracy withheld pending #1683. GSM8K scored 39/80 against BF16's 53/80 (26.4% loss).
+performance: {}

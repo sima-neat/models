@@ -5,9 +5,10 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "sima-neat-model-registry"
 version = "0.1.0"
-description = "Shared lifecycle tooling for the SiMa Neat Model Registry"
+description = "Shared lifecycle tooling for the SiMa Neat Model Browser"
 requires-python = ">=3.10"
 dependencies = [
+  "boto3>=1.36,<2",
   "certifi>=2025.1.31",
   "jsonschema>=4.18.4,<5",
   "PyYAML>=6.0,<7",
@@ -17,7 +18,7 @@ dependencies = [
 # What a stage runner needs to run a model's tests on that stage's output.
 tests = [
   "numpy>=1.26,<3",
-  "pytest>=8,<9",
+  "pytest>=9.0.3,<10",
 ]
 dev = [
   "build>=1.2,<2",
@@ -25,10 +26,12 @@ dev = [
   "onnx>=1.16,<2",
   "onnxruntime==1.21.1",
   "onnxsim==0.7.3",
-  "opencv-python-headless>=4.10,<5",
-  "Pillow>=10,<13",
-  "pytest>=8,<9",
-  "ruff>=0.12,<1",
+  "opencv-python-headless>=4.14.0.94,<5",
+  "Pillow>=13,<14",
+  "pytest>=9.0.3,<10",
+  "pytest-xdist>=3.6,<4",
+  "ruff==0.17.4",
+  "scipy>=1.14,<2",
 ]
 
 [project.scripts]
@@ -42,7 +45,7 @@ where = ["tools"]
 
 [tool.setuptools.package-data]
 model_registry = ["py.typed"]
-model_report = ["metrics.json"]
+model_report = ["metrics.json", "english_spelling.json"]
 
 [tool.pytest.ini_options]
 addopts = "-ra --import-mode=importlib"
@@ -57,3 +60,9 @@ target-version = "py310"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+# Compile and benchmark inputs: reformatting them reruns those stages. Clean them up with the model's next change.
+"models/yolo_world_*/scripts/{accuracy,clip,performance,surgery}.py" = ["E501", "I001"]
+# Copied from sima-neat/model-compiler at the commit in skills/sima-compile-model/source.json, and kept in its style for a later sync.
+"skills/sima-compile-model/scripts/quantize_compile.py" = ["E501", "I001", "UP009"]

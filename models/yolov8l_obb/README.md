@@ -4,40 +4,52 @@
 
 ## Overview
 
-YOLOv8l-obb is the Large size of the Ultralytics YOLOv8 oriented-box model,
-trained on the 15 DOTA aerial object classes, such as planes and ships. It
-finds each object in a 1024×1024 RGB tile of an aerial image and returns a
-rotated box around it as raw box, class, and angle outputs at three scales.
+YOLOv8l-obb finds objects in aerial images, such as planes and ships, and
+returns a rotated box, a class, and a score for each one. Use it for aerial
+surveys or port monitoring. It is trained on the 15 DOTA aerial classes. Split only
+much larger images into windows to find small objects.
 
-## Inputs and outputs
+## Inputs
 
-**Input.** Split large images into 1024×1024 windows with 200-pixel overlap.
-Letterbox each window to 1024×1024 using bilinear resizing and gray
-(114, 114, 114) padding; scale RGB values to 0–1. For tensor input, use a
-1024×1024×3 float32 tensor with Neat's resize, color conversion, and normalization
-off. For image input, let Neat perform these steps.
+One 1024×1024×3 (height, width, channel) RGB image with values from 0 to 1.
 
-**Outputs.** Height, width, channel tensors at stride 8, 16, and 32 (grids of
-128, 64, and 32 cells; the cell in column c and row r is centered at
-(c + 0.5, r + 0.5)):
+Preprocessing:
 
-- `bbox_0` to `bbox_2`: 64 logits, 16 for each of the left, top, right, and bottom sides.
-- `class_logit_0` to `class_logit_2`: 15 class logits.
-- `angle_0` to `angle_2`: one angle logit.
+1. If step 2 makes the shorter side fractional, as for 1366×768, pad right or bottom with gray (114, 114, 114) to a square.
+2. Resize to fit 1024×1024 with bilinear resampling, centered on gray.
+3. Divide by 255.
 
-1. Each side's distance from the cell center, in cells, is the softmax-weighted mean of bin indices 0 to 15.
-2. Class scores are sigmoids of their logits; the angle in radians is (sigmoid(logit) − 0.25) × π.
-3. The box is left + right wide and top + bottom high, centered half of (right − left, bottom − top) from the cell center, rotated by the angle. Multiply by the stride.
-4. Keep scores above your threshold, then apply per-class rotated non-maximum suppression.
-5. Undo the letterbox and add the window offset.
-6. Per class, drop boxes overlapping a higher-scoring box from any window by 0.3 or more.
+## Outputs
 
-Classes 0 to 14 are plane, ship, storage-tank, baseball-diamond,
-tennis-court, basketball-court, ground-track-field, harbor, bridge,
-large-vehicle, small-vehicle, helicopter, roundabout, soccer-ball-field, and
-swimming-pool. Neat's `YoloV8Obb` box decoder runs steps 1 to 4. For example,
-set `score_threshold = 0.25` to keep detections scoring above 25%.
+| Output | Grid | Per cell |
+|---|---|---|
+| `bbox_0` to `bbox_2` | 128×128, 64×64, 32×32 (stride 8, 16, 32) | 16 logits per unrotated box edge: left, top, right, bottom |
+| `class_logit_0` to `class_logit_2` | same | 15 class logits |
+| `angle_0` to `angle_2` | same | one angle logit |
+
+Postprocessing:
+
+[BoxDecode](https://developer.sima.ai/software/reference/boxdecode_decode_types) with decode type `YoloV8Obb` runs these steps with `top_k=300`, `score_threshold=0.01` and `nms_iou_threshold=0.7`:
+
+1. Each edge's distance in cells is the softmax-weighted mean of bins 0 to 15.
+2. The angle is (sigmoid(logit) − 0.25) × π radians.
+3. The box is left + right by top + bottom.
+4. Its center is the cell's (column, row) + 0.5 plus half of (right − left, bottom − top), rotated by the angle.
+5. Multiply both by the stride.
+6. Keep each cell's best class when its sigmoid score is above 0.01.
+7. Per class, drop every box whose probabilistic IoU with a higher-scoring box is above 0.7. Keep the 300 best.
+8. Subtract the centering padding from the center, then divide all by the resize scale.
+
+Classes 0 to 14: plane, ship, storage-tank, baseball-diamond, tennis-court, basketball-court, ground-track-field, harbor, bridge, large-vehicle, small-vehicle, helicopter, roundabout, soccer-ball-field, swimming-pool.
+
+Only for much larger images, as in DOTA evaluation, split and merge:
+
+1. Cut 1024×1024 windows every 824 pixels each way, the last ending at the image edge. A side up to 1024 gets one window.
+2. Center a window under 1024 both ways on a gray square of its longer side.
+3. Run each window as above. Add its offset minus step 2's padding to each center.
+4. Per class, drop every box whose probabilistic IoU with a higher-scoring box is at least 0.3.
 
 ## Building applications
 
-Run the package with the [Neat Model API](https://developer.sima.ai/software/develop-apps/development-workflow/model). For complete applications, start from the [Neat example apps](https://developer.sima.ai/examples).
+Run the package with the [Neat Model API](https://developer.sima.ai/software/develop-apps/development-workflow/model).
+For complete applications, start from the [Neat example apps](https://developer.sima.ai/examples).

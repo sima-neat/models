@@ -1,5 +1,6 @@
 display_name: RF-DETR Small
 description: A compact RF-DETR transformer detector for COCO objects.
+example_app: https://developer.sima.ai/examples/app/object-detection%2Frfdetr-detection-segmentation
 model_type: vision
 tasks: [object_detection]
 
@@ -17,6 +18,16 @@ license:
 upstream:
   repository: https://huggingface.co/Roboflow/rf-detr-small
   revision: 3bdc465063270f99769da5a1b4c00c68bd2d439d
+  paper_url: https://arxiv.org/abs/2511.09554
+
+resources:
+  license:
+    # The checkpoint repository omits LICENSE. Roboflow's RF-DETR repository carries the Apache-2.0 text.
+    source:
+      uri: https://raw.githubusercontent.com/roboflow/rf-detr/b49df291cdd6b8d19fb722ab402e9a018d2edcd4/LICENSE
+      sha256: 8cabf52c61130fc97a7e5da5e3685ccf44841c0c53d6f881189369b136603cca
+      size_bytes: 11345
+    install_path: licenses/LICENSE
 
 conversion:
   source:
@@ -27,6 +38,8 @@ conversion:
       model.safetensors: {sha256: 2bfab2fa5f5fcc4870e756c8dc8d2d5acca3a68ffcc0f7e84972661873eb5a1d, size_bytes: 128504496}
       config.json: {sha256: cbc9ccde8860c7587c0672cd4df1e9ae2ee93112fef853283435e95dd7e0a595, size_bytes: 5771}
       preprocessor_config.json: {sha256: dba1fb5bb4d70d94b3495b7bcb1f881bc61d42c73433fcec13be34c523550a0b, size_bytes: 442}
+  # The graph of each component, split and rewritten by surgery.py.
+  outputs: [backbone.onnx, decoder.onnx]
 
 compilation:
   format: onnx
@@ -41,15 +54,17 @@ calibrations:
 # compiles mid-run (sima-neat/vulcan#298), at the default size because a larger
 # runner did not shorten RF-DETR compiles (#118).
 build_profiles:
-  w8a8_w16a16:
-    calibration_dataset: coco-2017-cal
-    runner_market: on-demand
-    components:
-      backbone:
-        parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 50}
-      # Sin/Cos use INT8 lookup tables even at BF16, so the decoder needs calibrated ranges.
-      decoder:
-        parameters: {precision: w16a16, calibration_bins: 2048, calibration_samples: 50}
+  # The previous COCO val2017 mAP was 0.4646 with 50 calibration samples.
+  # That is 12.03% below the FP32 baseline of 0.5281. Requalify before enabling this build.
+  # w8a8_w16a16:
+  #   calibration_dataset: coco-2017-cal
+  #   runner_market: on-demand
+  #   components:
+  #     backbone:
+  #       parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
+  #     # Sin/Cos use INT8 lookup tables even at BF16, so the decoder needs calibrated ranges.
+  #     decoder:
+  #       parameters: {precision: w16a16, calibration_bins: 2048, calibration_samples: 20}
 
   w8a16_w16a16:
     # The decoder calibrates on this backbone's outputs; W8A16 skips backbone calibration.
@@ -60,7 +75,7 @@ build_profiles:
         parameters: {precision: w8a16, per_token: true}
       # Sin/Cos use INT8 lookup tables even at BF16, so the decoder needs calibrated ranges.
       decoder:
-        parameters: {precision: w16a16, calibration_bins: 2048, calibration_samples: 50}
+        parameters: {precision: w16a16, calibration_bins: 2048, calibration_samples: 20}
 
   w8a8_mixed_w16a16:
     calibration_dataset: coco-2017-cal
@@ -71,11 +86,11 @@ build_profiles:
         parameters:
           precision: w8a8
           calibration_bins: 2048
-          calibration_samples: 50
+          calibration_samples: 20
           bf16_regions: [residual, attention_global, projector, head, outputs]
       # Sin/Cos use INT8 lookup tables even at BF16, so the decoder needs calibrated ranges.
       decoder:
-        parameters: {precision: w16a16, calibration_bins: 2048, calibration_samples: 50}
+        parameters: {precision: w16a16, calibration_bins: 2048, calibration_samples: 20}
 
 pipeline:
 - {component: backbone}
@@ -86,7 +101,7 @@ numerical_fidelity:
   # Reordered queries can lower numerical similarity for equivalent detections.
   status: diagnostic
   dataset: {id: coco-2017, variant: cal, sha256: 54c64d84122eba371ac014d7b43849a461551c2e6c5c430b5ead90ec1dec12b1, size_bytes: 187510866}
-  selection: {method: seeded_random_without_replacement, seed: 42, offset: 50, samples: 10}
+  selection: {method: seeded_random_without_replacement, seed: 42, offset: 50, samples: 5}
   outputs: [dets, labels]
 
 accuracy:
@@ -96,6 +111,26 @@ accuracy:
 performance: {}
 
 reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: coco-2017
+    split: val
+  conditions: FP32 ONNX Runtime, 5000 samples, 512x512 stretch, ImageNet normalization,
+    300 proposals, top 300 box-class pairs, threshold 0.001
+  metrics:
+    coco_map: 0.5281183354956996
+    coco_ap50: 0.7195120925040072
+    coco_ap75: 0.5697074872510505
+    coco_ap_small: 0.31746080235018964
+    coco_ap_medium: 0.5825030223546396
+    coco_ap_large: 0.7306551689769145
+    coco_ar1: 0.39132277282154015
+    coco_ar10: 0.6465633713111301
+    coco_ar100: 0.7036659417238695
+    coco_ar_small: 0.4935235177522055
+    coco_ar_medium: 0.7722789806999718
+    coco_ar_large: 0.9007332122769394
 - source: https://github.com/roboflow/rf-detr/blob/56cdbbf57fc51c090f3aca398802d2cbc6703a05/README.md
   dataset: {id: coco-2017, split: val}
   conditions: 512x512

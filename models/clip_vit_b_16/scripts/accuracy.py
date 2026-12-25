@@ -1,180 +1,187 @@
-"""Measure CLIP ViT-B/16 zero-shot ImageNet top-1 and top-5 accuracy with its MPKs on a Modalix board.
+"""Measure CLIP ViT-B/16 zero-shot ImageNet top-1 and top-5 accuracy with its MPKs on a Modalix DevKit.
 
-Surgery bakes the 1,000 ImageNet class embeddings (OpenAI's class names and 80 prompt templates, run through
-the text encoder in FP32) into the image encoder's logits output, so zero-shot classification runs the image encoder
-alone. The board has no tokenizer, so the script first checks the text encoder on the eight prompts in
-text_probe.npz, which surgery.py --text-probe writes: their token IDs, only the token-embedding rows those IDs use,
-and the converted ONNX's FP32 end-of-text rows. It looks each prompt's tokens up on the CPU, as an application does,
-runs the text encoder, and stops when an end-of-text row's cosine similarity with its FP32 row is below
-MIN_TEXT_COSINE.
+See docs/getting-started.md for setup and commands. Protocol (OpenAI CLIP commit d05afc4): ImageNet-2012 val2012
+images (or a seeded subset) scored against all 1,000 classes. The text encoder encodes 80 prompt templates per
+class into normalized class means, then each image uses Pillow RGB decode, bicubic shorter-side 224 resize,
+center crop, CLIP normalization, and cosine similarity ranking (ties broken by class index).
 """
 
 from __future__ import annotations
 
-import argparse
-import hashlib
-import io
-import json
-import sys
 import time
-from collections import deque
-from collections.abc import Callable, Iterator, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Sequence
+from contextlib import closing
 from pathlib import Path
 
-import model_report
 import numpy as np
-import pyneat
-from calibration import CLASSES, VALIDATION_SPLIT, preprocess_image, validation_labels
+from calibration import CLASS_NAMES, TEMPLATES, VALIDATION_SPLIT, validation_labels
+from model_inputs import subset
+from model_inputs.package import model_package, runtime_directory
+from model_report import log
+from model_report.accuracy import (
+    RunnerQueue,
+    log_progress,
+    parse_accuracy_args,
+    parse_mpks,
+    prefetched,
+    save_accuracy_report,
+)
+from PIL import Image
+from utils.accuracy_helpers import decode_rgb, load_verified_npz
 
-COMPONENTS = {"image_encoder", "text_encoder"}
-EMBED_DIM = 512
-TEXT_SHAPE = (1, 77, EMBED_DIM)
+# Host scoring can load without the DevKit runtime.
+try:
+    import pyneat
+    from inference import ClipVitB16
+except ModuleNotFoundError as error:
+    if error.name != "pyneat" or __name__ == "__main__":
+        raise
+
+COMPONENTS = ("image_encoder", "text_encoder")
 # The accuracy fingerprint hashes this script but not the file beside it, so the script pins the file's checksum.
 TEXT_PROBE = Path(__file__).with_name("text_probe.npz")
 TEXT_PROBE_SHA256 = "0c2b26bbee9ee7587a0b39df3e2e354eef3b2a434c6f7d97bad7398a36df5aac"
 # BF16 activations keep the text encoder's end-of-text rows close to FP32: on every probe prompt on a DevKit, the
 # w16a16 build scores 0.9998 or more and the w8a16 build, with INT8 weights, 0.9975 or more. A broken text encoder
-# scores far lower; token rows shifted by one score 0.27 to 0.56.
+# scores far lower. Token rows shifted by one score 0.27 to 0.56.
 MIN_TEXT_COSINE = 0.99
-# Images decode on worker threads while the MPK runs; Pillow releases the GIL while it decodes and resizes.
-WORKERS = 4
-PREFETCH = 8
+# Images queued on the image encoder at once, so the next input transfers while the MLA runs the current one.
+QUEUE_DEPTH = 4
 
 
-def tensor_options() -> pyneat.ModelOptions:
-    options = pyneat.ModelOptions()
-    options.preprocess.kind = pyneat.InputKind.Tensor
-    # The script already resized, cropped and normalized the image; Neat still quantizes and tessellates.
-    options.preprocess.resize.enable = pyneat.AutoFlag.Off
-    options.preprocess.color_convert.enable = pyneat.AutoFlag.Off
-    options.preprocess.normalize.enable = pyneat.AutoFlag.Off
-    return options
+def load_dataset(dataset: Path, limit: int | None) -> tuple[dict[str, int], list[str], int]:
+    labels = validation_labels(dataset)
+    available = sorted(labels)
 
-
-def prefetched(load: Callable, items: Sequence) -> Iterator:
-    """Yield load(item) in order, keeping at most PREFETCH items in flight."""
-    with ThreadPoolExecutor(WORKERS) as pool:
-        pending = deque(pool.submit(load, item) for item in items[:PREFETCH])
-        for item in items[PREFETCH:]:
-            yield pending.popleft().result()
-            pending.append(pool.submit(load, item))
-        while pending:
-            yield pending.popleft().result()
-
-
-def parse_mpks(values: list[str]) -> dict[str, Path]:
-    mpks = dict(value.split("=", 1) for value in values if "=" in value)
-    if len(mpks) != len(values) or set(mpks) != COMPONENTS:
-        raise SystemExit("--mpk must name exactly image_encoder=<path> and text_encoder=<path>")
-    return {name: Path(path) for name, path in mpks.items()}
-
-
-def class_logits(outputs: list[pyneat.Tensor]) -> np.ndarray:
-    """The logits output, told apart from the image embedding by its size."""
-    arrays = [output.to_numpy(copy=False).reshape(-1) for output in outputs]
-    sizes = sorted(array.size for array in arrays)
-    if sizes != [EMBED_DIM, CLASSES]:
-        raise ValueError(f"expected the image embedding and {CLASSES} logits, found output sizes {sizes}")
-    return next(array for array in arrays if array.size == CLASSES)
-
-
-def log(*values: object) -> None:
-    print(*values, file=sys.stderr, flush=True)
+    return labels, subset.sample(available, limit), len(available)
 
 
 def load_text_probe(path: Path = TEXT_PROBE) -> dict[str, np.ndarray]:
-    content = path.read_bytes()
-    if hashlib.sha256(content).hexdigest() != TEXT_PROBE_SHA256:
-        raise ValueError(f"{path} does not match TEXT_PROBE_SHA256")
-    with np.load(io.BytesIO(content)) as saved:
-        return {name: saved[name] for name in saved.files}
+    return load_verified_npz(path, TEXT_PROBE_SHA256, error_message=f"{path} does not match TEXT_PROBE_SHA256")
 
 
-def token_embeddings(probe: dict[str, np.ndarray], index: int) -> np.ndarray:
-    """A prompt's text encoder input: each of its token IDs replaced by that token's row of the embedding table."""
-    table = dict(zip(probe["row_ids"].tolist(), probe["rows"]))
-    return np.stack([table[token] for token in probe["token_ids"][index].tolist()]).reshape(TEXT_SHAPE)
+def check_text_encoder(model: ClipVitB16, probe: dict[str, np.ndarray]) -> None:
+    prompts = probe["prompts"].tolist()
+    embeddings = model.encode_text(prompts)
+    expected = normalize(probe["text_embeds"])
 
-
-def check_text_encoder(mpk: Path, probe: dict[str, np.ndarray]) -> None:
-    """Run the text encoder on each probe prompt; stop unless every end-of-text row is within MIN_TEXT_COSINE of
-    its FP32 row."""
-    model = pyneat.Model(str(mpk), tensor_options())
-    runner = None
-    low = []
-    for index, (prompt, ids) in enumerate(zip(probe["prompts"].tolist(), probe["token_ids"])):
-        # Neat sizes the input as height 1, width 77 and depth 512, so the tensor declares HWC axes.
-        tensor = pyneat.Tensor.from_numpy(
-            token_embeddings(probe, index), copy=True, memory=pyneat.TensorMemory.EV74, layout=pyneat.TensorLayout.HWC
-        )
-        if runner is None:
-            runner = model.build([tensor])
-        (output,) = runner.run([tensor], timeout_ms=120000)
-        # The first end-of-text token: its ID is the highest in CLIP's vocabulary.
-        row = output.to_numpy().reshape(TEXT_SHAPE[1:])[int(np.argmax(ids))]
-        expected = probe["text_embeds"][index]
-        cosine = float(np.dot(row, expected) / (np.linalg.norm(row) * np.linalg.norm(expected)))
+    cosines = np.sum(embeddings * expected, axis=1)
+    for prompt, cosine in zip(prompts, cosines, strict=True):
         log(f"text encoder, {prompt!r}: cosine similarity {cosine:.5f} with FP32")
-        # A NaN fails the comparison too.
-        if not cosine >= MIN_TEXT_COSINE:
-            low.append(f"{prompt!r} ({cosine:.4f})")
-    runner.close()
+
+    # A NaN fails the comparison too.
+    low = [f"{prompt!r} ({cosine:.4f})" for prompt, cosine in zip(prompts, cosines) if not cosine >= MIN_TEXT_COSINE]
     if low:
         raise ValueError(f"text encoder end-of-text rows below cosine {MIN_TEXT_COSINE} with FP32: {', '.join(low)}")
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mpk", action="append", required=True, help="component=<path>, for each component")
-    parser.add_argument("--dataset", required=True, help="imagenet-2012-val=<extracted directory>")
-    parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--limit", type=int, help="measure the first images only (local runs only)")
-    args = parser.parse_args(argv)
-    dataset_id, dataset_dir = args.dataset.split("=", 1)
-    dataset = Path(dataset_dir)
-
-    labels = validation_labels(dataset)
-    available = sorted(labels)
-    names = available[: args.limit] if args.limit else available
-
-    mpks = parse_mpks(args.mpk)
-    check_text_encoder(mpks["text_encoder"], load_text_probe())
-    model = pyneat.Model(str(mpks["image_encoder"]), tensor_options())
-    runner = None
-    top1 = top5 = 0
+def encode_classes(model: ClipVitB16, class_names: Sequence[str] = CLASS_NAMES) -> np.ndarray:
+    classes = []
     started = time.monotonic()
-    images = prefetched(lambda name: preprocess_image((dataset / name).read_bytes()), names)
-    for count, (name, image) in enumerate(zip(names, images), start=1):
-        tensor = pyneat.Tensor.from_numpy(image, copy=False)
-        if runner is None:
-            runner = model.build([tensor])
-        logits = class_logits(runner.run([tensor], timeout_ms=120000))
-        if not np.isfinite(logits).all():
-            raise ValueError(f"non-finite logits for {name}")
-        ranked = np.argsort(-logits, kind="stable")[:5]
+
+    for index, name in enumerate(class_names, start=1):
+        prompt_embeddings = model.encode_text(class_prompts(name))
+        classes.append(normalize(np.mean(prompt_embeddings, axis=0)))
+
+        if index == 1 or index % 100 == 0 or index == len(class_names):
+            log(f"text encoder: {index}/{len(class_names)} classes, {len(TEMPLATES)} templates/class")
+
+    log(f"Prepared class embeddings in {time.monotonic() - started:.1f} s")
+
+    return np.stack(classes).astype(np.float32)
+
+
+def class_prompts(name: str) -> list[str]:
+    return [template.format(name) for template in TEMPLATES]
+
+
+def normalize(values: np.ndarray) -> np.ndarray:
+    norms = np.linalg.norm(values, axis=-1, keepdims=True)
+    if not np.isfinite(values).all() or not np.isfinite(norms).all() or np.any(norms <= 0):
+        raise ValueError("invalid embedding: values and norms must be finite and norms positive")
+
+    return values / norms
+
+
+def predict(
+    model: ClipVitB16, class_embeddings: np.ndarray, dataset: Path, names: list[str], labels: dict[str, int]
+) -> tuple[int, int, float]:
+    if not names:
+        raise ValueError("no validation images to score")
+
+    def load_inputs(name: str) -> list:
+        image = decode_rgb((dataset / name).read_bytes())
+        return model.image_inputs(image)
+
+    def collect() -> None:
+        nonlocal top1, top5, count
+        name, sample = queue.pull()
+        embedding = model._normalized(model._output(sample.tensors, "image encoder"), "image encoder")
+        # The product ClipVitB16.similarity() returns. Its unit-length checks already hold, because normalize() made
+        # every class row and _normalized() the image embedding, so the class matrix is not checked per image.
+        scores = class_embeddings @ embedding
+        ranked = np.argsort(-scores, kind="stable")[:5]
+
         top1 += int(ranked[0] == labels[name])
         top5 += int(labels[name] in ranked)
-        if count == 1 or count % 500 == 0 or count == len(names):
-            log(f"{count}/{len(names)} images, {(time.monotonic() - started) / count * 1000:.0f} ms/image")
+        count += 1
+        log_progress(count, len(names), started, every=500)
 
-    report = model_report.from_accuracy(
-        {
-            dataset_id: {
-                "metrics": {
-                    "top1_accuracy": top1 / len(names),
-                    "top5_accuracy": top5 / len(names),
-                },
-                "split": VALIDATION_SPLIT,
-                "evaluated_samples": len(names),
-                "available_samples": len(available),
-                "details": {"inference_seconds": round(time.monotonic() - started, 1)},
-            },
-        }
+    options = pyneat.RunOptions()
+    options.queue_depth = QUEUE_DEPTH
+
+    top1 = top5 = count = 0
+    started = time.monotonic()
+    with RunnerQueue(model.image_encoder, options, timeout_ms=model.INFERENCE_TIMEOUT_MS) as queue:
+        with closing(prefetched(load_inputs, names)) as images:
+            for name, inputs in zip(names, images, strict=True):
+                if queue.full:
+                    collect()
+                queue.push(inputs, name)
+
+        queue.close_input()
+        while queue.in_flight:
+            collect()
+
+        elapsed = time.monotonic() - started
+
+    return top1, top5, elapsed
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_accuracy_args(__doc__, argv)
+    mpks = parse_mpks(args.mpk, COMPONENTS)
+    labels, names, available = load_dataset(args.dataset_dir, args.limit)
+
+    log(f"Pillow {Image.__version__}, NumPy {np.__version__}")
+    text_assets = runtime_directory(
+        mpks["text_encoder"], args.resources, component="text_encoder", folder="text_encoder", marker="tokenizer.json"
     )
-    report.save(args.output)
-    measured = report.document["datasets"][dataset_id]["metrics"]
-    print(json.dumps({name: round(value, 4) for name, value in measured.items()}))
+
+    with (
+        model_package("clip_vit_b_16", mpks, {"text_encoder": text_assets}) as model_package_dir,
+        ClipVitB16(model_package_dir) as model,
+    ):
+        check_text_encoder(model, load_text_probe())
+        class_embeddings = encode_classes(model)
+        top1, top5, inference_seconds = predict(model, class_embeddings, args.dataset_dir, names, labels)
+
+    metrics = {"top1_accuracy": top1 / len(names), "top5_accuracy": top5 / len(names)}
+    save_accuracy_report(
+        args.output,
+        args.dataset_id,
+        metrics,
+        split=VALIDATION_SPLIT,
+        evaluated_samples=len(names),
+        available_samples=available,
+        details={
+            "inference_seconds": round(inference_seconds, 1),
+            "classes": len(CLASS_NAMES),
+            "templates_per_class": len(TEMPLATES),
+            "text_reference": "compiled text encoder",
+        },
+    )
+
     return 0
 
 

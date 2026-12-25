@@ -2,7 +2,7 @@
 
 ## Users
 
-Model engineers and application developers use the Model Registry to find a
+Model engineers and application developers use the Model Browser to find a
 suitable verified model quickly, compare completed builds, inspect provenance,
 and download deployable artifacts. Search and model compatibility are the
 primary browsing tasks; operational publication state is not part of the
@@ -23,27 +23,37 @@ The section row follows Software documentation: full-width and left-aligned,
 with bold links and a blue active label.
 Standalone previews keep a local header when the shared shell is unavailable.
 
-The build selects the audience: Main uses a customer view of its catalog;
-Develop and feature branches keep the developer view, with branch/compiler filters,
-build history and contributor navigation. Both default to the staging registry
+The build selects the audience. Every push builds the developer view, with
+the branch filter, build history and contributor navigation; a manual
+deployment chooses the customer view of the dispatched branch's catalog on staging, and of Main's in
+production. Both default to the staging registry
 and publish to the same staging site; `?env=prod` explicitly previews production
 data with the same staged UI and a Production registry label. Selecting a catalog branch changes data,
 never the audience of the built site. `?branches=0` hides only the branch selector
 and keeps the selected catalog on Main without changing the audience.
 
 Refined minimalism with generous space and progressive disclosure. Light and
-dark themes remain supported. Search is the dominant action; Task and Model family
-are the catalog filters. Developer view also exposes Branch, Compiler and Build history.
+dark themes remain supported. Search is the dominant action; Task, Model family and Compiler
+are the catalog filters. Developer view also exposes Branch and Build history.
 Avoid crowded toolbars, repeated status
 indicators, and decorative effects that compete with model information.
 
-The catalog opens as a grid of model cards because people recognize a model by what
-it does before they know its name. A Cards/Table switch also offers a compact
+The catalog opens as a grid of family cards because people recognize a model by what
+it does before they know its name. Cards group and sort by the existing architecture
+ID, with the taxonomy's display label and short family description. Each uses the
+first available hero in the existing model order and the visible models' tasks.
+Branch, compiler and task filters apply before grouping. Choosing a family selects
+the existing Model family filter and shows its model cards in place; a single-model
+family opens its model directly. An All model families action clears just this
+filter. Search results always show individual models, including matches on family
+descriptions. URL navigation and Back preserve the catalog context.
+A Cards/Table switch also offers a compact
 table for scanning model names, tasks, precisions, accuracy, and performance.
 Both views use the same filters; the table groups models by task and keeps the
 model-family ordering within each group. Multi-task models appear in each applicable
 group, while the total counts unique models. It names the selected precision and
-shows one whole-model measurement per variant. Each card carries one thing per role: the
+shows one whole-model measurement per variant, with its pipeline and speech readings
+named as on the model page. Each card carries one thing per role: the
 model's hero illustration, its name, a one-line description, and its tasks. A
 card states what the model is, not how a build measured; numbers, precision,
 and build state belong on the model page, where they have context. Card
@@ -61,12 +71,12 @@ text neutral and readable in both themes.
 
 Compare starts with a task, then shows measured vision variants
 in one scatter plot: accuracy vertically, throughput horizontally. The dataset is
-shown below the chart title, with a Dataset & metric selector when multiple groups
-are available. A point popup identifies its model, variant and measurements. Muted points become colored when selected; a
+shown below the chart title, and every task has a Dataset & metric selector, also with one group. A point popup identifies its model, variant and measurements. Muted points become colored when selected; a
 compact table below aligns up to three selections. A compact Add model selector supports keyboard and mobile selection, including
 variants with missing measurements. The graph legend includes plotted selections only;
 variants without matching measurements remain in the table. Selection colors use the shared SiMa blue,
-green and orange palette. LLM/VLM comparisons remain TBD.
+green and orange palette. GenAI tasks compare parameters in billions against
+decode speed for matching text or image workloads.
 
 The model page reads at a glance first and expands on request.
 The header pairs its title, description and Download action with a compact model
@@ -77,9 +87,10 @@ same by default; independent components have a selector with separate readings.
 Validation and source-link icons sit beside Download; CLI commands live inside
 the download dialog.
 Each section shows its key facts directly; longer detail sits behind one kind of control: a
-full-width row between thin rules, the label on the left, an optional short
-summary, and a › on the right that turns down when the row opens, like a
-settings list. No other expand control exists, so anything that opens looks
+full-width card with a › on the left that turns down when the card opens, the
+label, a short summary of values from inside, and a blue **Show details** label
+on the right. The card's outline turns blue under the pointer, so it reads as
+something to open. No other expand control exists, so anything that opens looks
 and behaves the same. The one exception is the execution graph: a Details
 button beside the diagram opens the tensor table under the graph, so
 the details stay attached to the graph they describe.

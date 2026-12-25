@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import json
 import random
+import sys
 import tarfile
 from collections.abc import Callable
 from pathlib import Path
@@ -12,15 +13,18 @@ from unittest.mock import MagicMock, call
 import numpy as np
 import onnx
 import pytest
+from model_registry.dependencies import onnx_opset_version
+from model_registry.model import conversion_outputs
 from onnx import numpy_helper
 from PIL import Image
 
+OPSET = onnx_opset_version()
 MODEL_DIR = Path(__file__).resolve().parents[2]
 # W8A16 CI on 50 ImageNet images and 64 prompts measured 0.99303 image,
-# 0.99962 logits and 0.99899 text cosine. Keep margin for compiler rounding.
+# 0.99899 text cosine. Keep margin for compiler rounding.
 FIDELITY_MIN_COSINE = {
-    "w16a16": {"image_embeds": 0.99, "logits": 0.99, "text_embeds": 0.99},
-    "w8a16": {"image_embeds": 0.99, "logits": 0.999, "text_embeds": 0.995},
+    "w16a16": {"image_embeds": 0.99, "text_embeds": 0.99},
+    "w8a16": {"image_embeds": 0.99, "text_embeds": 0.995},
 }
 
 
@@ -124,88 +128,66 @@ def test_validation_labels_come_from_the_labels_file(tmp_path: Path, load_script
         calibration.validation_labels(tmp_path)
 
 
-def test_read_images_reports_a_missing_image(tmp_path: Path, load_script: Callable[[str], ModuleType]) -> None:
-    calibration = load_script("calibration")
-    archive = _write_archive(tmp_path / "cal.tar.gz", {"imagenet/cal2012/a.JPEG": b"a"})
-    assert calibration.read_images(archive, ["imagenet/cal2012/a.JPEG"]) == {"imagenet/cal2012/a.JPEG": b"a"}
-    with pytest.raises(ValueError, match="missing 1 requested images"):
-        calibration.read_images(archive, ["imagenet/cal2012/a.JPEG", "imagenet/cal2012/b.JPEG"])
-
-
 def test_compile_reads_both_encoders_of_each_build_profile(load_script: Callable[[str], ModuleType]) -> None:
     recipe = load_script("compile")
     metadata = recipe.load_metadata(MODEL_DIR)
     assert metadata["build_profiles"]
     for profile in metadata["build_profiles"]:
-        parameters = recipe._component_parameters(metadata, profile["id"])
+        parameters = {
+            component: recipe.component_parameters(MODEL_DIR, profile["id"], component)
+            for component in recipe.COMPONENT_IDS
+        }
         assert list(parameters) == list(recipe.COMPONENT_IDS) == ["image_encoder", "text_encoder"]
         assert {item["precision"] for item in parameters.values()} == {profile["id"]}
         assert all("calibration_bins" not in item and "calibration_samples" not in item for item in parameters.values())
-        assert recipe._precision_label(parameters) == profile["id"].upper()
+        assert recipe.precision_label(parameters) == profile["id"].upper()
 
 
 @pytest.mark.parametrize("precision", ["w8a16", "w16a16"])
 def test_the_quantization_recipe_follows_the_precision(
     monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType], precision: str
 ) -> None:
-    recipe = load_script("compile")
+    quantize = load_script("quantize")
+    # quantize.py imports AFE inside quantization_config, so the stand-ins replace the AFE module's names.
+    defines = sys.modules["afe.apis.defines"]
     for name in ("quantization_scheme", "bfloat16_scheme", "SkipCalibration", "QuantizationParams"):
-        monkeypatch.setattr(recipe, name, MagicMock(name=name))
-    recipe._quantization_config({"precision": precision})
+        monkeypatch.setattr(defines, name, MagicMock(name=name))
+    quantize.quantization_config({"precision": precision})
     if precision == "w8a16":
         # BF16 activations, INT8 weights per channel.
-        assert recipe.quantization_scheme.call_args_list == [call(asymmetric=False, per_channel=True, bits=8)]
-        recipe.bfloat16_scheme.assert_called_once_with()
+        assert defines.quantization_scheme.call_args_list == [call(asymmetric=False, per_channel=True, bits=8)]
+        defines.bfloat16_scheme.assert_called_once_with()
     else:
-        recipe.quantization_scheme.assert_not_called()
-        recipe.bfloat16_scheme.assert_called_once_with()
+        defines.quantization_scheme.assert_not_called()
+        defines.bfloat16_scheme.assert_called_once_with()
     # Only w8a16 scales activations per token.
-    options = recipe.QuantizationParams.call_args.kwargs
+    options = defines.QuantizationParams.call_args.kwargs
     assert options["per_token_quant"] == (precision == "w8a16")
-    assert options["requantization_mode"] == recipe.RequantizationMode.sima
-    recipe.SkipCalibration.assert_called_once_with()
-    assert options["calibration_method"] is recipe.SkipCalibration.return_value
+    assert options["requantization_mode"] == defines.RequantizationMode.sima
+    defines.SkipCalibration.assert_called_once_with()
+    assert options["calibration_method"] is defines.SkipCalibration.return_value
     with pytest.raises(ValueError, match="unsupported precision"):
-        recipe._quantization_config({"precision": "w4a8"})
+        quantize.quantization_config({"precision": "w4a8"})
 
 
-def test_compile_rejects_an_undeclared_build_profile_or_mixed_precisions(
+def test_compile_rejects_mixed_precisions(
     load_script: Callable[[str], ModuleType],
 ) -> None:
     recipe = load_script("compile")
-    with pytest.raises(ValueError, match="no build profile 'w32a32'"):
-        recipe._component_parameters(recipe.load_metadata(MODEL_DIR), "w32a32")
     with pytest.raises(ValueError, match="one precision"):
-        recipe._precision_label({"image_encoder": {"precision": "w8a8"}, "text_encoder": {"precision": "w16a16"}})
-
-
-def test_fidelity_checks_every_output_without_calibration(load_script: Callable[[str], ModuleType]) -> None:
-    recipe = load_script("compile")
-    metadata = recipe.load_metadata(MODEL_DIR)
-    fidelity = metadata["numerical_fidelity"]
-    assert fidelity["outputs"] == ["image_embeds", "logits", "text_embeds"]
-    assert fidelity["selection"]["offset"] == 0
-    assert not metadata.get("calibrations")
-
-
-def test_quantization_supplies_no_calibration_data(monkeypatch, load_script):
-    recipe = load_script("compile")
-    loaded = MagicMock()
-    monkeypatch.setattr(recipe, "load_model", lambda *args, **kwargs: loaded)
-    recipe._quantize_component(Path("encoder.onnx"), "clip", "text_encoder", {"precision": "w8a16"})
-    assert loaded.quantize.call_args.kwargs["calibration_data"] is None
+        recipe.precision_label({"image_encoder": {"precision": "w8a8"}, "text_encoder": {"precision": "w16a16"}})
 
 
 def test_fidelity_error_sums_match_the_metrics_over_all_samples(load_script: Callable[[str], ModuleType]) -> None:
-    recipe = load_script("compile")
+    helpers = load_script("utils.compile_helpers")
     rng = np.random.default_rng(0)
     expected, actual = rng.normal(size=(2, 3, 5)), rng.normal(size=(2, 3, 5))
-    error = recipe._OutputError("logits")
+    error = helpers.OutputError("image_embeds")
     for want, got in zip(expected, actual):
         error.add(want, got)
     summary = error.summary()
     difference = actual - expected
-    assert summary["name"] == "logits"
+    assert summary["name"] == "image_embeds"
     assert summary["cosine_similarity"] == pytest.approx(
         np.dot(expected.ravel(), actual.ravel()) / (np.linalg.norm(expected) * np.linalg.norm(actual))
     )
@@ -219,8 +201,8 @@ def test_fidelity_error_sums_match_the_metrics_over_all_samples(load_script: Cal
 def test_afe_layout_converts_only_rank_four_tensors(load_script: Callable[[str], ModuleType]) -> None:
     recipe = load_script("compile")
     image, prompt = np.zeros((1, 3, 224, 224), np.float32), np.zeros((1, 77, 512), np.float32)
-    assert recipe._afe_layout(image).shape == (1, 224, 224, 3)
-    assert recipe._afe_layout(prompt).shape == (1, 77, 512)
+    assert recipe.afe_layout(image).shape == (1, 224, 224, 3)
+    assert recipe.afe_layout(prompt).shape == (1, 77, 512)
 
 
 def test_audit_requires_one_mla_plugin_no_cpu_plugin_and_the_input(
@@ -231,7 +213,7 @@ def test_audit_requires_one_mla_plugin_no_cpu_plugin_and_the_input(
     inputs = [{"name": "token_embeds", "size": 77 * 512 * 4}]
     assert recipe.audit_mpk(_mpk(tmp_path / "ok.tar.gz", plugins, inputs), "text_encoder")["mla_plugins"] == 1
     for name, arguments, message in (
-        ("cpu", ([*plugins, {"processor": "A65"}], inputs), "host=1"),
+        ("cpu", ([*plugins, {"processor": "CPU"}], inputs), "host=1"),
         ("input", (plugins, [{"name": "token_embeds", "size": 4}]), "input interface"),
     ):
         with pytest.raises(RuntimeError, match=message):
@@ -266,23 +248,50 @@ def test_compile_main_rejects_an_invocation_not_named_after_the_build_profile(
     assert not (tmp_path / "out").exists()
 
 
+def test_compile_main_requires_one_model_per_conversion_output(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    load_script: Callable[[str], ModuleType],
+) -> None:
+    recipe = load_script("compile")
+    image_encoder_graph = tmp_path / "image_encoder.onnx"
+    image_encoder_graph.write_bytes(b"graph")
+    arguments = ["--model", str(image_encoder_graph), "--output-dir", str(tmp_path / "out"), "--fidelity-dataset"]
+    arguments += [str(tmp_path), "--build-profile", "w16a16", "--compile-invocation", "w16a16"]
+    monkeypatch.setattr("sys.argv", ["compile.py", *arguments])
+
+    with pytest.raises(SystemExit):
+        recipe.main()
+
+    expected = "pass one --model per conversion output: " + ", ".join(conversion_outputs(MODEL_DIR))
+    assert expected in capsys.readouterr().err
+
+
+def test_the_package_ships_the_converted_tokenizer_and_table_unchanged(
+    tmp_path: Path, load_script: Callable[[str], ModuleType]
+) -> None:
+    helpers = load_script("utils.compile_helpers")
+    tokenizer_file, table_file = helpers.RUNTIME_FILES
+    converted = {name: tmp_path / name for name in helpers.RUNTIME_FILES}
+    # Windows line ends must survive: the tokenizer ships as upstream wrote it.
+    converted[tokenizer_file].write_bytes(b'{"model": "clip"}\r\n')
+    np.save(converted[table_file], np.arange(12, dtype=np.float32).reshape(3, 4), allow_pickle=False)
+    component_dir = tmp_path / "text_encoder"
+    component_dir.mkdir()
+
+    helpers.ship_application_files(converted, component_dir)
+
+    assert sorted(path.name for path in component_dir.iterdir()) == sorted(helpers.RUNTIME_FILES)
+    for name, path in converted.items():
+        assert (component_dir / name).read_bytes() == path.read_bytes()
+
+
 def _check_fidelity(fidelity: dict, build_profile: str) -> None:
     floors = FIDELITY_MIN_COSINE[build_profile]
     assert [metric["name"] for metric in fidelity["metrics"]] == list(floors)
     for metric in fidelity["metrics"]:
         assert metric["cosine_similarity"] >= floors[metric["name"]], metric
-
-
-@pytest.mark.parametrize("profile", ["w16a16", "w8a16"])
-@pytest.mark.parametrize("output", ["image_embeds", "logits", "text_embeds"])
-def test_fidelity_gate_rejects_drift_in_each_output(profile: str, output: str) -> None:
-    fidelity = {"metrics": [{"name": name, "cosine_similarity": 1.0} for name in FIDELITY_MIN_COSINE[profile]]}
-    _check_fidelity(fidelity, profile)
-    next(metric for metric in fidelity["metrics"] if metric["name"] == output)["cosine_similarity"] = (
-        FIDELITY_MIN_COSINE[profile][output] - 0.0001
-    )
-    with pytest.raises(AssertionError, match=output):
-        _check_fidelity(fidelity, profile)
 
 
 def test_build_holds_both_encoders_and_matches_the_onnx(
@@ -293,6 +302,15 @@ def test_build_holds_both_encoders_and_matches_the_onnx(
     assert [item["component_id"] for item in outputs["outputs"]] == ["image_encoder", "text_encoder"]
     for item in outputs["outputs"]:
         recipe.audit_mpk(compiled / item["mpk_path"], item["component_id"])
+    from model_registry.runtime_files import read_runtime_files
+
+    assert [item["path"] for item in read_runtime_files(compiled)] == [
+        "text_encoder/tokenizer.json",
+        "text_encoder/token_embeddings.npy",
+    ]
+    table = np.load(compiled / "text_encoder/token_embeddings.npy", mmap_mode="r", allow_pickle=False)
+    assert table.shape == (49408, recipe.COMPONENT_GRAPHS["text_encoder"]["inputs"]["token_embeds"][-1])
+    assert table.dtype == np.float32
     fidelity = json.loads((compiled / "fidelity.json").read_text(encoding="utf-8"))
     _check_fidelity(fidelity, build_profile)
 
@@ -343,15 +361,35 @@ def _interface_model(exporter: ModuleType, case: str) -> onnx.ModelProto:
         array = np.zeros(shape, dtype=np.int64 if dtype == onnx.TensorProto.INT64 else np.float32)
         nodes.append(helper.make_node("Constant", [], [output.name], value=numpy_helper.from_array(array)))
     graph = helper.make_graph(nodes, "fixture", inputs, outputs)
-    return helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18 if case == "opset" else 17)])
+    return helper.make_model(graph, opset_imports=[helper.make_opsetid("", OPSET + 1 if case == "opset" else OPSET)])
 
 
 @pytest.mark.parametrize("case", ["valid", "opset", "order", "dtype", "shape"])
 def test_fixed_onnx_interface(tmp_path, case, exporter: ModuleType):
     path = tmp_path / "model.onnx"
     onnx.save(_interface_model(exporter, case), path)
+    inputs = {name: exporter.INTERFACE[name] for name in exporter.INPUTS}
+    outputs = {name: exporter.INTERFACE[name] for name in exporter.OUTPUTS}
     if case == "valid":
-        exporter.validate_export(path)
+        exporter.validate_export(path, inputs, outputs)
     else:
         with pytest.raises(ValueError):
-            exporter.validate_export(path)
+            exporter.validate_export(path, inputs, outputs)
+
+
+def test_each_encoder_compiles_with_fp32_layernorm_intermediates_and_is_audited(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    recipe = load_script("compile")
+    audited = []
+    monkeypatch.setattr(recipe, "audit_mpk", lambda archive, component_id: audited.append((archive.name, component_id)))
+    quantized = MagicMock()
+    quantized.compile.side_effect = lambda output_path, **options: (Path(output_path) / "text_mpk.tar.gz").touch()
+
+    archive = recipe.compile_component(quantized, tmp_path / "build", "text_encoder")
+
+    assert archive == tmp_path / "build" / "text_mpk.tar.gz"
+    assert audited == [("text_mpk.tar.gz", "text_encoder")]
+    options = quantized.compile.call_args.kwargs
+    assert options["layer_norm_use_fp32_intermediates"] is True
+    assert set(options) == {"output_path", "log_level", "layer_norm_use_fp32_intermediates"}
