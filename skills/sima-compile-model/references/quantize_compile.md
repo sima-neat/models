@@ -104,3 +104,16 @@ export SIMA_MLA_SIM_PARALLEL=<lower-thread-count>
 
 Lower values reduce peak memory but can increase compilation time. Do not
 prescribe `1` by default.
+
+`AssertionError: Overlap in L1 detected`, followed by `Failed to generate mpk
+json file`, is not a lack of host memory, so fewer threads do not address it.
+The compiler failed to place the tensors of a W8A16 component with large
+feature maps in the MLA's memory. Models has seen it in two places:
+
+- the Faster R-CNN ResNet-50 FPN v2 backbone at 800×1344, with Model Compiler
+  3.0.1.0
+- the decoders of the RF-DETR segmentation models
+
+Compile that component as W8A8 or W16A16 instead. The RF-DETR decoders compile
+in W16A16, and in W8A8 with some regions in BF16. Whether a smaller input avoids
+the error is untested.
