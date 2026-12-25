@@ -21,8 +21,20 @@ OPTIONAL_SECTION = "Between the components"
 # The model page shows the rest: metrics, benchmarks, variants, versions, license, and source links.
 MAX_README_WORDS = 400
 BANNED_TERMS = (
-    "MPK", "A65", "MLA", "AFE", "ELF", "tessellation", "mAP", "AP50", "FPS",
-    "latency", "benchmark", "sima-cli", "model-registry", "Vulcan",
+    "MPK",
+    "A65",
+    "MLA",
+    "AFE",
+    "ELF",
+    "tessellation",
+    "mAP",
+    "AP50",
+    "FPS",
+    "latency",
+    "benchmark",
+    "sima-cli",
+    "model-registry",
+    "Vulcan",
 )
 BUILDING_APPLICATIONS = (
     "Run the package with the [Neat Model API]"
@@ -54,22 +66,35 @@ _OVERVIEW_FORBIDDEN_RE = re.compile(
     r"^(?: {0,3}\[[^]\n]+\]:|\s*(?:[-*+](?:\s+|$)|\d+[.)](?:\s+|$)|```|~~~|#|>\s?|\||!\[))"
 )
 _IMAGE_TOKEN_RE = re.compile(r"(?<!\\)(?:\\\\)*!\[[^]\n]*\]")
-_INLINE_HTML_RE = re.compile(
-    r"(?<!\\)(?:\\\\)*(?:<!--|<\?|<![A-Z]|<!\[CDATA\[|</?[A-Za-z][A-Za-z0-9-]*(?:\s|/?>))"
-)
+_INLINE_HTML_RE = re.compile(r"(?<!\\)(?:\\\\)*(?:<!--|<\?|<![A-Z]|<!\[CDATA\[|</?[A-Za-z][A-Za-z0-9-]*(?:\s|/?>))")
 _INLINE_HTML_HEADING_RE = re.compile(r"(?<!\\)(?:\\\\)*</?h[1-6](?:[ \t]|/?>)", re.IGNORECASE)
 # A lowercase term also matches its capitalized and inflected forms; an acronym matches only itself or its plural.
 _LAYOUT_RE = re.compile(r"[|:-]+|#+")
 _NEAT_RE = re.compile(r"\bNeat\b")
-_BANNED_TERM_RE = re.compile("|".join(
-    rf"(?<![\w-])(?i:{re.escape(term)})" if term.islower() else rf"(?<![\w-]){re.escape(term)}s?(?![\w-])"
-    for term in BANNED_TERMS
-))
+_BANNED_TERM_RE = re.compile(
+    "|".join(
+        rf"(?<![\w-])(?i:{re.escape(term)})" if term.islower() else rf"(?<![\w-]){re.escape(term)}s?(?![\w-])"
+        for term in BANNED_TERMS
+    )
+)
 
 _PNG_CHANNELS = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
 _PNG_DEPTHS = {0: {1, 2, 4, 8, 16}, 2: {8, 16}, 3: {1, 2, 4, 8}, 4: {8, 16}, 6: {8, 16}}
-_ADAM7_PASSES = ((0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4),
-                 (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2))
+_ADAM7_PASSES = ((0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2))
+
+
+def example_apps(models: dict[str, dict[str, Any]]) -> dict[str, str]:
+    """Each model's example application page, keyed by model ID, for the model browser."""
+    return {model_id: model["example_app"] for model_id, model in sorted(models.items()) if "example_app" in model}
+
+
+def paper_links(models: dict[str, dict[str, Any]]) -> dict[str, str]:
+    """Each model's official research paper, keyed by model ID, for the model browser."""
+    return {
+        model_id: model["upstream"]["paper_url"]
+        for model_id, model in sorted(models.items())
+        if "paper_url" in model["upstream"]
+    }
 
 
 def _png_pass_dimensions(width: int, height: int, interlace: int) -> list[tuple[int, int]]:
@@ -108,7 +133,7 @@ def _validate_indexed_pixels(
         previous = bytearray(row_bytes)
         for _ in range(pass_height):
             filter_type = decoded[offset]
-            filtered = decoded[offset + 1:offset + 1 + row_bytes]
+            filtered = decoded[offset + 1 : offset + 1 + row_bytes]
             reconstructed = bytearray(row_bytes)
             for index, value in enumerate(filtered):
                 left = reconstructed[index - 1] if index else 0
@@ -133,14 +158,23 @@ def _valid_png_time(payload: bytes) -> bool:
     leap = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
     month_days = (31, 29 if leap else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
     return (
-        year > 0 and 1 <= month <= 12 and 1 <= day <= month_days[month - 1]
-        and hour <= 23 and minute <= 59 and second <= 60
+        year > 0
+        and 1 <= month <= 12
+        and 1 <= day <= month_days[month - 1]
+        and hour <= 23
+        and minute <= 59
+        and second <= 60
     )
 
 
 def _validate_ancillary_chunks(
-    chunks: list[tuple[bytes, bytes]], color_type: int, depth: int,
-    idat_index: int, palette_index: int | None, palette_entries: int, hero: Path,
+    chunks: list[tuple[bytes, bytes]],
+    color_type: int,
+    depth: int,
+    idat_index: int,
+    palette_index: int | None,
+    palette_entries: int,
+    hero: Path,
 ) -> None:
     ancillary = [(index, kind, data) for index, (kind, data) in enumerate(chunks) if kind[0] & 0x20]
     unsupported = [kind for _, kind, _ in ancillary if kind not in {b"tIME", b"tRNS"}]
@@ -157,7 +191,8 @@ def _validate_ancillary_chunks(
         return
     transparency_index, payload = transparency
     if (
-        transparency_index > idat_index or color_type not in {0, 2, 3}
+        transparency_index > idat_index
+        or color_type not in {0, 2, 3}
         or (palette_index is not None and palette_index > transparency_index)
     ):
         raise ValidationError(f"model hero image contains an invalid PNG transparency chunk: {hero}")
@@ -166,12 +201,11 @@ def _validate_ancillary_chunks(
         valid = len(payload) == 2 and struct.unpack(">H", payload)[0] <= maximum_sample
     elif color_type == 2:
         valid = len(payload) == 6 and all(
-            struct.unpack(">H", payload[index:index + 2])[0] <= maximum_sample for index in range(0, 6, 2)
+            struct.unpack(">H", payload[index : index + 2])[0] <= maximum_sample for index in range(0, 6, 2)
         )
     else:
         valid = (
-            palette_index is not None and palette_index < transparency_index
-            and 1 <= len(payload) <= palette_entries
+            palette_index is not None and palette_index < transparency_index and 1 <= len(payload) <= palette_entries
         )
     if not valid:
         raise ValidationError(f"model hero image contains an invalid PNG transparency chunk: {hero}")
@@ -185,19 +219,15 @@ def _validate_png(payload: bytes, hero: Path) -> tuple[int, int]:
     while offset < len(payload):
         if len(payload) - offset < 12:
             raise ValidationError(f"model hero image contains a truncated PNG chunk: {hero}")
-        length = struct.unpack(">I", payload[offset:offset + 4])[0]
+        length = struct.unpack(">I", payload[offset : offset + 4])[0]
         end = offset + 12 + length
         if end > len(payload):
             raise ValidationError(f"model hero image contains a truncated PNG chunk: {hero}")
-        kind = payload[offset + 4:offset + 8]
-        if (
-            len(kind) != 4
-            or not all(65 <= byte <= 90 or 97 <= byte <= 122 for byte in kind)
-            or not 65 <= kind[2] <= 90
-        ):
+        kind = payload[offset + 4 : offset + 8]
+        if len(kind) != 4 or not all(65 <= byte <= 90 or 97 <= byte <= 122 for byte in kind) or not 65 <= kind[2] <= 90:
             raise ValidationError(f"model hero image has an invalid PNG structure: {hero}")
-        data = payload[offset + 8:offset + 8 + length]
-        checksum = struct.unpack(">I", payload[offset + 8 + length:end])[0]
+        data = payload[offset + 8 : offset + 8 + length]
+        checksum = struct.unpack(">I", payload[offset + 8 + length : end])[0]
         if zlib.crc32(kind + data) & 0xFFFFFFFF != checksum:
             raise ValidationError(f"model hero image contains an invalid PNG checksum: {hero}")
         chunks.append((kind, data))
@@ -215,12 +245,13 @@ def _validate_png(payload: bytes, hero: Path) -> tuple[int, int]:
         raise ValidationError(f"model hero image has an invalid PNG structure: {hero}")
     width, height, depth, color_type, compression, filtering, interlace = struct.unpack(">IIBBBBB", ihdr)
     if (width, height) != (HERO_WIDTH, HERO_HEIGHT):
-        raise ValidationError(
-            f"model hero image must be {HERO_WIDTH}x{HERO_HEIGHT}, found {width}x{height}: {hero}"
-        )
+        raise ValidationError(f"model hero image must be {HERO_WIDTH}x{HERO_HEIGHT}, found {width}x{height}: {hero}")
     if (
-        color_type not in _PNG_DEPTHS or depth not in _PNG_DEPTHS[color_type]
-        or compression != 0 or filtering != 0 or interlace not in {0, 1}
+        color_type not in _PNG_DEPTHS
+        or depth not in _PNG_DEPTHS[color_type]
+        or compression != 0
+        or filtering != 0
+        or interlace not in {0, 1}
     ):
         raise ValidationError(f"model hero image uses an unsupported PNG format: {hero}")
     idat_indexes = [index for index, (kind, _) in enumerate(chunks) if kind == b"IDAT"]
@@ -235,12 +266,17 @@ def _validate_png(payload: bytes, hero: Path) -> tuple[int, int]:
         or (color_type == 3 and not palette_indexes)
         or (color_type in {0, 4} and palette_indexes)
         or (palette_indexes and (not palette or len(palette) % 3 != 0 or palette_entries > 256))
-        or (color_type == 3 and palette_entries > 2 ** depth)
+        or (color_type == 3 and palette_entries > 2**depth)
     ):
         raise ValidationError(f"model hero image has an invalid PNG palette: {hero}")
     _validate_ancillary_chunks(
-        chunks, color_type, depth, idat_indexes[0],
-        palette_indexes[0] if palette_indexes else None, palette_entries, hero,
+        chunks,
+        color_type,
+        depth,
+        idat_indexes[0],
+        palette_indexes[0] if palette_indexes else None,
+        palette_entries,
+        hero,
     )
     compressed = b"".join(chunks[index][1] for index in idat_indexes)
     scanline_lengths = _png_scanline_lengths(width, height, _PNG_CHANNELS[color_type] * depth, interlace)
@@ -271,8 +307,10 @@ def _is_markdown_table(lines: list[str]) -> bool:
             continue
         headers = line.strip().strip("|").split("|")
         divider = lines[index + 1].strip().strip("|").split("|")
-        if len(headers) > 1 and len(divider) == len(headers) and all(
-            re.fullmatch(r":?-{3,}:?", cell.strip()) for cell in divider
+        if (
+            len(headers) > 1
+            and len(divider) == len(headers)
+            and all(re.fullmatch(r":?-{3,}:?", cell.strip()) for cell in divider)
         ):
             return True
     return False
@@ -302,7 +340,7 @@ def _strip_markdown_containers(line: str) -> tuple[str, bool]:
     while True:
         if match := re.match(r"^ {0,3}>[ \t]?", line):
             nested = True
-            line = line[match.end():]
+            line = line[match.end() :]
             continue
         if match := _LIST_ITEM_RE.match(line):
             nested = True
@@ -312,10 +350,10 @@ def _strip_markdown_containers(line: str) -> tuple[str, bool]:
 
 
 def _list_item_content(line: str, match: re.Match[str]) -> tuple[str, int]:
-    marker_width = _column_width(line[:match.start(2)])
-    padding_width = _column_width(line[:match.end()]) - marker_width
+    marker_width = _column_width(line[: match.start(2)])
+    padding_width = _column_width(line[: match.end()]) - marker_width
     effective_padding = padding_width if 1 <= padding_width <= 4 else 1
-    content = " " * max(0, padding_width - effective_padding) + line[match.end():]
+    content = " " * max(0, padding_width - effective_padding) + line[match.end() :]
     return content, marker_width + effective_padding
 
 
@@ -324,7 +362,7 @@ def _markdown_container_stack(line: str) -> tuple[str, list[tuple[str, int]]]:
     while True:
         if match := re.match(r"^ {0,3}>[ \t]?", line):
             containers.append(("blockquote", 0))
-            line = line[match.end():]
+            line = line[match.end() :]
             continue
         if match := _LIST_ITEM_RE.match(line):
             line, indent = _list_item_content(line, match)
@@ -339,7 +377,7 @@ def _strip_expected_containers(line: str, containers: list[tuple[str, int]]) -> 
     for kind, indent in containers:
         if kind == "blockquote":
             if match := re.match(r"^ {0,3}>[ \t]?", line):
-                line = line[match.end():]
+                line = line[match.end() :]
             else:
                 return line, False
         elif _leading_columns(line) < indent:
@@ -357,7 +395,7 @@ def _column_width(text: str) -> int:
 
 
 def _leading_columns(line: str) -> int:
-    return _column_width(line[:len(line) - len(line.lstrip(" \t"))])
+    return _column_width(line[: len(line) - len(line.lstrip(" \t"))])
 
 
 def _strip_columns(line: str, columns: int) -> str:
@@ -382,14 +420,13 @@ def _markdown_h2_sections(lines: list[str]) -> tuple[list[tuple[int, str]], bool
     list_indents: list[int] = []
     for index, line in enumerate(lines):
         if fence_character is not None:
-            outer_matches = (
-                not line.strip() or not fence_outer_indent or _leading_columns(line) >= fence_outer_indent
-            )
+            outer_matches = not line.strip() or not fence_outer_indent or _leading_columns(line) >= fence_outer_indent
             container_line = _strip_columns(line, fence_outer_indent) if fence_outer_indent and outer_matches else line
             markdown_line, containers_match = _strip_expected_containers(container_line, fence_containers)
             if outer_matches and containers_match:
                 if re.fullmatch(
-                    rf" {{0,3}}{re.escape(fence_character)}{{{fence_length},}}[ \t]*", markdown_line,
+                    rf" {{0,3}}{re.escape(fence_character)}{{{fence_length},}}[ \t]*",
+                    markdown_line,
                 ):
                     fence_character = None
                 previous_paragraph_context = None
@@ -427,7 +464,8 @@ def _markdown_h2_sections(lines: list[str]) -> tuple[list[tuple[int, str]], bool
                 previous_paragraph_context = None
                 continue
         if (
-            _RAW_HTML_BLOCK_RE.match(markdown_line) and not _AUTOLINK_RE.fullmatch(markdown_line)
+            _RAW_HTML_BLOCK_RE.match(markdown_line)
+            and not _AUTOLINK_RE.fullmatch(markdown_line)
             or current_section != "Overview"
             and not _is_indented_code(markdown_line)
             and _INLINE_HTML_HEADING_RE.search(markdown_line)
@@ -435,9 +473,7 @@ def _markdown_h2_sections(lines: list[str]) -> tuple[list[tuple[int, str]], bool
             has_invalid_heading = True
             previous_paragraph_context = None
             continue
-        if nested and (
-            _ATX_HEADING_RE.fullmatch(nested_line) or _SETEXT_HEADING_RE.fullmatch(nested_line)
-        ):
+        if nested and (_ATX_HEADING_RE.fullmatch(nested_line) or _SETEXT_HEADING_RE.fullmatch(nested_line)):
             has_invalid_heading = True
             previous_paragraph_context = None
             continue
@@ -462,7 +498,8 @@ def _markdown_h2_sections(lines: list[str]) -> tuple[list[tuple[int, str]], bool
         paragraph_line = nested_line if nested else container_line
         stripped = paragraph_line.strip()
         is_paragraph_text = bool(stripped) and not (
-            _is_indented_code(paragraph_line) or _PARAGRAPH_EXCLUDED_RE.match(paragraph_line)
+            _is_indented_code(paragraph_line)
+            or _PARAGRAPH_EXCLUDED_RE.match(paragraph_line)
             or _THEMATIC_BREAK_RE.fullmatch(paragraph_line)
         )
         previous_paragraph_context = paragraph_context if is_paragraph_text else None
@@ -539,8 +576,11 @@ def load_model_documentation(
     hero = _load_hero(model_dir, display_name, repository)
     expected_hero = f"![{hero['alt_text']}]({hero['markdown_path']})"
     valid_preamble = (
-        len(lines) >= 5 and lines[1] == "" and lines[2] == expected_hero
-        and lines[3] == "" and lines[4] == "## Overview"
+        len(lines) >= 5
+        and lines[1] == ""
+        and lines[2] == expected_hero
+        and lines[3] == ""
+        and lines[4] == "## Overview"
     )
     if not valid_preamble:
         raise ValidationError(
@@ -571,8 +611,7 @@ def load_model_documentation(
     overview_lines = overview.splitlines()
     if (
         any(
-            _is_indented_code(line) or _OVERVIEW_FORBIDDEN_RE.match(line)
-            or _IMAGE_TOKEN_RE.search(line)
+            _is_indented_code(line) or _OVERVIEW_FORBIDDEN_RE.match(line) or _IMAGE_TOKEN_RE.search(line)
             for line in overview_lines
         )
         or _INLINE_HTML_RE.search(overview)
@@ -583,13 +622,11 @@ def load_model_documentation(
         raise ValidationError(f"model README Overview must contain prose paragraphs only: {readme}")
 
     # Compare words, so the paragraph may wrap anywhere.
-    building_applications = " ".join("\n".join(lines[sections[-1][0] + 1:]).split())
+    building_applications = " ".join("\n".join(lines[sections[-1][0] + 1 :]).split())
     expected_applications = GENAI_BUILDING_APPLICATIONS if is_genai else BUILDING_APPLICATIONS
     if building_applications != expected_applications:
-        raise ValidationError(
-            f"model README Building applications must be exactly {expected_applications!r}: {readme}"
-        )
-    for number, line in enumerate(lines[:sections[-1][0]], start=1):
+        raise ValidationError(f"model README Building applications must be exactly {expected_applications!r}: {readme}")
+    for number, line in enumerate(lines[: sections[-1][0]], start=1):
         if _NEAT_RE.search(line):
             raise ValidationError(
                 f"model README line {number} names Neat outside Building applications; "
@@ -601,9 +638,7 @@ def load_model_documentation(
                 f"model README line {number} uses {term.group(0)!r}; write it in plain words: {readme}"
             )
     # Heading marks, a table's pipes and its divider row are layout, not words.
-    readme_words = len([
-        word for word in re.findall(r"\S+", "\n".join(lines[4:])) if not _LAYOUT_RE.fullmatch(word)
-    ])
+    readme_words = len([word for word in re.findall(r"\S+", "\n".join(lines[4:])) if not _LAYOUT_RE.fullmatch(word)])
     if readme_words > MAX_README_WORDS:
         raise ValidationError(
             f"model README must contain at most {MAX_README_WORDS} words after the hero, found {readme_words}: {readme}"

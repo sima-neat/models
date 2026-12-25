@@ -21,9 +21,10 @@ const fingerprintedAssets = [
   'app', 'state', 'audience', 'ui', 'metrics', 'api', 'catalog-view', 'compare-view', 'model-view', 'page-parts',
   'performance-section', 'execution-section', 'accuracy-section', 'download-dialog',
   'model-report', 'mla-layer-stats', 'mla-utilization', 'branch-builds', 'downloads', 'markdown', 'accuracy-metrics',
-  'brand', 'styles', 'config', 'portal-shell', 'hero-images', 'environment',
+  'brand', 'styles', 'config', 'portal-shell', 'hero-images', 'environment', 'analytics',
 ];
 const stylesheets = ['brand', 'styles'];
+const modules = fingerprintedAssets.filter((asset) => !stylesheets.includes(asset) && asset !== 'config');
 function gitMetadata(args) {
   try { return execFileSync('git', args, {cwd: repository, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore']}).trim(); }
   catch { return null; } // Source archives may have CI metadata but no Git directory.
@@ -57,13 +58,21 @@ browserHtml = browserHtml
   .replace('href="brand.css"', `href="brand.${revision}.css"`)
   .replace('href="styles.css"', `href="styles.${revision}.css"`)
   .replace('src="config.js"', `src="${configFile}"`)
-  .replace('src="app.js"', `src="app.${revision}.js"`);
+  .replace('src="app.js"', `src="app.${revision}.js"`)
+  .replace('</head>', `${modules.map((asset) => `  <link rel="modulepreload" href="${asset}.${revision}.js">`).join('\n')}\n</head>`);
+if (config.deploymentEnvironment === 'production') {
+  // Search engines and link previews read hidden HTML, so the staging notice would describe the official page.
+  const releaseNotice = /\s*<aside id="release-notice"[\s\S]*?<\/aside>/;
+  if (!releaseNotice.test(browserHtml)) {
+    throw new Error('index.html no longer holds <aside id="release-notice">; update the production step in assemble-portal.mjs');
+  }
+  browserHtml = browserHtml.replace(releaseNotice, '');
+}
 writeFileSync(join(output, 'index.html'), browserHtml);
 
-// Repository data the page reads beside the registry API. api.js fetches each file by its unfingerprinted
-// name: the order each multi-component model runs in, the scores each source model's authors published, and
-// the variants the customer view hides for low accuracy, all built from each model's folder by the registry
-// tooling, and the browser's licenses.json, shipped as authored.
+// api.js requests these files by their original names. The registry exports component order,
+// measured baselines, dataset names, example applications and paper links. The browser supplies
+// licenses.json.
 const apiModule = join(output, `api.${revision}.js`);
 let apiSource = readFileSync(apiModule, 'utf8');
 function shipModelData(name, write) {
@@ -75,7 +84,7 @@ function shipModelData(name, write) {
   }
   apiSource = apiSource.replace(`"${url}"`, `"./${file}"`);
 }
-for (const name of ['component-pipelines', 'reference-metrics', 'low-accuracy-variants']) {
+for (const name of ['component-pipelines', 'reference-metrics', 'dataset-names', 'example-apps', 'paper-links']) {
   shipModelData(name, (file) => execFileSync(process.env.PYTHON || 'python3', [
     '-m', 'model_registry', name, '--repository', repository, '--output', file,
   ], {env: {...process.env, PYTHONPATH: join(repository, 'tools')}, stdio: 'inherit'}));
@@ -83,7 +92,6 @@ for (const name of ['component-pipelines', 'reference-metrics', 'low-accuracy-va
 shipModelData('licenses', (file) => cpSync(join(browser, 'licenses.json'), file));
 writeFileSync(apiModule, apiSource);
 
-const modules = fingerprintedAssets.filter((asset) => !stylesheets.includes(asset) && asset !== 'config');
 const relativeImport = /(["'])(\.\.?\/[^"'\s]*\.js)\1/g;
 for (const asset of modules) {
   const path = join(output, `${asset}.${revision}.js`);

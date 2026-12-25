@@ -1,24 +1,43 @@
-"""Publish RAFT-Stereo's pinned realtime checkpoint as the weights.pth that surgery.py builds the network from.
+"""Export RAFT-Stereo realtime with surgery.py and verify disparity parity against the iterative model.
 
-Conversion only changes the file format: princeton-vl saved raftstereo-realtime.pth from a DataParallel wrapper, so
-every tensor is named under module.; the conversion drops that prefix, and surgery.py rebuilds and exports the network
-for the MLA at compile time.
+See docs/getting-started.md for setup and commands.
 """
 
 from __future__ import annotations
 
-import argparse
+import shutil
+import tempfile
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from model_registry.conversion import conversion_outputs
-from model_registry.fetch import Fetcher
-from model_registry.model import load_model as load_metadata
+import numpy as np
+from model_utils.convert import fetch_source, parse_arguments
+from model_utils.onnx_graph import open_session
+from scene_flow import HEIGHT, INPUT, MEAN, STD, WIDTH
+from surgery import ITERATIONS, LEVELS, OUTPUT, PAD, RADIUS, load_network, prepare_model
+from utils.convert_helpers import compare_disparity, normalize, stereo_pair
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
 CHECKPOINT = "raftstereo-realtime.pth"
-WRAPPER = "module."
+SEEDS = range(123, 126)
+# The rewrites reorder float sums, which 7 iterations compound. On Scene Flow pairs the export differs from upstream
+# by under 0.002 px.
+TOLERANCE_PIXELS = 0.01
+
+
+def convert(checkpoint: Path, output_dir: Path) -> Path:
+    output_dir.mkdir(parents=True, exist_ok=False)
+    output_graph = output_dir / "model.onnx"
+    with tempfile.TemporaryDirectory(prefix="raft_stereo_realtime-") as temporary:
+        graph = prepare_model(checkpoint, Path(temporary))
+        parity_errors = compare_with_upstream(checkpoint, graph)
+        shutil.move(graph, output_graph)
+    print(
+        f"Seeded stereo-pair iterative/ONNX disparity check passed with seeds {SEEDS.start}-{SEEDS.stop - 1} "
+        f"(max {max(parity_errors):.1e} px): {output_graph}"
+    )
+    return output_graph
 
 
 def validate_source(source: dict[str, Any]) -> None:
@@ -27,37 +46,75 @@ def validate_source(source: dict[str, Any]) -> None:
         raise ValueError(f"Expected the checkpoint file {CHECKPOINT}, model.yaml declares {declared}")
 
 
-def unwrap(state: dict[str, Any]) -> dict[str, Any]:
-    """The network's state dict under its own module names, from the DataParallel checkpoint's."""
-    wrapped = [name for name in state if not name.startswith(WRAPPER)]
-    if not state or wrapped:
-        raise ValueError(f"Expected every tensor of {CHECKPOINT} under {WRAPPER!r}; found {wrapped[:3]}")
-    return {name.removeprefix(WRAPPER): value for name, value in state.items()}
+def reference(model: Any, left: Any, right: Any) -> Any:
+    """Upstream iterative forward for the realtime model on [1, 3, H, W] images in [0, 255]."""
+    import torch
+    import torch.nn.functional as F
+
+    images = torch.cat([2 * (left / 255) - 1, 2 * (right / 255) - 1], 0)
+    features = model.cnet.features(images)
+    net, inp = model.context(features[:1])
+    fmap1, fmap2 = model.conv2(features).split(1, 0)
+    _, depth, height, width = fmap1.shape
+    corr = torch.einsum("aijk,aijh->ajkh", fmap1, fmap2).reshape(height * width, 1, 1, width) / depth**0.5
+    pyramid = [corr]
+    for _ in range(LEVELS - 1):
+        pyramid.append(F.avg_pool2d(pyramid[-1], [1, 2], stride=[1, 2]))
+    x = torch.arange(width, dtype=torch.float32).repeat(height, 1)
+    coords = x.clone()
+    offsets = torch.linspace(-RADIUS, RADIUS, 2 * RADIUS + 1).view(2 * RADIUS + 1, 1)
+    for _ in range(ITERATIONS):
+        samples = []
+        for level, volume in enumerate(pyramid):
+            columns = volume.shape[-1]
+            sample_x = offsets + coords.reshape(height * width, 1, 1, 1) / 2**level
+            grid = torch.cat([2 * sample_x / (columns - 1) - 1, torch.zeros_like(sample_x)], -1)
+            samples.append(F.grid_sample(volume, grid, align_corners=True).view(1, height, width, -1))
+        corr_features = torch.cat(samples, -1).permute(0, 3, 1, 2)
+        flow = (coords - x)[None, None]
+        net = model.update_block.slow(net, inp)
+        net, mask, delta = model.update_block(net, inp, corr_features, torch.cat([flow, torch.zeros_like(flow)], 1))
+        coords = coords + delta[0, 0]
+    flow = (coords - x)[None, None]
+    mask = torch.softmax(mask.view(1, 1, 9, 8, 8, height, width), 2)
+    neighbours = F.unfold(8 * flow, [3, 3], padding=1).view(1, 1, 9, 1, 1, height, width)
+    up = torch.sum(mask * neighbours, 2).permute(0, 1, 4, 2, 5, 3).reshape(1, 1, 8 * height, 8 * width)
+    return -up
 
 
-def convert(checkpoint: Path, output_dir: Path) -> Path:
+def run_upstream(model: Any, left: np.ndarray, right: np.ndarray) -> np.ndarray:
+    """Run upstream's evaluation of one pair of HWC RGB views: each view padded with replication to 544 rows, the
+    disparity's padded rows dropped."""
+    import torch
+    import torch.nn.functional as F
+
+    def padded(image: np.ndarray) -> torch.Tensor:
+        return F.pad(torch.from_numpy(image.transpose(2, 0, 1).copy())[None], (0, 0, PAD, PAD), mode="replicate")
+
+    with torch.inference_mode():
+        return reference(model, padded(left), padded(right))[:, :, PAD : PAD + HEIGHT].numpy()
+
+
+def compare_with_upstream(checkpoint: Path, graph: Path) -> list[float]:
+    """Compare the exported graph against the iterative network on seeded pairs and return max pixel errors."""
     import torch
 
-    output_dir.mkdir(parents=True, exist_ok=False)
-    (weights,) = conversion_outputs(MODEL_DIR)
-    output = output_dir / weights
-    torch.save(unwrap(torch.load(checkpoint, map_location="cpu", weights_only=True)), output)
-    print(f"Wrote {output}")
-    return output
+    torch.set_num_threads(4)
+    model = load_network(checkpoint)
+    session = open_session(graph)
+    differences = []
+    for seed in SEEDS:
+        left, right = stereo_pair(seed, HEIGHT, WIDTH)
+        expected = run_upstream(model, left, right)
+        actual = session.run([OUTPUT], {INPUT: normalize(left, right, MEAN, STD)})[0]
+        differences.append(compare_disparity(expected, actual, TOLERANCE_PIXELS))
+    return differences
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--conversion", default="default", help="conversion entry in model.yaml")
-    parser.add_argument("--output-dir", type=Path, required=True)
-    args = parser.parse_args()
-    conversions = load_metadata(MODEL_DIR).get("conversion", {})
-    if args.conversion not in conversions:
-        parser.error(f"unknown conversion {args.conversion!r}; model.yaml declares: {', '.join(sorted(conversions))}")
-    source = conversions[args.conversion]["source"]
+    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
     validate_source(source)
-    path, *_ = Fetcher().fetch_source(source)
-    convert(path, args.output_dir.resolve())
+    convert(fetch_source(source), output_dir)
 
 
 if __name__ == "__main__":

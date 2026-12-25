@@ -51,9 +51,16 @@ for command in validate validate-models fetch fetch-calibration fetch-fidelity-d
   }
 done
 # Promotion (including --target-branch main) remains CI-only in the full tooling.
-for command in promotion package conversion-entrypoint publish-conversion publish publish-candidate publish-branch-deployment publish-report publish-catalog stage-registry-build benchmark-job; do
+for command in promotion package conversion-entrypoint publish-conversion publish publish-candidate publish-branch-deployment publish-report publish-catalog stage-registry-build download-build benchmark-job check-main-merge plan-stages; do
   if "${MODEL_REGISTRY_BIN}" "${command}" --help >/dev/null 2>&1; then
     echo "Installed author CLI unexpectedly exposes CI command: ${command}" >&2
+    exit 1
+  fi
+done
+authorize_help="$("${MODEL_REGISTRY_BIN}" authorize-runner-matrix --help)"
+for option in --github-output --github-summary; do
+  if grep -q -- "${option}" <<< "${authorize_help}"; then
+    echo "Installed author CLI unexpectedly exposes CI option on authorize-runner-matrix: ${option}" >&2
     exit 1
   fi
 done

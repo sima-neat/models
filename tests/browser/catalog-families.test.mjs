@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {beforeEach, test} from 'node:test';
 
 const elements = new Map();
@@ -15,7 +16,7 @@ globalThis.document = {
   },
 };
 const {state} = await import('../../artifact-browser/state.js');
-const {groupModelFamilies, familyOverview, renderRuns} = await import('../../artifact-browser/catalog-view.js');
+const {groupModelFamilies, familyOverview, renderRuns, tablePerformance} = await import('../../artifact-browser/catalog-view.js');
 
 const hero = (id) => ({run_id: id, hero: {artifact_name: 'hero', artifact_sha256: 'a'.repeat(64)}});
 const model = (id, family, name, tasks = ['detection'], compiler = '1') => ({
@@ -134,4 +135,43 @@ test('a failed taxonomy request keeps models usable without a nonfunctional fami
   elements.get('architecture-filter').disabled = false;
   state.taxonomy = null;
   assert.equal(familyOverview(), false);
+});
+
+test('a generative table row shows the smallest text bucket, one image, or the range across datasets', () => {
+  const report = JSON.parse(readFileSync(new URL('../../artifact-browser/fixtures/genai-model-report.json', import.meta.url), 'utf8'));
+  const row = (workloads, task) => tablePerformance(
+    {report: {...report, generation: {...report.generation, workloads}}}, task)
+    .replace(/<[^>]+>/g, '|');
+  const buckets = report.generation.workloads;
+  assert.equal(row(buckets, 'text_generation'), '||TPS: 74.3||TTFT: 43.3 ms||Input Tokens: 128||');
+  assert.equal(row(buckets, 'visual_question_answering'), '||TPS: 73.5||TTFT: 132.3 ms||Input Image: 448 × 448||');
+  const dataset = (name, ttft, rate) => ({id: `dataset_${name}`, kind: 'text_dataset', dataset: {name},
+    metrics: {ttft_ms: {value: ttft}, decode_tps: {value: rate}}});
+  assert.equal(row([dataset('gsm8k', 90, 41.26), dataset('alpacaeval', 60, 38)], 'text_generation'),
+    '||TPS: 38.0–41.3||TTFT: 60.0–90.0 ms||Input: GSM8K, AlpacaEval||');
+  assert.equal(row([], 'text_generation'), '||Not measured||');
+});
+
+// The table names each reading as the model page does, because a model page's latency tile can show another latency.
+const performanceReport = JSON.parse(readFileSync(new URL('../../artifact-browser/fixtures/model-report-performance.json', import.meta.url), 'utf8'));
+const cellText = (html) => html.replace(/<[^>]+>/g, '|').replace(/\|[\s|]*/g, '|');
+
+test('a table row names each pipeline reading it holds', () => {
+  const row = (metrics) => tablePerformance({report: {...performanceReport, metrics}});
+  assert.equal(cellText(row({throughput_fps: 170.5, latency_avg_ms: 14.4})),
+    '|Pipeline throughput:|170.5 inferences/s|Pipeline latency:|14.4 ms|');
+  // A space between the name and the value keeps them one line of text and lets a narrow cell break there.
+  assert.match(row({latency_avg_ms: 14.4}), /<span class="catalog-named"><span>Pipeline latency:<\/span> <span>14\.4 ms<\/span><\/span>/);
+  assert.equal(cellText(row({latency_avg_ms: 14.4})), '|Pipeline latency:|14.4 ms|');
+  assert.equal(cellText(row({})), '|Not measured|');
+});
+
+test('a components row names the readings of each component under its name', () => {
+  const row = (components) => cellText(tablePerformance({report: {...performanceReport, metrics: undefined, scope: 'components',
+    components: Object.fromEntries(Object.entries(components).map(([id, metrics]) => [id, {...performanceReport.components.model, metrics}]))}},
+  'image_text_embedding', Object.keys(components)));
+  assert.equal(row({image_encoder: {latency_avg_ms: 9.3}, text_encoder: {throughput_fps: 464.7, latency_avg_ms: 3.3}}),
+    '|image encoder|Pipeline latency:|9.3 ms|text encoder|Pipeline throughput:|464.7 inferences/s|Pipeline latency:|3.3 ms|');
+  assert.equal(row({encoder: {rtfx: 12.34, latency_avg_ms: 20}, decoder: {}}),
+    '|encoder|RTFx:|12.3|Pipeline latency:|20.0 ms|decoder|Not measured|');
 });

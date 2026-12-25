@@ -1,20 +1,60 @@
 """Static input, quantization, projection equivalence and real compiled-package contracts."""
 
+import io
 import json
+import sys
+import tarfile
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from model_registry.model import load_model
+from model_registry.dependencies import onnx_opset_version
+
+OPSET = onnx_opset_version()
 
 
-def test_model_uses_a_single_uncalibrated_w8a16_profile(model_dir):
-    model = load_model(model_dir)
-    assert [profile["id"] for profile in model["build_profiles"]] == ["w8a16"]
-    assert not model["calibrations"]
-    assert "calibration" not in model["build_profiles"][0]["components"][0]
-    assert model["architecture"]["id"] == "depth_anything_3"
+def test_compile_reads_the_declared_build_parameters(load_script):
+    recipe = load_script("compile")
+
+    parameters = recipe.component_parameters(recipe.MODEL_DIR, "w8a16", recipe.COMPONENT_ID)
+
+    assert parameters == {"precision": "w8a16", "input_shape": [1, 3, 280, 504]}
+
+
+@pytest.mark.parametrize(
+    ("source", "invocation", "message"),
+    [
+        ("model.onnx", "model", "a build profile compiles in one invocation named after it"),
+        ("weights.pth", "w8a16", "pass one --model per conversion output: model.onnx"),
+    ],
+)
+def test_compile_main_rejects_an_invocation_the_runner_would_not_make(
+    load_script, tmp_path, monkeypatch, capsys, source, invocation, message
+):
+    recipe = load_script("compile")
+    (tmp_path / source).touch()
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "compile.py",
+            "--model",
+            str(tmp_path / source),
+            "--output-dir",
+            str(tmp_path / "out"),
+            "--build-profile",
+            "w8a16",
+            "--compile-invocation",
+            invocation,
+        ],
+    )
+
+    with pytest.raises(SystemExit) as stopped:
+        recipe.main()
+
+    assert stopped.value.code == 2
+    assert message in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
 
 
 def test_preprocessing_preserves_rgb_and_applies_imagenet_normalization(load_script):
@@ -29,61 +69,153 @@ def test_preprocessing_preserves_rgb_and_applies_imagenet_normalization(load_scr
     np.testing.assert_allclose(image[0, 0], (np.array([0, 0, 1]) - preprocessing.MEAN) / preprocessing.STD)
 
 
-def test_fp32_baseline_rejects_an_incomplete_original_test_split(load_script, tmp_path, monkeypatch):
-    baseline = load_script("fp32_baseline_accuracy")
-    monkeypatch.setattr(baseline.accuracy, "FRAMES", 2)
-    (tmp_path / "test").mkdir()
-    (tmp_path / "test/rgb_0001.png").touch()
-    (tmp_path / "provenance.json").write_text(json.dumps({"test_indices_one_based": [1, 9]}))
-    with pytest.raises(ValueError, match="official test IDs"):
-        baseline.original_frames(tmp_path)
-    (tmp_path / "test/rgb_0009.png").touch()
-    assert [path.name for path in baseline.original_frames(tmp_path)] == ["rgb_0001.png", "rgb_0009.png"]
-
-
-def test_fp32_baseline_scores_original_float_depth_without_millimeter_rounding(load_script, tmp_path, monkeypatch):
-    cv2 = pytest.importorskip("cv2")
-    baseline = load_script("fp32_baseline_accuracy")
-    scoring = baseline.accuracy
-    monkeypatch.setattr(scoring, "FRAMES", 1)
-    rows, columns = np.indices((scoring.HEIGHT, scoring.WIDTH))
-    depth = (1 + rows * 0.001 + columns * 0.0005).astype(np.float32)
-    _, (width, height), (left, top) = scoring.cover_geometry(640, 480)
-    ys, xs = np.indices((480, 640))
-    u = np.clip(np.floor((xs + 0.5) * width / 640 - left).astype(int), 0, scoring.WIDTH - 1)
-    v = np.clip(np.floor((ys + 0.5) * height / 480 - top).astype(int), 0, scoring.HEIGHT - 1)
-    truth = (1 / (0.8 / depth[v, u] + 0.1)).astype(np.float32)
-    (tmp_path / "test").mkdir()
-    assert cv2.imwrite(str(tmp_path / "test/rgb_0001.png"), np.zeros((480, 640, 3), np.uint8))
-    np.save(tmp_path / "test/depth_0001.npy", truth)
-    (tmp_path / "provenance.json").write_text(json.dumps({"test_indices_one_based": [1]}))
-
-    def run(names, inputs):
-        assert names == ["depth", "depth_conf"]
-        assert inputs["image"].shape == (1, 3, scoring.HEIGHT, scoring.WIDTH)
-        return [depth[None, None], np.ones_like(depth)[None, None]]
-
-    monkeypatch.setattr(baseline.ort, "InferenceSession", lambda *args, **kwargs: SimpleNamespace(run=run))
-    output = tmp_path / "baseline.json"
-    baseline.main(["--onnx", "model.onnx", "--original-nyu-test", str(tmp_path), "--output", str(output)])
-    result = json.loads(output.read_text())
-    assert result["samples"] == 1
-    assert result["metrics"]["abs_rel"] < 1e-6
-    assert result["metrics"]["delta1"] == 1
-
-
 def test_w8a16_uses_sima_per_token_quantization_without_calibration(load_script, monkeypatch):
-    recipe = load_script("compile")
-    monkeypatch.setattr(recipe, "QuantizationParams", lambda **kwargs: kwargs)
-    monkeypatch.setattr(recipe, "SkipCalibration", lambda: "skip")
-    monkeypatch.setattr(recipe, "bfloat16_scheme", lambda: "bf16")
-    monkeypatch.setattr(recipe, "quantization_scheme", lambda **kwargs: kwargs)
-    parameters = recipe.quantization()
+    quantize = load_script("quantize")
+    defines = sys.modules["afe.apis.defines"]
+    monkeypatch.setattr(defines, "QuantizationParams", lambda **kwargs: kwargs)
+    monkeypatch.setattr(defines, "SkipCalibration", lambda: "skip")
+    monkeypatch.setattr(defines, "bfloat16_scheme", lambda: "bf16")
+    monkeypatch.setattr(defines, "quantization_scheme", lambda **kwargs: kwargs)
+    parameters = quantize.quantization_config({"precision": "w8a16"})
     assert parameters["calibration_method"] == "skip"
     assert parameters["activation_quantization_scheme"] == "bf16"
     assert parameters["weight_quantization_scheme"] == {"asymmetric": False, "per_channel": True, "bits": 8}
-    assert parameters["requantization_mode"] is recipe.RequantizationMode.sima
+    assert parameters["requantization_mode"] is defines.RequantizationMode.sima
     assert parameters["per_token_quant"] is True
+    with pytest.raises(ValueError, match="unsupported precision: w8a8"):
+        quantize.quantization_config({"precision": "w8a8"})
+
+
+def test_compile_model_quantizes_and_compiles_the_converted_graph(load_script, monkeypatch, tmp_path):
+    recipe = load_script("compile")
+    seen = {}
+
+    class Loaded:
+        def quantize(self, **options):
+            seen["quantize"] = options
+            return self
+
+        def compile(self, *, output_path, **options):
+            seen["compile"] = options
+            seen["output_path"] = Path(output_path)
+            (Path(output_path) / f"{seen['quantize']['model_name']}_mpk.tar.gz").write_bytes(b"mpk")
+
+    def importer(path, shapes, types):
+        seen["importer"] = (path, shapes, types)
+        return "importer"
+
+    monkeypatch.setattr(recipe, "onnx_source", importer)
+    monkeypatch.setattr(recipe, "load_model", lambda imported, target: Loaded())
+    monkeypatch.setattr(recipe, "quantization_config", lambda parameters: ("config", parameters["precision"]))
+    monkeypatch.setattr(recipe, "audit_mpk", lambda archive: seen.setdefault("audited", archive))
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path / "runner"))
+    (tmp_path / "runner").mkdir()
+
+    archive = recipe.compile_model(tmp_path / "model.onnx", tmp_path / "build", "w8a16")
+
+    name = f"{recipe.MODEL_DIR.name}_w8a16"
+    # The compiler writes into a temporary directory; only the audited archive is copied out.
+    assert seen["output_path"].parent == tmp_path / "runner"
+    assert seen["audited"] == seen["output_path"] / f"{name}_mpk.tar.gz"
+    assert archive == tmp_path / "build" / "model" / f"{name}_mpk.tar.gz"
+    assert archive.read_bytes() == b"mpk"
+    assert sorted(path.name for path in archive.parent.iterdir()) == [archive.name]
+    assert not seen["output_path"].exists()
+    assert seen["importer"] == (
+        str(tmp_path / "model.onnx"),
+        {"image": tuple(recipe.INPUT_SHAPES["image"])},
+        {"image": recipe.ScalarType.float32},
+    )
+    assert seen["quantize"]["calibration_data"] is None
+    assert seen["quantize"]["quantization_config"] == ("config", "w8a16")
+    assert seen["quantize"]["model_name"] == name
+    assert seen["compile"]["layer_norm_use_fp32_intermediates"] is True
+
+
+def test_compile_model_rejects_an_archive_with_another_name(load_script, monkeypatch, tmp_path):
+    recipe = load_script("compile")
+
+    class Loaded:
+        def quantize(self, **options):
+            return self
+
+        def compile(self, *, output_path, **options):
+            (Path(output_path) / "other_mpk.tar.gz").write_bytes(b"mpk")
+
+    monkeypatch.setattr(recipe, "onnx_source", lambda *arguments: "importer")
+    monkeypatch.setattr(recipe, "load_model", lambda imported, target: Loaded())
+
+    with pytest.raises(RuntimeError, match="expected exactly"):
+        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "build", "w8a16")
+    assert not any((tmp_path / "build" / "model").iterdir())
+
+
+def test_compile_model_copies_no_archive_that_fails_the_audit(load_script, monkeypatch, tmp_path):
+    recipe = load_script("compile")
+
+    class Loaded:
+        def quantize(self, *, model_name, **options):
+            self.name = model_name
+            return self
+
+        def compile(self, *, output_path, **options):
+            (Path(output_path) / f"{self.name}_mpk.tar.gz").write_bytes(b"mpk")
+
+    def rejects(archive):
+        raise RuntimeError("audit failed")
+
+    monkeypatch.setattr(recipe, "onnx_source", lambda *arguments: "importer")
+    monkeypatch.setattr(recipe, "load_model", lambda imported, target: Loaded())
+    monkeypatch.setattr(recipe, "audit_mpk", rejects)
+
+    with pytest.raises(RuntimeError, match="audit failed"):
+        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "build", "w8a16")
+    assert not any((tmp_path / "build" / "model").iterdir())
+
+
+def test_compile_model_turns_a_compiler_exit_into_a_failure(load_script, monkeypatch, tmp_path):
+    recipe = load_script("compile")
+
+    def exits(imported, target):
+        raise SystemExit(0)
+
+    monkeypatch.setattr(recipe, "onnx_source", lambda *arguments: "importer")
+    monkeypatch.setattr(recipe, "load_model", exits)
+
+    with pytest.raises(RuntimeError, match="Model Compiler failed"):
+        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "build", "w8a16")
+
+
+def _mpk(recipe, path, processors, files=("model.elf",)):
+    """An MPK holding the manifest of a plugin chain on the given processors, with the input and output sizes."""
+    image = int(np.prod(recipe.INPUT_SHAPES["image"])) * 4
+    plugins = [{"sequence": index, "processor": processor} for index, processor in enumerate(processors)]
+    plugins[-1]["output_nodes"] = [{"size": image // 3}, {"size": image // 3}]
+    manifest = {"plugins": plugins, "input_nodes": [{"name": "image", "size": image}]}
+    members = {"model_mpk.json": json.dumps(manifest).encode(), **{name: b"" for name in files}}
+    with tarfile.open(path, "w:gz") as archive:
+        for name, content in members.items():
+            member = tarfile.TarInfo(name)
+            member.size = len(content)
+            archive.addfile(member, io.BytesIO(content))
+    return path
+
+
+@pytest.mark.parametrize(
+    ("processors", "files"),
+    [
+        (["EV74", "MLA", "CPU", "EV74"], ("model.elf",)),
+        (["EV74", "MLA", "MLA", "EV74"], ("model.elf",)),
+        (["EV74", "MLA", "EV74"], ("model.elf", "lib/libhost.so.1")),
+        (["EV74", "MLA", "EV74"], ("model.elf", "other.elf")),
+    ],
+)
+def test_audit_rejects_host_compute_and_a_second_segment(load_script, tmp_path, processors, files):
+    recipe = load_script("compile")
+    recipe.audit_mpk(_mpk(recipe, tmp_path / "ok_mpk.tar.gz", ["EV74", "MLA", "EV74"]))
+
+    with pytest.raises(RuntimeError, match="expected one"):
+        recipe.audit_mpk(_mpk(recipe, tmp_path / "bad_mpk.tar.gz", processors, files))
 
 
 def test_qkv_split_preserves_head_and_token_order(load_script, monkeypatch):
@@ -108,7 +240,7 @@ def test_qkv_split_preserves_head_and_token_order(load_script, monkeypatch):
         [helper.make_tensor_value_info(name, TensorProto.FLOAT, [1, 2, 5, 4]) for name in ("q", "k", "v")],
         constants,
     )
-    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)])
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", OPSET)])
     inputs = {"packed": np.arange(120, dtype=np.float32).reshape(1, 5, 24)}
     expected = ReferenceEvaluator(model).run(None, inputs)
     monkeypatch.setattr(surgery, "BLOCKS", 1)
@@ -135,7 +267,7 @@ def test_camera_token_replacement_preserves_all_patch_tokens(load_script):
             numpy_helper.from_array(np.full((1, 1, 1, 4), -7, np.float32), "camera"),
         ],
     )
-    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)])
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", OPSET)])
     inputs = {"tokens": np.arange(20, dtype=np.float32).reshape(shape)}
     expected = ReferenceEvaluator(model).run(None, inputs)
     prepared = surgery.replace_camera_token(model)
@@ -188,7 +320,7 @@ def test_projection_split_preserves_depth_and_confidence(load_script, monkeypatc
         [helper.make_tensor_value_info(name, TensorProto.FLOAT, [1, 1, 3, 5]) for name in ("depth", "depth_conf")],
         constants,
     )
-    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)])
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", OPSET)])
     model = onnx.shape_inference.infer_shapes(model)
     inputs = {"image": random.normal(size=(1, 32, 3, 5)).astype(np.float32)}
     expected = ReferenceEvaluator(model).run(None, inputs)

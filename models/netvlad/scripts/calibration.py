@@ -1,14 +1,15 @@
-"""Resize and normalize images the way Patch-NetVLAD extracts features, and select the compile-time images."""
+"""NetVLAD image preprocessing and Pittsburgh sample selection for compile.py and baseline_accuracy.py."""
 
 from __future__ import annotations
 
 import io
 import random
-import tarfile
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import numpy as np
+from model_inputs.images import image_names, read_images
 from PIL import Image
 
 # Patch-NetVLAD's input_transform: Resize((480, 640)), ToTensor, then ImageNet normalization (HWC order here).
@@ -19,28 +20,29 @@ STD = np.asarray([0.229, 0.224, 0.225], dtype=np.float32)
 IMAGE_ROOT = "pitts30k/images/"
 
 
-def preprocess_image(content: bytes) -> np.ndarray:
-    """Decode one image and return the model input: 480x640 RGB, ImageNet-normalized, HWC float32."""
-    with Image.open(io.BytesIO(content)) as source:
-        # torchvision's Resize on a PIL image is PIL's antialiased bilinear resize to (width, height).
-        image = source.convert("RGB").resize((IMAGE_WIDTH, IMAGE_HEIGHT), Image.Resampling.BILINEAR)
-    return (np.asarray(image, dtype=np.float32) / np.float32(255) - MEAN) / STD
+def prepare_calibration_data(dataset: Path, sample_count: int, selection: dict[str, Any]) -> np.ndarray:
+    """The calibration images, ahead of the fidelity selection, as one NHWC float32 batch in sampling order.
+
+    The ONNX input is NCHW. The Model Compiler takes calibration data channels-last.
+    """
+    return load_images(dataset, calibration_names(dataset, selection, sample_count))
 
 
-def _image_names(dataset: Path) -> list[str]:
-    if dataset.is_dir():
-        names = [path.relative_to(dataset).as_posix() for path in dataset.rglob("*") if path.is_file()]
-    elif tarfile.is_tarfile(dataset):
-        with tarfile.open(dataset) as archive:
-            names = [member.name for member in archive.getmembers() if member.isfile()]
-    else:
-        raise ValueError(f"unsupported image dataset input: {dataset}")
-    return sorted(name for name in names if name.startswith(IMAGE_ROOT) and name.lower().endswith(".jpg"))
+def fidelity_samples(dataset: Path, selection: dict[str, Any]) -> dict[str, np.ndarray]:
+    """The declared fidelity images by name, each an HWC float32 model input."""
+    names = select_images(dataset, int(selection["seed"]), int(selection["offset"]), int(selection["samples"]))
+
+    return dict(zip(names, load_images(dataset, names), strict=True))
+
+
+def calibration_names(dataset: Path, selection: dict[str, Any], sample_count: int) -> tuple[str, ...]:
+    if int(selection["offset"]) < sample_count:
+        raise ValueError("the fidelity selection must begin after the calibration images")
+    return select_images(dataset, int(selection["seed"]), 0, sample_count)
 
 
 def select_images(dataset: Path, seed: int, start: int, count: int) -> tuple[str, ...]:
-    """Return images start to start + count of a seeded shuffle of the dataset's Pittsburgh images."""
-    names = _image_names(dataset)
+    names = [name for name in image_names(dataset, (".jpg",)) if name.startswith(IMAGE_ROOT)]
     if start < 0 or count < 1:
         raise ValueError("an image selection needs a non-negative start and a positive count")
     if len(names) < start + count:
@@ -49,22 +51,17 @@ def select_images(dataset: Path, seed: int, start: int, count: int) -> tuple[str
     return tuple(names[start : start + count])
 
 
-def _image_bytes(dataset: Path, names: Sequence[str]) -> Iterator[bytes]:
-    if dataset.is_dir():
-        for name in names:
-            yield (dataset / name).read_bytes()
-        return
-    with tarfile.open(dataset) as archive:
-        members = {member.name: member for member in archive.getmembers()}
-        for name in names:
-            stream = archive.extractfile(members[name])
-            if stream is None:
-                raise ValueError(f"could not read image from dataset: {name}")
-            yield stream.read()
-
-
 def load_images(dataset: Path, names: Sequence[str]) -> np.ndarray:
-    """Return the selected images, preprocessed, as one NHWC float32 batch."""
+    """Return the selected images preprocessed as one NHWC float32 batch."""
     if not names:
         raise ValueError("at least one image must be selected")
-    return np.stack([preprocess_image(content) for content in _image_bytes(dataset, names)])
+    images = read_images(dataset, names)
+    return np.stack([preprocess_image(images[name]) for name in names])
+
+
+def preprocess_image(content: bytes) -> np.ndarray:
+    """Decode one image and return the model input: 480x640 RGB, ImageNet-normalized, HWC float32."""
+    with Image.open(io.BytesIO(content)) as source:
+        # torchvision's Resize on a PIL image is PIL's antialiased bilinear resize to (width, height).
+        image = source.convert("RGB").resize((IMAGE_WIDTH, IMAGE_HEIGHT), Image.Resampling.BILINEAR)
+    return (np.asarray(image, dtype=np.float32) / np.float32(255) - MEAN) / STD

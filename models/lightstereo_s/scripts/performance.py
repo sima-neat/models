@@ -1,78 +1,57 @@
-"""Benchmark one compiled LightStereo-S MPK with Neat Core on a Scene Flow test pair and save its report.
+"""Benchmark a compiled LightStereo-S MPK on a 720p Scene Flow stereo pair with Neat Core.
 
-The input is one pair of the Scene Flow finalpass test list, chosen with random.Random(0): its left and right views,
-read as RGB and joined side by side into one 1920x540 frame, the model's own input size. Neat's image route stretches
-the frame to the model input, which leaves it as it is, and applies the ImageNet mean and std inside the measured
-pipeline.
+See docs/getting-started.md for DevKit setup and commands.
 """
 
-import argparse
-import random
-from pathlib import Path
+# Copied from models/raft_stereo_realtime/scripts/performance.py
 
-import cv2
+from __future__ import annotations
+
 import model_report
 import numpy as np
 import pyneat
+from inference import LightstereoS
+from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH
+from model_inputs.package import model_package
+from model_report.performance import parse_performance_args
+from utils.performance_helpers import load_inputs
 
 # Each line names a pair's left view, right view and left-view disparity, relative to the dataset directory.
 TEST_LIST = "sceneflow_finalpass_test.txt"
 
 
-def sample_pair(dataset: Path) -> tuple[str, str]:
-    """One test pair's left and right views, chosen with a fixed seed so every run measures the same input."""
-    lines = (dataset / TEST_LIST).read_text(encoding="utf-8").splitlines()
-    pairs = [line.split()[:2] for line in lines if line.strip()]
-    if not pairs:
-        raise SystemExit(f"{dataset / TEST_LIST} lists no pairs")
-    left, right = random.Random(0).choice(pairs)
-    return left, right
+def benchmark(stereo: LightstereoS, left_rgb: np.ndarray, right_rgb: np.ndarray, pair: str) -> model_report.Report:
+    options = pyneat.BenchmarkOptions()
+    options.num_samples = 1_000
+    options.min_duration_ms = 60_000
+    options.include_mla_layer_stats = True
+    options.include_mla_stage_stats = True
+    options.inputs = [stereo.stereo_tensor(left_rgb, right_rgb)]
+
+    workload = (
+        f"{pair} and its right view, joined as one {2 * FRAME_WIDTH}x{FRAME_HEIGHT} RGB frame, Neat preprocessing "
+        f"(stretch to {2 * stereo.GRID_WIDTH}x{stereo.GRID_HEIGHT}, ImageNet normalization), disparity map. Not timed: "
+        "CPU image decoding, scaling to 720p and joining the views, copying the disparity to NumPy and validating it."
+    )
+
+    model = stereo.model
+
+    return model_report.from_performance(model.benchmark(options), {"model": model}, workload=workload)
 
 
-def read_rgb(path: Path) -> np.ndarray:
-    image = cv2.imread(str(path), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
-    if image is None:
-        raise SystemExit(f"could not read {path}")
-    return cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+def main(argv: list[str] | None = None) -> None:
+    args = parse_performance_args(__doc__, argv)
+    left_name, left_rgb, right_rgb = load_inputs(args.dataset_dir, TEST_LIST)
+
+    with model_package("lightstereo_s", {"model": args.mpk}) as model_package_dir:
+        with LightstereoS(model_package_dir) as stereo:
+            stereo.infer(left_rgb, right_rgb)
+
+        # The runner is closed. Core can benchmark the model while its package stays in place.
+        report = benchmark(stereo, left_rgb, right_rgb, f"{args.dataset_id} pair {left_name}")
+
+    report.save(args.output)
 
 
-parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--mpk", required=True, help="compiled model archive")
-parser.add_argument("--dataset", required=True, help="scene-flow-val=<extracted directory>")
-parser.add_argument("--output", required=True, help="directory for model-report.json")
-args = parser.parse_args()
-dataset_id, dataset_dir = args.dataset.split("=", 1)
-dataset = Path(dataset_dir)
-left, right = sample_pair(dataset)
-# The pair as one RGB frame: the left view, then the right view.
-frame = np.concatenate([read_rgb(dataset / left), read_rgb(dataset / right)], axis=1)
-
-options = pyneat.ModelOptions()
-# Neat resizes, normalizes, quantizes and tessellates the frame inside the measured pipeline.
-options.preprocess.kind = pyneat.InputKind.Image
-# Size Neat's input buffers for the benchmark frame, not the 1920x1080 default.
-options.preprocess.input_max_width = frame.shape[1]
-options.preprocess.input_max_height = frame.shape[0]
-options.preprocess.enable = pyneat.AutoFlag.On
-options.preprocess.resize.enable = pyneat.AutoFlag.On
-options.preprocess.resize.mode = pyneat.ResizeMode.Stretch
-options.preprocess.normalize.enable = pyneat.AutoFlag.On
-# Without a preset Neat only scales pixels to [0, 1]; the model expects ImageNet mean and std.
-options.preprocess.preset = pyneat.NormalizePreset.ImageNet
-model = pyneat.Model(args.mpk, options)
-# Request 1000 samples and a 60 s minimum measurement duration.
-benchmark_options = pyneat.BenchmarkOptions()
-benchmark_options.num_samples = 1000
-benchmark_options.min_duration_ms = 60000
-benchmark_options.include_mla_layer_stats = True
-benchmark_options.include_mla_stage_stats = True
-benchmark_options.inputs = [pyneat.Tensor.from_numpy(frame, copy=True, image_format=pyneat.PixelFormat.RGB)]
-report = model_report.from_performance(
-    model.benchmark(benchmark_options),
-    {"model": model},
-    workload=(
-        f"{dataset_id} pair {left} and its right view, side by side in a {frame.shape[1]}x{frame.shape[0]} RGB "
-        "frame, Neat preprocessing stretched to the model input"
-    ),
-)
-report.save(args.output)
+if __name__ == "__main__":
+    main()

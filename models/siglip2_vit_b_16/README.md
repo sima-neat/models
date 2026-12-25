@@ -16,12 +16,12 @@ for every image.
 
 | Input | Size | Holds |
 |---|---|---|
-| image | 224×224×3 (height, width, channel) | a normalized RGB image, for the image encoder |
+| `pixel_values` | 224×224×3 (height, width, channel) | a normalized RGB image, for the image encoder |
 | `token_embeds` | 1×64×768 | the prompt's token embeddings, for the text encoder |
 
 Image preprocessing:
 
-1. Resize to 256×256 with bilinear resampling and no antialiasing, without keeping the aspect ratio.
+1. Resize to 256×256 with bilinear resampling at half-pixel centers and no antialiasing, without keeping the aspect ratio, and truncate the result to 8-bit integers.
 2. Crop the center 224×224.
 3. Divide by 255.
 4. Subtract the mean (0.5, 0.5, 0.5).

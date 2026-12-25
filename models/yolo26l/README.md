@@ -29,13 +29,19 @@ Preprocessing:
 
 Postprocessing:
 
+[BoxDecode](https://developer.sima.ai/software/reference/boxdecode_decode_types) with decode type `YoloV26` runs these steps with `top_k=300` and `score_threshold=0.001`:
+
 1. The cell in column c and row r has its center at (c + 0.5, r + 0.5).
 2. The box corners are the center minus the left and top distances, and the center plus the right and bottom distances, times the stride.
 3. Apply a sigmoid to the class logits to get class scores.
-4. Keep the 300 cells with the highest class score, then the 300 best cell-class pairs among them.
+4. Select the highest-scoring class for each cell. Keep up to 300 detections with the highest scores that meet the 0.001 threshold.
 5. Remove the padding, divide by the resize scale, and clip to the image.
 
-Class index i is the i-th COCO category ID in ascending order.
+Step 4 keeps only the best class of each cell. A decoder that ranks every
+cell-class pair instead can give one cell several classes, so it can return
+different detections.
+
+Use the zero-based class index to look up the COCO category ID in the sorted list of category IDs.
 
 ## Building applications
 

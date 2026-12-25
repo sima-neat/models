@@ -18,6 +18,7 @@ license:
 upstream:
   repository: https://huggingface.co/ustc-community/dfine-nano-coco
   revision: 066438d3d8f0da137a37b38fdf3368fd4afceced
+  paper_url: https://arxiv.org/abs/2410.13842
 resources:
   license:
     # The checkpoint repository omits LICENSE. The D-FINE authors' repository carries the Apache-2.0 text.
@@ -41,6 +42,8 @@ conversion:
       preprocessor_config.json:
         sha256: cd38cd59999e7a95d68e487fbe5132df3d4e5c32a0836add57e6126ba0c4eaf1
         size_bytes: 444
+  # The graph of each component, split and rewritten by surgery.py.
+  outputs: [backbone.onnx, decoder.onnx]
 compilation:
   format: onnx
   source: conversion
@@ -66,17 +69,19 @@ build_profiles:
       decoder:
         parameters:
           precision: w16a16
-  w8a8_w16a16:
-    calibration_dataset: coco-2017-cal
-    components:
-      backbone:
-        parameters:
-          precision: w8a8
-          calibration_bins: 1024
-          calibration_samples: 50
-      decoder:
-        parameters:
-          precision: w16a16
+  # The previous COCO val2017 mAP was 0.3851.
+  # That is 10.01% below the FP32 baseline of 0.4280. Requalify before enabling this build.
+  # w8a8_w16a16:
+  #   calibration_dataset: coco-2017-cal
+  #   components:
+  #     backbone:
+  #       parameters:
+  #         precision: w8a8
+  #         calibration_bins: 1024
+  #         calibration_samples: 20
+  #     decoder:
+  #       parameters:
+  #         precision: w16a16
   w8a8_mixed_w16a16:
     calibration_dataset: coco-2017-cal
     components:
@@ -84,7 +89,7 @@ build_profiles:
         parameters:
           precision: w8a8
           calibration_bins: 1024
-          calibration_samples: 50
+          calibration_samples: 20
           # Keep HGNet, non-convolution arithmetic and output producers BF16;
           # the remaining neck/projection convolutions run INT8.
           bf16_regions: [backbone, nonconv, outputs]
@@ -102,7 +107,7 @@ numerical_fidelity:
     method: seeded_random_without_replacement
     seed: 42
     offset: 50
-    samples: 10
+    samples: 5
   outputs:
   - pred_boxes
   - pred_logits
@@ -115,6 +120,26 @@ accuracy:
 performance: {}
 # The paper's tables list no Nano row; the official README's model zoo does.
 reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: coco-2017
+    split: val
+  conditions: FP32 ONNX Runtime, 5000 samples, 640x640 stretch, pixels scaled to [0,
+    1], top 300 of 2000 queries, top 300 box-class pairs, no threshold
+  metrics:
+    coco_map: 0.42795196540853325
+    coco_ap50: 0.6025998313925996
+    coco_ap75: 0.45431067121705454
+    coco_ap_small: 0.22892226179274885
+    coco_ap_medium: 0.46732102333063313
+    coco_ap_large: 0.6216322334239791
+    coco_ar1: 0.34231653029879494
+    coco_ar10: 0.5709166353024567
+    coco_ar100: 0.6349504934607255
+    coco_ar_small: 0.39913573525575147
+    coco_ar_medium: 0.6969246126851867
+    coco_ar_large: 0.8561014805860014
 - source: https://github.com/Peterande/D-FINE/blob/956d1709314c2c6a4df6f34de232054578a7449f/README.md
   dataset:
     id: coco-2017

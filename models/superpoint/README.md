@@ -9,7 +9,9 @@ details, and returns each as a keypoint with a position, a score, and a
 256-number descriptor. Match the descriptors of two images, such as consecutive
 drone frames, to link the same scene points for visual odometry, mapping, and
 image alignment. SuperPoint does not match them itself: compare the descriptors
-in your application, or use a matcher such as SuperGlue or LightGlue.
+in your application, or use SuperGlue Outdoor or LightGlue.
+Both matchers need 512 points per image. For matching, use the
+`LightGlueV1` profile with `top_k=512`. LightGlue (SiMa) uses SuperPoint Open.
 
 ## Inputs
 
@@ -17,9 +19,9 @@ One 480×640×1 (height, width, channel) grayscale image, `image`, with values f
 
 Preprocessing:
 
-1. Resize the RGB image to 640×480 (width × height) with area interpolation, without keeping the aspect ratio.
-2. Divide by 255.
-3. Mix the channels as 0.2989 × red + 0.5870 × green + 0.1140 × blue.
+1. Mix the channels to grayscale as 0.299 × red + 0.587 × green + 0.114 × blue.
+2. Resize to 640×480 (width × height) with antialiased bilinear resampling, without keeping the aspect ratio.
+3. Divide by 255.
 
 ## Outputs
 
@@ -32,8 +34,10 @@ Both outputs are on an 80×60 grid, one cell per 8×8 pixels.
 
 Postprocessing:
 
+[BoxDecode](https://developer.sima.ai/software/reference/boxdecode_decode_types) with decode type `SuperPoint`, profile `MagicLeapDemoV1` and `top_k=1000` runs these steps for you:
+
 1. Apply softmax over each cell's 65 values, drop the last, and place the other 64 on the cell's pixels, row by row. This gives a 640×480 score map.
-2. Keep the pixels scoring at least 0.015.
+2. Keep the pixels scoring above 0.015.
 3. Go through the kept pixels from the highest score down. Keep each one as a keypoint and remove every other pixel within 4 pixels of it.
 4. Drop keypoints within 4 pixels of an image edge.
 5. Keep the 1,000 highest-scoring keypoints.

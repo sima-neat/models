@@ -12,8 +12,10 @@ export function resolveEnvironment(config, search = '') {
   };
 }
 
-// Branchless previews keep the existing UI audience, but always browse Main.
+// The customer view browses the branch its build names. Branchless developer previews keep their audience
+// and browse Main.
 export function branchPolicy(config, search = '') {
-  const enabled = config.uiMode !== 'customer' && new URLSearchParams(search).get('branches') !== '0';
-  return {enabled, defaultBranch: enabled ? 'develop' : 'main'};
+  const customer = config.uiMode === 'customer';
+  const enabled = !customer && new URLSearchParams(search).get('branches') !== '0';
+  return {enabled, defaultBranch: enabled ? 'develop' : customer ? config.defaultBranch || 'main' : 'main'};
 }

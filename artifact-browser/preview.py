@@ -28,11 +28,16 @@ ROOT = Path(__file__).resolve().parents[1]
 BROWSER = ROOT / "artifact-browser"
 sys.path.insert(0, str(ROOT / "tools"))
 
-from model_registry.benchmark_declarations import benchmarked_profiles, reference_metrics_by_model  # noqa: E402
+from model_registry.benchmark_declarations import (  # noqa: E402
+    benchmarked_profiles,
+    dataset_names,
+    recognizes_speech,
+    reference_metrics_by_model,
+)
 from model_registry.compile_matrix import build_matrix  # noqa: E402
 from model_registry.conversion import apply_selection, conversion_fingerprint  # noqa: E402
 from model_registry.dependencies import resolve_benchmark_runtime, resolve_model_compiler  # noqa: E402
-from model_registry.documentation import load_model_documentation  # noqa: E402
+from model_registry.documentation import example_apps, load_model_documentation, paper_links  # noqa: E402
 from model_registry.fingerprints import BENCHMARK_RUN_TYPES, benchmark_fingerprint  # noqa: E402
 from model_registry.model import (  # noqa: E402
     build_profile_for,
@@ -41,7 +46,7 @@ from model_registry.model import (  # noqa: E402
     mpk_filename,
     profile_component_for,
 )
-from model_registry.model_tests import load_model_tests, low_accuracy_variants  # noqa: E402
+from model_registry.model_tests import load_model_tests  # noqa: E402
 from model_registry.registry import build_catalog_snapshot  # noqa: E402
 from model_report import METRICS  # noqa: E402
 
@@ -83,7 +88,8 @@ def _preview_conversions(models: dict):
         if model["components"][0]["source"]["type"] != "conversion":
             continue
         selected[model_id] = {
-            "sha256": _sha256("preview-conversion", model_id), "size_bytes": 1000,
+            "sha256": _sha256("preview-conversion", model_id),
+            "size_bytes": 1000,
             "conversion_fingerprint": conversion_fingerprint(ROOT, model),
         }
         apply_selection(model, selected, root=ROOT)
@@ -112,14 +118,19 @@ def _repository() -> dict[str, Any]:
     with _preview_conversions(models):
         matrix = build_matrix(models, sorted(models), repository=ROOT, compiler_version=compiler["identity"])["include"]
         documentation = {
-            model_id: load_model_documentation(ROOT / "models" / model_id, model["display_name"], repository=ROOT,
-                is_genai=any(c["interface"]["format"] == "huggingface" for c in model["components"]))
+            model_id: load_model_documentation(
+                ROOT / "models" / model_id,
+                model["display_name"],
+                repository=ROOT,
+                is_genai=any(c["interface"]["format"] == "huggingface" for c in model["components"]),
+            )
             for model_id, model in models.items()
         }
         revisions = [_revision(models, matrix, documentation, compiler, day, sha) for day, sha in REVISIONS]
         runs = sorted((run for revision in revisions for run in revision["runs"]), key=lambda run: run["created_at"])
         runs = _old_layout_runs(runs[0]) + runs
         return {"models": models, "compiler": compiler, "revisions": revisions, "runs": runs[::-1]}
+
 
 # Compile runs older Models revisions wrote, keyed by the field they lack; build history hides them.
 OLD_LAYOUT_RUN_IDS = {
@@ -130,11 +141,20 @@ OLD_LAYOUT_RUN_IDS = {
 
 def _old_layout_runs(run: dict) -> list[dict]:
     day = REVISIONS[0][0]
-    return [{
-        **run, "id": run_id, "created_at": f"{day}T00:00:00+00:00",
-        "started_at": f"{day}T00:00:00+00:00", "finished_at": f"{day}T00:00:42+00:00",
-        "metadata": {**{key: value for key, value in run["metadata"].items() if key != field}, "github_run_id": run_id},
-    } for field, run_id in OLD_LAYOUT_RUN_IDS.items()]
+    return [
+        {
+            **run,
+            "id": run_id,
+            "created_at": f"{day}T00:00:00+00:00",
+            "started_at": f"{day}T00:00:00+00:00",
+            "finished_at": f"{day}T00:00:42+00:00",
+            "metadata": {
+                **{key: value for key, value in run["metadata"].items() if key != field},
+                "github_run_id": run_id,
+            },
+        }
+        for field, run_id in OLD_LAYOUT_RUN_IDS.items()
+    ]
 
 
 def _documentation_receipt(model_id: str, documentation: dict[str, Any], sha: str) -> dict[str, Any]:
@@ -185,8 +205,7 @@ def _published_builds(models: dict, matrix: list[dict], sha: str) -> dict[str, A
             builds[entry["model_id"]].append(build)
             profile_builds[component_id] = build
         model = models[entry["model_id"]]
-        if (entry.get("build_on_demand") and entry["stages"]
-                and model["components"][0]["interface"]["format"] == "onnx"):
+        if entry.get("build_on_demand") and entry["stages"] and model["components"][0]["interface"]["format"] == "onnx":
             benchmarks[entry["model_id"]][entry["build_profile_id"]] = {
                 stage: benchmark_fingerprint(ROOT, model, entry["build_profile_id"], profile_builds, stage)
                 for stage in entry["stages"]
@@ -196,23 +215,31 @@ def _published_builds(models: dict, matrix: list[dict], sha: str) -> dict[str, A
             for profile_id in declaration["build_profiles"]:
                 parts = (sha, model_id, profile_id, declaration["id"])
                 manifest = _sha256("package-manifest", *parts)
-                packages[model_id].append({
-                    "package_id": declaration["id"],
-                    "build_profile_id": profile_id,
-                    "run_id": _id("package", *parts),
-                    "artifact_sha256": _sha256("package", *parts),
-                    "size_bytes": 20_000_000 + int(_fraction("package-size", *parts) * 180_000_000),
-                    "package_fingerprint": manifest,
-                    "component_run_ids": {
-                        component_id: _id("compile", sha, model_id, profile_id, component_id)
-                        for component_id in declaration["components"]
-                    },
-                })
-    return {"models": [
-        {"id": model_id, "builds": builds[model_id], "packages": packages[model_id],
-         **({"benchmark_fingerprints": benchmarks[model_id]} if benchmarks[model_id] else {})}
-        for model_id in models
-    ]}
+                packages[model_id].append(
+                    {
+                        "package_id": declaration["id"],
+                        "build_profile_id": profile_id,
+                        "run_id": _id("package", *parts),
+                        "artifact_sha256": _sha256("package", *parts),
+                        "size_bytes": 20_000_000 + int(_fraction("package-size", *parts) * 180_000_000),
+                        "package_fingerprint": manifest,
+                        "component_run_ids": {
+                            component_id: _id("compile", sha, model_id, profile_id, component_id)
+                            for component_id in declaration["components"]
+                        },
+                    }
+                )
+    return {
+        "models": [
+            {
+                "id": model_id,
+                "builds": builds[model_id],
+                "packages": packages[model_id],
+                **({"benchmark_fingerprints": benchmarks[model_id]} if benchmarks[model_id] else {}),
+            }
+            for model_id in models
+        ]
+    }
 
 
 def _revision(
@@ -229,12 +256,16 @@ def _revision(
     )
     runs = []
     from model_registry.fingerprints import benchmark_fingerprint
+
     for model in document["models"]:
         source = models[model["id"]]
         if source["model_type"] in ("llm", "vlm") and "performance" in source:
             for profile in source["build_profiles"]:
-                builds = {build["component_id"]: build for build in model["builds"]
-                          if build["build_profile_id"] == profile["id"]}
+                builds = {
+                    build["component_id"]: build
+                    for build in model["builds"]
+                    if build["build_profile_id"] == profile["id"]
+                }
                 if builds:
                     model.setdefault("benchmark_fingerprints", {}).setdefault(profile["id"], {})["performance"] = (
                         benchmark_fingerprint(ROOT, source, profile["id"], builds, "performance")
@@ -287,27 +318,34 @@ def _compile_run(model: dict, entry: dict, build: dict, compiler: dict, day: str
     profile, _ = profile_component_for(model, build["build_profile_id"], build["component_id"])
     run = _run(entry, build["run_id"], "model_compile", compiler, day, sha, position)
     run["target_platform"] = profile["target"]
-    run["metadata"].update({
-        "build_profile_id": build["build_profile_id"],
-        "component_id": build["component_id"],
-        "compile_invocation_id": build["compile_invocation_id"],
-        "compile_timing": {
-            "scope": "compile_recipe", "started_at": run["started_at"], "finished_at": run["finished_at"],
-        },
-        "artifact_kind": "llima" if next(
-            item for item in model["components"] if item["id"] == build["component_id"]
-        )["interface"]["format"] == "huggingface" else "mpk",
-    })
+    run["metadata"].update(
+        {
+            "build_profile_id": build["build_profile_id"],
+            "component_id": build["component_id"],
+            "compile_invocation_id": build["compile_invocation_id"],
+            "compile_timing": {
+                "scope": "compile_recipe",
+                "started_at": run["started_at"],
+                "finished_at": run["finished_at"],
+            },
+            "artifact_kind": "llima"
+            if next(item for item in model["components"] if item["id"] == build["component_id"])["interface"]["format"]
+            == "huggingface"
+            else "mpk",
+        }
+    )
     return run
 
 
 def _package_run(entry: dict, package: dict, compiler: dict, day: str, sha: str, position: int) -> dict:
     run = _run(entry, package["run_id"], "model_package", compiler, day, sha, position)
-    run["metadata"].update({
-        "build_profile_id": package["build_profile_id"],
-        "package_id": package["package_id"],
-        "component_run_ids": package["component_run_ids"],
-    })
+    run["metadata"].update(
+        {
+            "build_profile_id": package["build_profile_id"],
+            "package_id": package["package_id"],
+            "component_run_ids": package["component_run_ids"],
+        }
+    )
     return run
 
 
@@ -315,31 +353,50 @@ def _models_list(document: dict, runs: dict[str, dict], compiler: str) -> list[d
     """The registry's /models entries: catalog entries whose builds carry their compile run's fields."""
     entries = []
     for model in document["models"]:
-        builds = [{
-            **build,
-            **{key: runs[build["run_id"]][key] for key in (
-                "status", "commit_sha", "created_at", "finished_at", "toolchain_name", "toolchain_version",
-                "target_platform",
-            )},
-        } for build in model["builds"]]
+        builds = [
+            {
+                **build,
+                **{
+                    key: runs[build["run_id"]][key]
+                    for key in (
+                        "status",
+                        "commit_sha",
+                        "created_at",
+                        "finished_at",
+                        "toolchain_name",
+                        "toolchain_version",
+                        "target_platform",
+                    )
+                },
+            }
+            for build in model["builds"]
+        ]
         if compiler and not any(build["toolchain_version"] == compiler for build in builds):
             continue
-        entries.append({
-            "model_id": model["id"],
-            **({"parameter_count_billion": model["parameter_count_billion"]}
-               if "parameter_count_billion" in model else {}),
-            **{key: model[key] for key in ("display_name", "description", "maturity", "license", "categories")},
-            **_model_fields(model),
-            "documentation": model["documentation"],
-            **({"build_on_demand": True} if model.get("build_on_demand") else {}),
-            **({"benchmark_fingerprints": model["benchmark_fingerprints"]}
-               if model.get("benchmark_fingerprints") else {}),
-            "catalog_revision": document["catalog_revision"],
-            "taxonomy_sha256": document["taxonomy_sha256"],
-            "builds": builds,
-            "pending_builds": [],
-            "packages": model["packages"],
-        })
+        entries.append(
+            {
+                "model_id": model["id"],
+                **(
+                    {"parameter_count_billion": model["parameter_count_billion"]}
+                    if "parameter_count_billion" in model
+                    else {}
+                ),
+                **{key: model[key] for key in ("display_name", "description", "maturity", "license", "categories")},
+                **_model_fields(model),
+                "documentation": model["documentation"],
+                **({"build_on_demand": True} if model.get("build_on_demand") else {}),
+                **(
+                    {"benchmark_fingerprints": model["benchmark_fingerprints"]}
+                    if model.get("benchmark_fingerprints")
+                    else {}
+                ),
+                "catalog_revision": document["catalog_revision"],
+                "taxonomy_sha256": document["taxonomy_sha256"],
+                "builds": builds,
+                "pending_builds": [],
+                "packages": model["packages"],
+            }
+        )
     return entries
 
 
@@ -352,35 +409,39 @@ def _provenance(model: dict, build: dict, compiler: dict) -> dict[str, Any]:
     component = next(item for item in model["components"] if item["id"] == build["component_id"])
     source = component["source"]
     return {
-        "inputs": [{
-            "name": "source-component",
-            "input_type": source.get("media_type", "application/onnx").removeprefix("application/"),
-            "source_reference": source.get("uri"),
-            "sha256": source.get("sha256"),
-            "size_bytes": source.get("size_bytes"),
-            "media_type": source.get("media_type"),
-            "metadata": {
+        "inputs": [
+            {
+                "name": "source-component",
+                "input_type": source.get("media_type", "application/onnx").removeprefix("application/"),
+                "source_reference": source.get("uri"),
+                "sha256": source.get("sha256"),
+                "size_bytes": source.get("size_bytes"),
+                "media_type": source.get("media_type"),
+                "metadata": {
+                    "model_id": model["id"],
+                    "component_id": build["component_id"],
+                    "source_type": source.get("type"),
+                    "model_card": model["upstream"].get("model_card"),
+                },
+            }
+        ],
+        "parameters": {
+            "parameters": {
+                "schema_version": 2,
                 "model_id": model["id"],
+                "build_profile_id": build["build_profile_id"],
+                "compile_invocation_id": build["compile_invocation_id"],
                 "component_id": build["component_id"],
-                "source_type": source.get("type"),
-                "model_card": model["upstream"].get("model_card"),
-            },
-        }],
-        "parameters": {"parameters": {
-            "schema_version": 2,
-            "model_id": model["id"],
-            "build_profile_id": build["build_profile_id"],
-            "compile_invocation_id": build["compile_invocation_id"],
-            "component_id": build["component_id"],
-            "target": profile["target"],
-            "compiler_version": compiler["version"],
-            "compiler_label": compiler["label"],
-            "source_sha256": source.get("sha256"),
-            "build_fingerprint": build["compile_fingerprint"],
-            "recipe": component.get("recipe"),
-            "compile_parameters": binding.get("parameters", {}),
-            "calibration": binding.get("calibration"),
-        }},
+                "target": profile["target"],
+                "compiler_version": compiler["version"],
+                "compiler_label": compiler["label"],
+                "source_sha256": source.get("sha256"),
+                "build_fingerprint": build["compile_fingerprint"],
+                "recipe": component.get("recipe"),
+                "compile_parameters": binding.get("parameters", {}),
+                "calibration": binding.get("calibration"),
+            }
+        },
     }
 
 
@@ -438,9 +499,14 @@ def _performance_report(model: dict, profile_id: str) -> dict[str, Any]:
         generation = report["generation"]
         baseline = build_profile_for(model, profile_id).get("benchmark_baseline")
         if baseline:
-            generation.update(workloads=speculative, baseline={
-                "model_id": baseline["model_id"], "build_profile_id": baseline["build_profile"],
-                "display_name": _repository()["models"][baseline["model_id"]]["display_name"]})
+            generation.update(
+                workloads=speculative,
+                baseline={
+                    "model_id": baseline["model_id"],
+                    "build_profile_id": baseline["build_profile"],
+                    "display_name": _repository()["models"][baseline["model_id"]]["display_name"],
+                },
+            )
             generation["settings"].update(decoding="speculative", repetitions=1)
         if model["model_type"] == "llm" or (not baseline and model["id"] != recorded):
             generation["workloads"] = [w for w in generation["workloads"] if w["kind"] in ("text", "text_dataset")]
@@ -456,7 +522,7 @@ def _performance_report(model: dict, profile_id: str) -> dict[str, Any]:
     """A whole-model performance report: the template's DevKit readings at a latency of this build's own.
 
     A multi-component model, such as RF-DETR, reports each component's layers and execution plan in the
-    order its pipeline runs them, and names that pipeline as its workload.
+    order its pipeline runs them, names that pipeline as its workload, and adds each component measured alone.
     """
     report = copy.deepcopy(_report_template("performance"))
     # Readings vary per build profile of the whole model.
@@ -469,6 +535,12 @@ def _performance_report(model: dict, profile_id: str) -> dict[str, Any]:
     for name in ("latency_avg_ms", "latency_p50_ms", "latency_p95_ms", "latency_p99_ms"):
         metrics[name] = round(metrics[name] * scale, 3)
     metrics["energy_per_inference_joules"] = metrics["avg_power_watts"] / metrics["throughput_fps"]
+    if recognizes_speech(model):
+        # A speech report holds RTFx and the stages of one step, and no throughput or energy per inference.
+        del metrics["throughput_fps"], metrics["energy_per_inference_joules"]
+        metrics["rtfx"] = round(400 / latency, 1)
+        for stage, share in (("feature", 0.1), ("encoder", 0.7), ("decoder", 0.2)):
+            metrics[f"{stage}_latency_ms"] = round(latency * share, 3)
     memory = report["telemetry"]["mla_memory_mib"]
     memory_scale = (16.0 + _fraction("memory", *key) * 240.0) / memory["maximum"]
     memory.update({name: round(memory[name] * memory_scale, 1) for name in ("mean", "minimum", "maximum")})
@@ -484,31 +556,56 @@ def _performance_report(model: dict, profile_id: str) -> dict[str, Any]:
     report["components"] = {}
     for component in components:
         layers = [
-            {"stage_index": stage,
-             "name": name.format(stage=stage),
-             "latency_us": 0.0 if index in (21, 23) else round(
-                 latency / len(components) * 1000 * (0.065 / (1 + index / 4))
-                 * (0.8 + _fraction("layer", *key, component, str(index))), 2)}
-            for stage in _PREVIEW_MLA_STAGES for index, name in enumerate(_PREVIEW_LAYER_NAMES)
+            {
+                "stage_index": stage,
+                "name": name.format(stage=stage),
+                "latency_us": 0.0
+                if index in (21, 23)
+                else round(
+                    latency
+                    / len(components)
+                    * 1000
+                    * (0.065 / (1 + index / 4))
+                    * (0.8 + _fraction("layer", *key, component, str(index))),
+                    2,
+                ),
+            }
+            for stage in _PREVIEW_MLA_STAGES
+            for index, name in enumerate(_PREVIEW_LAYER_NAMES)
         ]
         # A stage's measured latency also holds the time between its layers.
-        stages = [{"stage_index": stage, "latency_us": round(1.05 * sum(
-            layer["latency_us"] for layer in layers if layer["stage_index"] == stage), 2)}
-            for stage in _PREVIEW_MLA_STAGES]
+        stages = [
+            {
+                "stage_index": stage,
+                "latency_us": round(
+                    1.05 * sum(layer["latency_us"] for layer in layers if layer["stage_index"] == stage), 2
+                ),
+            }
+            for stage in _PREVIEW_MLA_STAGES
+        ]
         report["components"][component] = {
             "execution_plan": plan,
             "mla_layer_stats": {"status": "ok", "layers": layers},
             "mla_stage_stats": {"status": "ok", "stages": stages},
         }
-    if model.get("performance", {}).get("scope") == "components":
+    independent = model.get("performance", {}).get("scope") == "components"
+    if independent or len(components) > 1:
         for index, (name, component) in enumerate(report["components"].items(), 1):
+            # A component measured alone runs faster than the whole model whose MLA time it shares.
+            factor = index if independent else index + 1
             measured = copy.deepcopy(metrics)
-            measured["throughput_fps"] *= index
+            measured["throughput_fps"] *= factor
             for key in ("latency_avg_ms", "latency_p50_ms", "latency_p95_ms", "latency_p99_ms"):
-                measured[key] /= index
+                measured[key] /= factor
             measured["energy_per_inference_joules"] = measured["avg_power_watts"] / measured["throughput_fps"]
-            component.update(metrics=measured, telemetry=copy.deepcopy(report["telemetry"]),
-                             workload=f"Independent {name.replace('_', ' ')} benchmark; illustrative preview data")
+            label = name.replace("_", " ")
+            workload = f"Independent {label} benchmark" if independent else f"{label} alone, synthetic inputs"
+            component.update(
+                metrics=measured,
+                telemetry=copy.deepcopy(report["telemetry"]),
+                workload=f"{workload}; illustrative preview data",
+            )
+    if independent:
         for key in ("metrics", "telemetry", "workload"):
             del report[key]
         report["scope"] = "components"
@@ -533,19 +630,23 @@ def _accuracy_report(model: dict, profile_id: str) -> dict[str, Any]:
     expected = tests.get("accuracy", {}).get("expected", {}).get(profile_id, {})
     datasets = {}
     for name, dataset in model["accuracy"]["datasets"].items():
-        # The FP32 baseline, measured on the package's own inputs, is the closer reference: it wins over a
-        # published score of the same metric.
-        entries = [entry for entry in model.get("reference_metrics", []) if entry["dataset"]["id"] == dataset["id"]]
-        entries.sort(key=lambda entry: entry.get("origin") == "fp32_baseline")
-        reference = {metric: value for entry in entries for metric, value in entry["metrics"].items()}
+        reference = {
+            metric: value
+            for entry in model.get("reference_metrics", [])
+            if entry.get("origin") == "baseline" and entry["dataset"]["id"] == dataset["id"]
+            for metric, value in entry["metrics"].items()
+        }
         available = 500 + int(_fraction("samples", *key, name) * 4500)
         datasets[name] = {
             **copy.deepcopy(sample),
             "evaluated_samples": available if _fraction("coverage", *key) < 0.5 else available // 5,
             "available_samples": available,
             "metrics": {
-                metric: round(reference.get(metric, 0.3 + _fraction("reference", *key, metric) * 0.6)
-                              * _worse(metric, _fraction("accuracy", *key, name, metric)), 4)
+                metric: round(
+                    reference.get(metric, 0.3 + _fraction("reference", *key, metric) * 0.6)
+                    * _worse(metric, _fraction("accuracy", *key, name, metric)),
+                    4,
+                )
                 for metric in expected.get(name) or dataset["required_metrics"]
             },
         }
@@ -563,8 +664,10 @@ def _benchmark_parameters(model: dict, benchmark: dict) -> dict[str, Any]:
     runtime it ran on."""
     return {
         benchmark["stage"]: model[benchmark["stage"]],
-        "builds": {build["component_id"]: {"run_id": build["run_id"], "artifact_sha256": build["artifact_sha256"]}
-                   for build in benchmark["builds"]},
+        "builds": {
+            build["component_id"]: {"run_id": build["run_id"], "artifact_sha256": build["artifact_sha256"]}
+            for build in benchmark["builds"]
+        },
         "runtime": resolve_benchmark_runtime(ROOT),
     }
 
@@ -583,20 +686,26 @@ def _mla_stage_simulation_test(model: dict, package: dict) -> dict[str, Any] | N
             key = (model["id"], profile_id, component, str(stage["stage_index"]))
             effective_tops = 4.0 + _fraction("tops", *key) * 20.0
             effective_ops = round(stage["latency_us"] * 1e-6 * effective_tops * 1e12)
-            stages.append({
-                "stage_index": stage["stage_index"],
-                "effective_ops": effective_ops,
-                "total_ops": round(effective_ops / (0.7 + _fraction("packing", *key) * 0.25)),
-                "simulated_latency_us": round(stage["latency_us"] * (0.8 + _fraction("simulated", *key) * 0.18), 3),
-            })
+            stages.append(
+                {
+                    "stage_index": stage["stage_index"],
+                    "effective_ops": effective_ops,
+                    "total_ops": round(effective_ops / (0.7 + _fraction("packing", *key) * 0.25)),
+                    "simulated_latency_us": round(stage["latency_us"] * (0.8 + _fraction("simulated", *key) * 0.18), 3),
+                }
+            )
         components[component] = {"status": "ok", "stages": stages}
     return {
         "suite": "performance",
         "name": "mla-stage-simulation",
         "status": "passed",
         "version": "1",
-        "summary": {"schema_version": 1, "model_id": model["id"], "build_profile_id": profile_id,
-                    "components": components},
+        "summary": {
+            "schema_version": 1,
+            "model_id": model["id"],
+            "build_profile_id": profile_id,
+            "components": components,
+        },
     }
 
 
@@ -621,13 +730,16 @@ def _fidelity_test(model: dict, package: dict) -> dict[str, Any] | None:
             "dataset": {field: config["dataset"][field] for field in ("id", "variant", "sha256")},
             "selection": config["selection"],
             "samples": config["selection"]["samples"],
-            "metrics": [{
-                "name": output,
-                "cosine_similarity": round(0.99 + _fraction("cosine", *key, output) * 0.0099, 6),
-                "normalized_rmse": round(_fraction("rmse", *key, output) * 0.02, 5),
-                "mean_absolute_error": round(_fraction("mae", *key, output) * 0.01, 5),
-                "max_absolute_error": round(_fraction("max", *key, output) * 0.05, 5),
-            } for output in config["outputs"]],
+            "metrics": [
+                {
+                    "name": output,
+                    "cosine_similarity": round(0.99 + _fraction("cosine", *key, output) * 0.0099, 6),
+                    "normalized_rmse": round(_fraction("rmse", *key, output) * 0.02, 5),
+                    "mean_absolute_error": round(_fraction("mae", *key, output) * 0.01, 5),
+                    "max_absolute_error": round(_fraction("max", *key, output) * 0.05, 5),
+                }
+                for output in config["outputs"]
+            ],
         },
     }
 
@@ -653,13 +765,18 @@ def _index() -> dict[str, Any]:
             # the DevKit has not benchmarked yet, which the browser shows as not measured.
             for profile_id, fingerprints in model.get("benchmark_fingerprints", {}).items():
                 for stage, fingerprint in fingerprints.items():
-                    if (profile_id not in benchmarked_profiles(source, stage)
-                            or (model["id"], profile_id) in _UNBENCHMARKED):
+                    if (
+                        profile_id not in benchmarked_profiles(source, stage)
+                        or (model["id"], profile_id) in _UNBENCHMARKED
+                    ):
                         continue
                     profile_builds = [build for build in model["builds"] if build["build_profile_id"] == profile_id]
                     package = next((item for item in model["packages"] if item["build_profile_id"] == profile_id), None)
                     benchmarks[fingerprint] = {
-                        "model": source, "profile": profile_id, "stage": stage, "builds": profile_builds,
+                        "model": source,
+                        "profile": profile_id,
+                        "stage": stage,
+                        "builds": profile_builds,
                         "parent_run_id": (package or profile_builds[0])["run_id"],
                     }
     return {
@@ -689,8 +806,10 @@ def _benchmark_run(run_id: str) -> dict:
         "commit_sha": _repository()["revisions"][-1]["sha"],
         "ci_run_url": f"https://github.com/sima-neat/models/actions/runs/{workflow}",
         "metadata": {
-            "model_id": benchmark["model"]["id"], "build_profile_id": benchmark["profile"],
-            "stage": benchmark["stage"], "package_run_id": benchmark["parent_run_id"],
+            "model_id": benchmark["model"]["id"],
+            "build_profile_id": benchmark["profile"],
+            "stage": benchmark["stage"],
+            "package_run_id": benchmark["parent_run_id"],
         },
     }
 
@@ -699,19 +818,33 @@ def _deployment_artifacts(archive: dict, run_id: str) -> list[dict]:
     """Native deployments use a small JSON index and separate path-preserving payload files."""
     paths = ["model.json", "weights/model.bin", "runtime/config.json"]
     total = archive["size_bytes"]
-    files = [{
-        "name": f"file-{hashlib.sha256(path.encode()).hexdigest()}",
-        "artifact_type": "model-file", "media_type": "application/octet-stream",
-        "sha256": _sha256("deployment-file", run_id, path),
-        "size_bytes": total // len(paths) + (total % len(paths) if index == 0 else 0),
-        "metadata": {"path": path},
-    } for index, path in enumerate(paths)]
-    return [{
-        **archive, "name": "package" if archive["artifact_type"] == "model-package" else "llima",
-        "size_bytes": 2048, "media_type": "application/json",
-        "metadata": {**archive.get("metadata", {}), "layout": "directory", "storage_backend": "s3",
-                     "file_count": len(files), "deployment_size_bytes": total},
-    }, *files]
+    files = [
+        {
+            "name": f"file-{hashlib.sha256(path.encode()).hexdigest()}",
+            "artifact_type": "model-file",
+            "media_type": "application/octet-stream",
+            "sha256": _sha256("deployment-file", run_id, path),
+            "size_bytes": total // len(paths) + (total % len(paths) if index == 0 else 0),
+            "metadata": {"path": path},
+        }
+        for index, path in enumerate(paths)
+    ]
+    return [
+        {
+            **archive,
+            "name": "package" if archive["artifact_type"] == "model-package" else "llima",
+            "size_bytes": 2048,
+            "media_type": "application/json",
+            "metadata": {
+                **archive.get("metadata", {}),
+                "layout": "directory",
+                "storage_backend": "s3",
+                "file_count": len(files),
+                "deployment_size_bytes": total,
+            },
+        },
+        *files,
+    ]
 
 
 class PreviewHandler(SimpleHTTPRequestHandler):
@@ -749,8 +882,12 @@ class PreviewHandler(SimpleHTTPRequestHandler):
             )
         elif path == "/reference-metrics.json":
             self._json(reference_metrics_by_model(_repository()["models"]))
-        elif path == "/low-accuracy-variants.json":
-            self._json(low_accuracy_variants(ROOT, _repository()["models"]))
+        elif path == "/dataset-names.json":
+            self._json(dataset_names(ROOT))
+        elif path == "/example-apps.json":
+            self._json(example_apps(_repository()["models"]))
+        elif path == "/paper-links.json":
+            self._json(paper_links(_repository()["models"]))
         elif path == "/component-pipelines.json":
             # The unbuilt sources request this name; an assembled portal requests the file it ships.
             self._json(component_pipelines(_repository()["models"]))
@@ -767,14 +904,26 @@ class PreviewHandler(SimpleHTTPRequestHandler):
         git_ref = query.get("git_ref", [GIT_REF])[0]
         if path == "/branches":
             runs = repository["runs"]
-            self._json({"branches": [{
-                "name": BRANCH, "git_ref": GIT_REF, "latest_run_at": runs[0]["created_at"], "run_count": len(runs),
-            }]})
+            self._json(
+                {
+                    "branches": [
+                        {
+                            "name": BRANCH,
+                            "git_ref": GIT_REF,
+                            "latest_run_at": runs[0]["created_at"],
+                            "run_count": len(runs),
+                        }
+                    ]
+                }
+            )
         elif path == "/runs":
             run_type = query.get("run_type", [""])[0]
-            runs = [run for run in repository["runs"] if run["git_ref"] == git_ref and (
-                run["run_type"] == run_type if run_type else run["run_type"] == "model_compile"
-            )]
+            runs = [
+                run
+                for run in repository["runs"]
+                if run["git_ref"] == git_ref
+                and (run["run_type"] == run_type if run_type else run["run_type"] == "model_compile")
+            ]
             self._json({"runs": runs, "has_more": False, "next_cursor": None})
         elif path == "/models" and git_ref == GIT_REF:
             compiler = query.get("toolchain_version", [""])[0]
@@ -782,15 +931,23 @@ class PreviewHandler(SimpleHTTPRequestHandler):
             self._json({"models": models, "count": len(models), "has_more": False, "next_cursor": None})
         elif path.startswith("/catalogs/") and git_ref == GIT_REF:
             revision = path.removeprefix("/catalogs/")
-            match = current if revision == "current" else next(
-                (item for item in repository["revisions"] if item["sha"] == revision), None
+            match = (
+                current
+                if revision == "current"
+                else next((item for item in repository["revisions"] if item["sha"] == revision), None)
             )
             if match is None:
                 self._not_found("catalog_not_found")
             else:
-                self._json({"catalog": {
-                    "git_ref": GIT_REF, "catalog_revision": match["sha"], "document": match["document"],
-                }})
+                self._json(
+                    {
+                        "catalog": {
+                            "git_ref": GIT_REF,
+                            "catalog_revision": match["sha"],
+                            "document": match["document"],
+                        }
+                    }
+                )
         elif path == "/resolve":
             fingerprint = query.get("fingerprint", [""])[0]
             benchmark = _index()["benchmarks"].get(fingerprint)
@@ -866,10 +1023,25 @@ class PreviewHandler(SimpleHTTPRequestHandler):
         elif rest == ["test-results"]:
             read = _performance_report if stage == "performance" else _accuracy_report
             report = read(model, benchmark["profile"])
+            if stage == "performance":
+                # publish_report adds the DevKit a performance result ran on to its summary.
+                report = {
+                    **report,
+                    "devkit": {
+                        "mla_frequency_hz": 1000000000,
+                        "cpu_frequency_khz": 1400000,
+                        "som_memory_gb": 16,
+                    },
+                }
             # The model browser reads the whole report from the stage's model test result.
-            self._json({"run_id": run_id, "test_results": [
-                {"suite": stage, "name": "model", "status": "passed", "version": "1", "summary": report},
-            ]})
+            self._json(
+                {
+                    "run_id": run_id,
+                    "test_results": [
+                        {"suite": stage, "name": "model", "status": "passed", "version": "1", "summary": report},
+                    ],
+                }
+            )
         elif len(rest) == 2 and rest[0] == "artifacts":
             self._download_link()
         else:
@@ -890,26 +1062,50 @@ class PreviewHandler(SimpleHTTPRequestHandler):
         elif rest == ["provenance"]:
             self._json({"run": run, **_provenance(model, build, compiler)})
         elif rest == ["test-results"]:
-            self._json({"run_id": run_id, "test_results": [
-                {"suite": "model", "name": "manifest-validation", "status": "passed", "duration_ms": 82},
-                {"suite": "model", "name": "deployment-validation" if native else "mpk-validation",
-                 "status": "passed", "duration_ms": 418},
-            ]})
+            self._json(
+                {
+                    "run_id": run_id,
+                    "test_results": [
+                        {"suite": "model", "name": "manifest-validation", "status": "passed", "duration_ms": 82},
+                        {
+                            "suite": "model",
+                            "name": "deployment-validation" if native else "mpk-validation",
+                            "status": "passed",
+                            "duration_ms": 418,
+                        },
+                    ],
+                }
+            )
         elif rest == ["metrics"]:
-            self._json({"run_id": run_id, "measurements": [
-                {"name": "compile.duration", "numeric_value": round(180.0 + _fraction("compile", run_id) * 900.0, 1)},
-            ]})
+            self._json(
+                {
+                    "run_id": run_id,
+                    "measurements": [
+                        {
+                            "name": "compile.duration",
+                            "numeric_value": round(180.0 + _fraction("compile", run_id) * 900.0, 1),
+                        },
+                    ],
+                }
+            )
         elif len(rest) == 2 and rest[0] == "artifacts":
             filename = mpk_filename(model, build["build_profile_id"], build["component_id"])
-            self._download_link(f"models/develop/{model['id']}/{build['build_profile_id']}/{build['component_id']}/{filename}")
+            self._download_link(
+                f"models/develop/{model['id']}/{build['build_profile_id']}/{build['component_id']}/{filename}"
+            )
         else:
             self._not_found("not_found")
 
     def _download_link(self, s3_key: str | None = None) -> None:
-        self._json({"artifact": {
-            "download_url": "/fixtures/model-report-performance.json", "download_url_expires_in": 300,
-            **({"s3_key": s3_key} if s3_key else {}),
-        }})
+        self._json(
+            {
+                "artifact": {
+                    "download_url": "/fixtures/model-report-performance.json",
+                    "download_url_expires_in": 300,
+                    **({"s3_key": s3_key} if s3_key else {}),
+                }
+            }
+        )
 
     def translate_path(self, path: str) -> str:
         # The fixtures stay in artifact-browser/ when --root serves an assembled portal. Normalizing

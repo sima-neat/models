@@ -1,10 +1,4 @@
-"""SuperGlue Outdoor's calibration inputs from the yfcc100m-keypoints cal pairs, for compile.py.
-
-The dataset holds each image's SuperPoint keypoints, best first, in pixels of SuperPoint's 640x480 input, their scores
-and their unit-length 256-d descriptors. The matcher takes exactly 512 real keypoints per image, so calibration uses
-only the pairs whose images both have 512. Keypoints are normalized as accuracy.py normalizes them: centred on the
-image and divided by 0.7 times its longer side.
-"""
+"""Select and normalize SuperGlue Outdoor's yfcc100m-keypoints calibration pairs for compile.py."""
 
 from __future__ import annotations
 
@@ -32,6 +26,21 @@ INPUT_SHAPES = {
 }
 # Calibration takes the first pairs of this seeded order.
 SEED = 42
+
+
+def prepare_calibration_data(dataset: Path, sample_count: int) -> dict[str, np.ndarray]:
+    """The first pairs of the seeded order, each input stacked along the batch axis.
+
+    The arrays are channels-last, as the Model Compiler takes calibration data. The ONNX inputs are channels-first.
+    """
+    with opened(dataset) as root:
+        pairs = seeded_pairs(root)
+        if len(pairs) < sample_count:
+            raise ValueError(f"calibration requires {sample_count} pairs, the dataset has {len(pairs)}")
+
+        stacked = [[*image_inputs(root, name0), *image_inputs(root, name1)] for name0, name1 in pairs[:sample_count]]
+
+    return {name: np.concatenate([inputs[index] for inputs in stacked]) for index, name in enumerate(INPUT_SHAPES)}
 
 
 @contextmanager
@@ -67,30 +76,24 @@ def seeded_pairs(root: Path) -> list[tuple[str, str]]:
     return pairs
 
 
-def normalized(keypoints: np.ndarray) -> np.ndarray:
-    size = np.array([IMAGE_WIDTH, IMAGE_HEIGHT], dtype=np.float64)
-    return ((keypoints.astype(np.float64) - size / 2) / (size.max() * 0.7)).astype(np.float32)
-
-
 def image_inputs(root: Path, name: str) -> list[np.ndarray]:
     """One image's keypoints [1, 1, 512, 2], scores [1, 1, 512, 1] and descriptors [1, 1, 512, 256]."""
     directory = root / "cal" / PurePosixPath(name).with_suffix("")
     keypoints = np.load(directory / "keypoints.npy", allow_pickle=False)
     scores = np.load(directory / "scores.npy", allow_pickle=False)
     descriptors = np.load(directory / "descriptors.npy", allow_pickle=False)
-    if keypoints.shape != (KEYPOINTS, 2) or scores.shape != (KEYPOINTS,) or descriptors.shape != (
-            KEYPOINTS, DESCRIPTOR_SIZE):
-        raise ValueError(f"{name}: unexpected keypoints {keypoints.shape}, scores {scores.shape} or descriptors "
-                         f"{descriptors.shape}")
+    if (
+        keypoints.shape != (KEYPOINTS, 2)
+        or scores.shape != (KEYPOINTS,)
+        or descriptors.shape != (KEYPOINTS, DESCRIPTOR_SIZE)
+    ):
+        raise ValueError(
+            f"{name}: unexpected keypoints {keypoints.shape}, scores {scores.shape} or descriptors {descriptors.shape}"
+        )
     values = (normalized(keypoints), scores[:, None], descriptors)
     return [np.ascontiguousarray(value, dtype=np.float32)[None, None] for value in values]
 
 
-def calibration_inputs(dataset: Path, samples: int) -> dict[str, np.ndarray]:
-    """The first pairs of the seeded order, each input stacked along the batch axis."""
-    with opened(dataset) as root:
-        pairs = seeded_pairs(root)
-        if len(pairs) < samples:
-            raise ValueError(f"calibration requires {samples} pairs, the dataset has {len(pairs)}")
-        stacked = [[*image_inputs(root, name0), *image_inputs(root, name1)] for name0, name1 in pairs[:samples]]
-    return {name: np.concatenate([inputs[index] for inputs in stacked]) for index, name in enumerate(INPUT_SHAPES)}
+def normalized(keypoints: np.ndarray) -> np.ndarray:
+    size = np.array([IMAGE_WIDTH, IMAGE_HEIGHT], dtype=np.float64)
+    return ((keypoints.astype(np.float64) - size / 2) / (size.max() * 0.7)).astype(np.float32)

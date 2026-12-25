@@ -1,5 +1,3 @@
-# A build profile of this model compiles for over 20 minutes, so it builds only on request.
-build-on-demand: true
 display_name: Supertonic 3
 description: Multilingual text-to-speech in ten voices.
 model_type: audio
@@ -19,10 +17,9 @@ license:
 upstream:
   repository: https://huggingface.co/Supertone/supertonic-3
   revision: 724fb5abbf5502583fb520898d45929e62f02c0b
+  paper_url: https://arxiv.org/abs/2503.23108
 
-compilation:
-  format: onnx
-  # The recipe opens the vector estimator and finds the vocoder beside it.
+conversion:
   source:
     repository: Supertone/supertonic-3
     revision: 724fb5abbf5502583fb520898d45929e62f02c0b
@@ -30,6 +27,12 @@ compilation:
     files:
       onnx/vector_estimator.onnx: {sha256: 883ac868ea0275ef0e991524dc64f16b3c0376efd7c320af6b53f5b780d7c61c, size_bytes: 256534781}
       onnx/vocoder.onnx: {sha256: 085de76dd8e8d5836d6ca66826601f615939218f90e519f70ee8a36ed2a4c4ba, size_bytes: 101424195}
+  # The graph of each component, rewritten by surgery.py, and the runtime tables its rewrite moved to the host.
+  outputs: [vector_estimator.onnx, vocoder.onnx, supertonic_runtime_data.npz]
+
+compilation:
+  format: onnx
+  source: conversion
   components: [vector_estimator, vocoder]
 
 resources:

@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 import yaml
+from model_registry import report_publication
+from model_registry.dependencies import catalog_inputs
 from model_registry.errors import ValidationError
 from model_registry.fingerprints import benchmark_fingerprint
 from model_registry.model import load_and_validate_model
@@ -87,6 +89,8 @@ def registered_build(root: Path, model_id: str, profile_id: str, components: lis
 
 
 def performance_report(components: list[str], **changes: object) -> dict:
+    """A whole-model performance report; a model of several components also measures each one alone, at 100 and
+    200 inferences per second in order."""
     return {
         "schema": "sima.model-report", "schema_version": 1, "stage": "performance",
         "runtime": {"pyneat": "3.0.0", "build": {}}, "workload": "MPK default", "metrics": dict(PERFORMANCE_METRICS),
@@ -95,7 +99,9 @@ def performance_report(components: list[str], **changes: object) -> dict:
             "execution_plan": {},
             "mla_layer_stats": {"status": "not requested", "layers": []},
             "mla_stage_stats": {"status": "not requested", "stages": []},
-        } for component in components},
+            **({"metrics": {**PERFORMANCE_METRICS, "throughput_fps": 100.0 * index}, "workload": f"{component} alone",
+                "telemetry": {}} if len(components) > 1 else {}),
+        } for index, component in enumerate(components, 1)},
         **changes,
     }  # fmt: skip
 
@@ -110,6 +116,23 @@ def dataset_result(**changes: object) -> dict:
 IMAGENET = "imagenet-2012-val"
 
 
+def without_alone(report: dict, component: str, *fields: str) -> dict:
+    """The report without the given fields, by default all three, of the component measured alone."""
+    for field in fields or ("metrics", "workload", "telemetry"):
+        del report["components"][component][field]
+    return report
+
+
+def measured_alone(report: dict, component: str) -> dict:
+    report["components"][component].update(metrics=dict(PERFORMANCE_METRICS), workload="alone", telemetry={})
+    return report
+
+
+def alone_without(report: dict, component: str, metric: str) -> dict:
+    del report["components"][component]["metrics"][metric]
+    return report
+
+
 def accuracy_report(datasets: dict | None = None) -> dict:
     """ResNet-50's accuracy report, on its one dataset unless ``datasets`` names others."""
     return {
@@ -119,41 +142,67 @@ def accuracy_report(datasets: dict | None = None) -> dict:
 
 
 def test_model_component_mpks_name_each_components_verified_mpk_in_model_order(tmp_path: Path) -> None:
-    builds = registered_build(tmp_path, "rf_detr_nano", "w8a8_w16a16", ["decoder", "backbone"])
-    profile_dir = tmp_path / "rf_detr_nano" / "w8a8_w16a16"
+    builds = registered_build(tmp_path, "rf_detr_nano", "w8a8_mixed_w16a16", ["decoder", "backbone"])
+    profile_dir = tmp_path / "rf_detr_nano" / "w8a8_mixed_w16a16"
 
-    mpks = compiled_mpks(tmp_path, model("rf_detr_nano"), "w8a8_w16a16")
+    mpks = compiled_mpks(tmp_path, model("rf_detr_nano"), "w8a8_mixed_w16a16")
 
     assert list(mpks) == ["backbone", "decoder"]
     assert {component: mpk["sha256"] for component, mpk in mpks.items()} == {
         component: build["artifact_sha256"] for component, build in builds.items()
     }
-    assert model_component_mpks(tmp_path, ROOT, "rf_detr_nano", "w8a8_w16a16") == [
+    assert model_component_mpks(tmp_path, ROOT, "rf_detr_nano", "w8a8_mixed_w16a16") == [
         f"backbone={profile_dir / 'backbone' / 'backbone_mpk.tar.gz'}",
         f"decoder={profile_dir / 'decoder' / 'decoder_mpk.tar.gz'}",
     ]
 
 
 def test_compiled_mpks_reject_an_mpk_that_does_not_match_its_recorded_digest(tmp_path: Path) -> None:
-    registered_build(tmp_path, "rf_detr_nano", "w8a8_w16a16", ["backbone", "decoder"])
-    (tmp_path / "rf_detr_nano" / "w8a8_w16a16" / "decoder" / "decoder_mpk.tar.gz").write_bytes(b"rebuilt")
+    registered_build(tmp_path, "rf_detr_nano", "w8a8_mixed_w16a16", ["backbone", "decoder"])
+    (tmp_path / "rf_detr_nano" / "w8a8_mixed_w16a16" / "decoder" / "decoder_mpk.tar.gz").write_bytes(b"rebuilt")
 
     with pytest.raises(ValidationError, match="MPK SHA-256 does not match compile-outputs.json"):
-        compiled_mpks(tmp_path, model("rf_detr_nano"), "w8a8_w16a16")
+        compiled_mpks(tmp_path, model("rf_detr_nano"), "w8a8_mixed_w16a16")
 
 
 def test_registered_builds_require_the_package_to_link_the_benchmarked_builds(tmp_path: Path) -> None:
-    builds = registered_build(tmp_path, "rf_detr_nano", "w8a8_w16a16", ["backbone", "decoder"])
-    assert _registered_builds(tmp_path, model("rf_detr_nano"), "w8a8_w16a16") == (builds, PACKAGE_RUN)
+    builds = registered_build(tmp_path, "rf_detr_nano", "w8a8_mixed_w16a16", ["backbone", "decoder"])
+    assert _registered_builds(tmp_path, model("rf_detr_nano"), "w8a8_mixed_w16a16") == (builds, PACKAGE_RUN)
 
-    receipt = tmp_path / "rf_detr_nano" / "w8a8_w16a16" / "packages" / "default" / "registry-publication.json"
+    receipt = tmp_path / "rf_detr_nano" / "w8a8_mixed_w16a16" / "packages" / "default" / "registry-publication.json"
     document = json.loads(receipt.read_text(encoding="utf-8"))
     # A package published from an earlier backbone build does not cover this benchmark.
     document["packages"][0]["component_run_ids"]["backbone"] = "00000000-0000-4000-8000-000000000099"
     write_json(receipt, document)
 
     with pytest.raises(ValidationError, match="the package does not link the benchmarked component builds"):
-        _registered_builds(tmp_path, model("rf_detr_nano"), "w8a8_w16a16")
+        _registered_builds(tmp_path, model("rf_detr_nano"), "w8a8_mixed_w16a16")
+
+
+def test_publication_reads_the_registered_builds_without_their_files(tmp_path: Path) -> None:
+    builds = registered_build(tmp_path, "rf_detr_nano", "w8a8_mixed_w16a16", ["backbone", "decoder"])
+    # The publish job downloads the staged receipts and compile outputs, never the MPKs the DevKit measured.
+    for mpk in tmp_path.rglob("*_mpk.tar.gz"):
+        mpk.unlink()
+
+    assert _registered_builds(tmp_path, model("rf_detr_nano"), "w8a8_mixed_w16a16") == (builds, PACKAGE_RUN)
+
+
+@pytest.mark.parametrize("digest", [None, "b" * 63, "B" * 64], ids=["missing", "short", "uppercase"])
+def test_publication_requires_each_recorded_mpk_digest(tmp_path: Path, digest: str | None) -> None:
+    registered_build(tmp_path, "rf_detr_nano", "w8a8_mixed_w16a16", ["backbone", "decoder"])
+    outputs_path = tmp_path / "rf_detr_nano" / "w8a8_mixed_w16a16" / "compile-outputs.json"
+    document = json.loads(outputs_path.read_text(encoding="utf-8"))
+    decoder = document["outputs"][1]
+    if digest is None:
+        del decoder["mpk_sha256"]
+    else:
+        decoder["mpk_sha256"] = digest
+    write_json(outputs_path, document)
+
+    # The benchmark fingerprint would otherwise name the decoder build by this value.
+    with pytest.raises(ValidationError, match="mpk_sha256 of decoder must be a lowercase SHA-256 digest"):
+        _registered_builds(tmp_path, model("rf_detr_nano"), "w8a8_mixed_w16a16")
 
 
 @pytest.mark.parametrize(
@@ -172,8 +221,16 @@ def test_registered_builds_require_the_package_to_link_the_benchmarked_builds(tm
          r"missing \[\], undeclared \['other'\]"),
         ("resnet_50", "w8a8", "accuracy", {**accuracy_report(), "metrics": {"top1_accuracy": 0.77}},
          "is not valid under any of the given schemas"),
-        ("rf_detr_nano", "w8a8_w16a16", "performance", performance_report(["decoder", "backbone"]),
+        ("rf_detr_nano", "w8a8_mixed_w16a16", "performance", performance_report(["decoder", "backbone"]),
          r"must describe the components \['backbone', 'decoder'\], in order"),
+        ("rf_detr_nano", "w8a8_mixed_w16a16", "performance", without_alone(performance_report(["backbone", "decoder"]),
+         "decoder"), r"each component must also be measured alone; missing \['decoder'\]"),
+        ("rf_detr_nano", "w8a8_mixed_w16a16", "performance", without_alone(performance_report(["backbone", "decoder"]),
+         "decoder", "telemetry"), "is not valid under any of the given schemas"),
+        ("rf_detr_nano", "w8a8_mixed_w16a16", "performance", alone_without(performance_report(["backbone", "decoder"]),
+         "decoder", "avg_power_watts"), "decoder: required performance metrics were not measured: avg_power_watts"),
+        ("resnet_50", "w8a8", "performance", measured_alone(performance_report(["model"]), "model"),
+         "a single-component model is measured only as the whole model"),
     ],
 )  # fmt: skip
 def test_check_report_holds_the_report_to_model_yaml(
@@ -204,12 +261,50 @@ def test_an_accuracy_score_in_its_units_range_passes() -> None:
     _check_metrics("report", "accuracy", {"coco_map": 0.5, "d1_all": 53.0, "epe": 2.5}, ["coco_map"])
 
 
+SPEECH_MODEL = "nemotron_3_5_asr_streaming_0_6b_320ms"
+
+
+def test_a_speech_performance_report_needs_rtfx_and_no_throughput(tmp_path: Path) -> None:
+    measured = {"rtfx": 8.2, "latency_avg_ms": 60.0, "encoder_latency_ms": 40.0, "avg_power_watts": 8.0}
+    write_json(tmp_path / REPORT_FILE, performance_report(["model"], metrics=measured))
+
+    check_report(tmp_path / REPORT_FILE, ROOT, SPEECH_MODEL, "w8a16", "performance")
+
+
+def test_a_speech_performance_report_without_rtfx_is_rejected(tmp_path: Path) -> None:
+    # What every other model must report does not make a speech report complete.
+    write_json(tmp_path / REPORT_FILE, performance_report(["model"]))
+
+    with pytest.raises(ValidationError, match="required performance metrics were not measured: rtfx"):
+        check_report(tmp_path / REPORT_FILE, ROOT, SPEECH_MODEL, "w8a16", "performance")
+
+
 def test_check_report_rejects_a_stage_the_profile_does_not_measure(tmp_path: Path) -> None:
     repository = repository_without_w16a16_accuracy(tmp_path)
     write_json(tmp_path / REPORT_FILE, accuracy_report())
 
     with pytest.raises(ValidationError, match="does not measure accuracy of w16a16"):
         check_report(tmp_path / REPORT_FILE, repository, "resnet_50", "w16a16", "accuracy")
+
+
+DEVKIT = {"mla_frequency_hz": 1000000000, "cpu_frequency_khz": 1400000, "som_memory_gb": 16}
+
+
+@pytest.mark.parametrize(("device_tree_model", "som_memory_gb"), [
+    ("SiMa.ai Modalix SoM 16Gig Board\x00", 16),
+    ("SiMa.ai Modalix SoM 8Gig Board\x00", 8),
+    ("SiMa.ai Modalix SoM Board\x00", None),
+    (None, None),
+])  # fmt: skip
+def test_som_memory_comes_from_the_device_tree_model(
+    monkeypatch, tmp_path: Path, device_tree_model: str | None, som_memory_gb: int | None
+) -> None:
+    path = tmp_path / "model"
+    if device_tree_model is not None:
+        path.write_text(device_tree_model, encoding="utf-8")
+    monkeypatch.setattr(report_publication, "SOM_MODEL", path)
+
+    assert report_publication._som_memory_gb() == som_memory_gb
 
 
 def publish(
@@ -219,7 +314,7 @@ def publish(
     write_json(output / REPORT_FILE, report)
     write_json(output / "environment.json", {
         "board_model": "Modalix", "kernel_release": "6.1", "machine": "aarch64", "cpu_count": 8,
-        "cpu_governor": "userspace", "mla_frequency_hz": 1000000000, "cpu_frequency_khz": 1400000,
+        "cpu_governor": "userspace", **DEVKIT,
     })  # fmt: skip
     (output / f"{stage}.log").write_text("measured\n", encoding="utf-8")
     calls = []
@@ -240,17 +335,18 @@ def publish(
 
 
 def test_publish_report_publishes_one_whole_model_run_under_the_package_run(tmp_path: Path) -> None:
-    builds = registered_build(tmp_path / "_compiled", "rf_detr_nano", "w8a8_w16a16", ["backbone", "decoder"])
+    builds = registered_build(tmp_path / "_compiled", "rf_detr_nano", "w8a8_mixed_w16a16", ["backbone", "decoder"])
     report = performance_report(["backbone", "decoder"])
 
-    calls, result = publish(tmp_path, "rf_detr_nano", "w8a8_w16a16", "performance", report)
+    calls, result = publish(tmp_path, "rf_detr_nano", "w8a8_mixed_w16a16", "performance", report)
 
-    fingerprint = benchmark_fingerprint(ROOT, model("rf_detr_nano"), "w8a8_w16a16", builds, "performance")
+    fingerprint = benchmark_fingerprint(ROOT, model("rf_detr_nano"), "w8a8_mixed_w16a16", builds, "performance")
     paths = [path for _, path, _ in calls]
     create = calls[0][2]
     assert create["run_type"] == "model_performance"
     assert create["parent_run_id"] == PACKAGE_RUN
     assert create["run_fingerprint"] == fingerprint
+    assert create["environment"]["properties"]["catalog_inputs"] == catalog_inputs(ROOT)
     assert result["benchmark_fingerprint"] == fingerprint and result["package_run_id"] == PACKAGE_RUN
     # Each component's compile run is an input of the one whole-model run.
     inputs = {path.rsplit("/", 1)[1]: body for _, path, body in calls if "/inputs/" in path}
@@ -262,24 +358,50 @@ def test_publish_report_publishes_one_whole_model_run_under_the_package_run(tmp_
     test_path = f"/v1/runs/{BENCHMARK_RUN}/test-results/performance/model"
     test_result = next(body for _, path, body in calls if path == test_path)
     assert test_result["status"] == "failed"
-    assert test_result["summary"] == report
+    assert test_result["summary"] == {**report, "devkit": DEVKIT}
+    assert create["environment"]["properties"]["som_memory_gb"] == 16
     assert test_result["report_artifact_id"] and test_result["log_artifact_id"]
     measurements = next(body for _, path, body in calls if path.endswith("/measurements/batch"))["measurements"]
-    assert {item["name"]: item["value"] for item in measurements} == {
-        METRICS[name]["registry_name"]: value for name, value in PERFORMANCE_METRICS.items()
-    }
-    assert all(
-        item["measurement_key"].startswith(f"{fingerprint}-") and item["sample_count"] == 1 for item in measurements
-    )
+    subject = {"model_id": "rf_detr_nano", "build_profile_id": "w8a8_mixed_w16a16"}
+    # The whole model's measurements keep their keys and carry no component; each component's, measured alone,
+    # carries its component_id.
+    by_key = {item["measurement_key"]: item for item in measurements}
+    assert len(by_key) == len(measurements)
+    for name, value in PERFORMANCE_METRICS.items():
+        whole = by_key[f"{fingerprint}-{name}"]
+        assert (whole["name"], whole["value"], whole["dimensions"]) == (METRICS[name]["registry_name"], value, subject)
+        for component, rate in (("backbone", 100.0), ("decoder", 200.0)):
+            item = by_key[f"{fingerprint}-{component}-{name}"]
+            assert item["dimensions"] == {**subject, "component_id": component}
+            assert item["value"] == (rate if name == "throughput_fps" else value)
+    assert len(measurements) == 3 * len(PERFORMANCE_METRICS)
+    assert all(item["sample_count"] == 1 for item in measurements)
     assert paths[-1] == f"/v1/runs/{BENCHMARK_RUN}/finalize"
+
+
+def test_whole_model_publication_keeps_each_components_core_evidence(tmp_path: Path) -> None:
+    registered_build(tmp_path / "_compiled", "rf_detr_nano", "w8a8_mixed_w16a16", ["backbone", "decoder"])
+    output = tmp_path / "_performance"
+    for name in ("benchmark-report.json", "backbone-benchmark-report.json", "decoder-benchmark-report.json"):
+        write_json(output / name, {"fps": 1})
+
+    calls, _ = publish(tmp_path, "rf_detr_nano", "w8a8_mixed_w16a16", "performance",
+                       performance_report(["backbone", "decoder"]))
+
+    artifacts = {path.rsplit("/", 1)[1] for _, path, _ in calls if "/artifacts/" in path}
+    assert {"core-benchmark-report", "core-benchmark-report-backbone", "core-benchmark-report-decoder"} <= artifacts
 
 
 def test_publish_report_counts_each_evaluated_accuracy_sample(tmp_path: Path) -> None:
     registered_build(tmp_path / "_compiled", "resnet_50", "w8a8", ["model"])
 
-    calls, result = publish(tmp_path, "resnet_50", "w8a8", "accuracy", accuracy_report())
+    report = accuracy_report()
+
+    calls, result = publish(tmp_path, "resnet_50", "w8a8", "accuracy", report)
 
     assert calls[0][2]["run_type"] == result["run_type"] == "model_accuracy"
+    # Only a performance result depends on the clocks, so only it carries the DevKit.
+    assert next(body for _, path, body in calls if "/test-results/" in path)["summary"] == report
     measurements = next(body for _, path, body in calls if path.endswith("/measurements/batch"))["measurements"]
     assert sorted(item["name"] for item in measurements) == [
         "model.accuracy.top1_accuracy",
@@ -386,13 +508,13 @@ def test_component_publication_keeps_measurements_and_core_evidence_distinct(tmp
     definition = model("rf_detr_nano")
     definition["performance"]["scope"] = "components"
     monkeypatch.setattr(publication, "_model", lambda *args: definition)
-    registered_build(tmp_path / "_compiled", "rf_detr_nano", "w8a8_w16a16", ["backbone", "decoder"])
+    registered_build(tmp_path / "_compiled", "rf_detr_nano", "w8a8_mixed_w16a16", ["backbone", "decoder"])
     report = component_performance_report()
     output = tmp_path / "_performance"
     output.mkdir()
     for name in report["components"]:
         write_json(output / f"{name}-benchmark-report.json", {"fps": 1})
-    calls, _ = publish(tmp_path, "rf_detr_nano", "w8a8_w16a16", "performance", report)
+    calls, _ = publish(tmp_path, "rf_detr_nano", "w8a8_mixed_w16a16", "performance", report)
     measurements = next(body for _, path, body in calls if path.endswith("/measurements/batch"))["measurements"]
     rates = {
         item["dimensions"]["component_id"]: item["value"]
@@ -409,7 +531,7 @@ def test_component_publication_keeps_measurements_and_core_evidence_distinct(tmp
 def test_report_scope_must_match_the_model_declaration(tmp_path):
     write_json(tmp_path / REPORT_FILE, component_performance_report())
     with pytest.raises(ValidationError, match="performance scope must be model"):
-        check_report(tmp_path / REPORT_FILE, ROOT, "rf_detr_nano", "w8a8_w16a16", "performance")
+        check_report(tmp_path / REPORT_FILE, ROOT, "rf_detr_nano", "w8a8_mixed_w16a16", "performance")
 
 
 def test_every_component_requires_its_own_metrics(tmp_path, monkeypatch):
@@ -424,4 +546,4 @@ def test_every_component_requires_its_own_metrics(tmp_path, monkeypatch):
     with pytest.raises(
         ValidationError, match="decoder: required performance metrics were not measured: avg_power_watts"
     ):
-        check_report(tmp_path / REPORT_FILE, ROOT, "rf_detr_nano", "w8a8_w16a16", "performance")
+        check_report(tmp_path / REPORT_FILE, ROOT, "rf_detr_nano", "w8a8_mixed_w16a16", "performance")

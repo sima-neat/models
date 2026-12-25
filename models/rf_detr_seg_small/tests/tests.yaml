@@ -3,8 +3,44 @@ conversion:
 compile:
   run_tests: true
 accuracy:
-  run_tests: false
-  skip_reason: "no develop report is published yet to set expected from"
+  run_tests: true
+  expected:
+    w8a16_w16a16:
+      coco-2017-val:
+        coco_box_ap50: 0.7017
+        coco_box_map: 0.5104
+        coco_mask_ap50: 0.6664
+        coco_mask_ap75: 0.4587
+        coco_mask_ap_large: 0.6983
+        coco_mask_ap_medium: 0.4808
+        coco_mask_ap_small: 0.1839
+        coco_mask_ar1: 0.3384
+        coco_mask_ar10: 0.5305
+        coco_mask_ar100: 0.5578
+        coco_mask_ar_large: 0.8087
+        coco_mask_ar_medium: 0.6267
+        coco_mask_ar_small: 0.3029
+        coco_mask_map: 0.4316
+    w8a16_w8a8_mixed:
+      coco-2017-val:
+        coco_box_ap50: 0.6887
+        coco_box_map: 0.4793
+        coco_mask_ap50: 0.6613
+        coco_mask_ap75: 0.4541
+        coco_mask_ap_large: 0.6898
+        coco_mask_ap_medium: 0.4781
+        coco_mask_ap_small: 0.1790
+        coco_mask_ar1: 0.3350
+        coco_mask_ar10: 0.5240
+        coco_mask_ar100: 0.5514
+        coco_mask_ar_large: 0.8060
+        coco_mask_ar_medium: 0.6170
+        coco_mask_ar_small: 0.2978
+        coco_mask_map: 0.4262
 performance:
-  run_tests: false
-  skip_reason: "no develop report is published yet to set expected from"
+  run_tests: true
+  expected:
+    w8a16_w16a16:
+      throughput_fps: 63.2
+    w8a16_w8a8_mixed:
+      throughput_fps: 73.9

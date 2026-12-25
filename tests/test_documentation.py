@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import re
 import struct
 import zlib
@@ -24,7 +25,9 @@ def _readme(overview: str, *, title: str = "Fixture Model") -> str:
     sections = []
     for heading in REQUIRED_SECTIONS:
         body = {
-            "Overview": overview, "Inputs": f"One image.\n\n{_CONTENT}", "Outputs": "One score.",
+            "Overview": overview,
+            "Inputs": f"One image.\n\n{_CONTENT}",
+            "Outputs": "One score.",
             "Building applications": BUILDING_APPLICATIONS,
         }[heading]
         sections.append(f"## {heading}\n\n{body}")
@@ -36,21 +39,27 @@ def _overview(words: int = 50) -> str:
 
 
 def _png(
-    width: int = 1200, height: int = 480, *, filter_byte: int = 0,
-    color_type: int = 2, ancillary: tuple[tuple[bytes, bytes], ...] = (),
+    width: int = 1200,
+    height: int = 480,
+    *,
+    filter_byte: int = 0,
+    color_type: int = 2,
+    ancillary: tuple[tuple[bytes, bytes], ...] = (),
 ) -> bytes:
     def chunk(kind: bytes, payload: bytes) -> bytes:
         return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload))
 
     channels = {2: 3, 6: 4}[color_type]
     rows = b"".join(bytes([filter_byte]) + b"\x22" * (width * channels) for _ in range(height))
-    return b"".join((
-        b"\x89PNG\r\n\x1a\n",
-        chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, color_type, 0, 0, 0)),
-        *(chunk(kind, data) for kind, data in ancillary),
-        chunk(b"IDAT", zlib.compress(rows)),
-        chunk(b"IEND", b""),
-    ))
+    return b"".join(
+        (
+            b"\x89PNG\r\n\x1a\n",
+            chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, color_type, 0, 0, 0)),
+            *(chunk(kind, data) for kind, data in ancillary),
+            chunk(b"IDAT", zlib.compress(rows)),
+            chunk(b"IEND", b""),
+        )
+    )
 
 
 def _indexed_png(palette: bytes, *, pixel: int = 0, filter_type: int = 0) -> bytes:
@@ -62,13 +71,15 @@ def _indexed_png(palette: bytes, *, pixel: int = 0, filter_type: int = 0) -> byt
     else:
         encoded_row = bytes([pixel]) * 1200
     rows = b"".join(bytes([filter_type]) + encoded_row for _ in range(480))
-    return b"".join((
-        b"\x89PNG\r\n\x1a\n",
-        chunk(b"IHDR", struct.pack(">IIBBBBB", 1200, 480, 8, 3, 0, 0, 0)),
-        chunk(b"PLTE", palette),
-        chunk(b"IDAT", zlib.compress(rows)),
-        chunk(b"IEND", b""),
-    ))
+    return b"".join(
+        (
+            b"\x89PNG\r\n\x1a\n",
+            chunk(b"IHDR", struct.pack(">IIBBBBB", 1200, 480, 8, 3, 0, 0, 0)),
+            chunk(b"PLTE", palette),
+            chunk(b"IDAT", zlib.compress(rows)),
+            chunk(b"IEND", b""),
+        )
+    )
 
 
 def test_repository_model_readmes_follow_the_documentation_contract() -> None:
@@ -77,7 +88,9 @@ def test_repository_model_readmes_follow_the_documentation_contract() -> None:
         model_dir = manifest.parent
         model = load_model(model_dir)
         documentation = load_model_documentation(
-            model_dir, model["display_name"], repository=root,
+            model_dir,
+            model["display_name"],
+            repository=root,
             is_genai=any(component["interface"]["format"] == "huggingface" for component in model["components"]),
         )
         assert documentation["source_path"] == f"models/{model_dir.name}/README.md"
@@ -90,8 +103,10 @@ def test_building_applications_matches_deployment_backend(tmp_path: Path, is_gen
     model_dir = tmp_path / "models" / "fixture"
     model_dir.mkdir(parents=True)
     (model_dir / "hero.png").write_bytes(_png())
-    expected, wrong = (GENAI_BUILDING_APPLICATIONS, BUILDING_APPLICATIONS) if is_genai else (
-        BUILDING_APPLICATIONS, GENAI_BUILDING_APPLICATIONS
+    expected, wrong = (
+        (GENAI_BUILDING_APPLICATIONS, BUILDING_APPLICATIONS)
+        if is_genai
+        else (BUILDING_APPLICATIONS, GENAI_BUILDING_APPLICATIONS)
     )
     readme = model_dir / "README.md"
     readme.write_text(_readme(_overview()).replace(BUILDING_APPLICATIONS, expected), encoding="utf-8")
@@ -119,6 +134,43 @@ def test_model_readme_contract_requires_the_hero_line(tmp_path: Path) -> None:
 
     with pytest.raises(ValidationError, match="must begin with H1"):
         load_model_documentation(model_dir, "Fixture Model", repository=tmp_path)
+
+
+def _performance_decoders(script: Path) -> set[str]:
+    """Check direct decoder settings and those on the inference class the benchmark constructs."""
+    stage = ast.parse(script.read_bytes(), filename=str(script))
+    sources: list[ast.AST] = [stage]
+    constructors = {
+        node.func.id for node in ast.walk(stage) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+    }
+    classes = {
+        alias.name
+        for node in stage.body
+        if isinstance(node, ast.ImportFrom) and node.module == "inference"
+        for alias in node.names
+        if (alias.asname or alias.name) in constructors
+    }
+    if classes:
+        inference = script.with_name("inference.py")
+        tree = ast.parse(inference.read_bytes(), filename=str(inference))
+        sources.extend(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name in classes)
+    return {
+        node.attr
+        for source in sources
+        for node in ast.walk(source)
+        if isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Attribute)
+        and node.value.attr == "BoxDecodeType"
+    }
+
+
+def test_repository_model_readmes_name_the_box_decode_type_of_their_performance_script() -> None:
+    root = Path(__file__).resolve().parents[1]
+    for readme in sorted((root / "models").glob("*/README.md")):
+        script = readme.parent / "scripts" / "performance.py"
+        selected = _performance_decoders(script) if script.is_file() else set()
+        named = set(re.findall(r"\[BoxDecode\]\(\S+\) with decode type `(\w+)`", readme.read_text(encoding="utf-8")))
+        assert named == selected, f"{readme} names {sorted(named)}, but {script.name} selects {sorted(selected)}"
 
 
 def test_repository_model_readme_shell_blocks_do_not_use_redirection_shaped_placeholders() -> None:
@@ -206,7 +258,8 @@ def test_model_readme_contract_accepts_plain_words_near_banned_terms(tmp_path: P
     model_dir = tmp_path / "models" / "fixture"
     model_dir.mkdir(parents=True)
     markdown = _readme(_overview()).replace(
-        _CONTENT, "Pass the feature map and the label map to the next component.",
+        _CONTENT,
+        "Pass the feature map and the label map to the next component.",
     )
     (model_dir / "README.md").write_text(markdown, encoding="utf-8")
     (model_dir / "hero.png").write_bytes(_png())
@@ -237,7 +290,8 @@ def test_model_readme_word_limit_ignores_table_layout(tmp_path: Path) -> None:
 
     load_model_documentation(model_dir, "Fixture Model", repository=tmp_path)
     (model_dir / "README.md").write_text(
-        _readme(_overview()).replace(_CONTENT, table + "\n| `extra` |"), encoding="utf-8",
+        _readme(_overview()).replace(_CONTENT, table + "\n| `extra` |"),
+        encoding="utf-8",
     )
     with pytest.raises(ValidationError, match=f"at most {MAX_README_WORDS} words"):
         load_model_documentation(model_dir, "Fixture Model", repository=tmp_path)
@@ -277,7 +331,8 @@ def test_model_readme_contract_accepts_autolink_in_overview(tmp_path: Path) -> N
     model_dir = tmp_path / "models" / "fixture"
     model_dir.mkdir(parents=True)
     (model_dir / "README.md").write_text(
-        _readme(_overview(49) + "\n<https://huggingface.co/example>"), encoding="utf-8",
+        _readme(_overview(49) + "\n<https://huggingface.co/example>"),
+        encoding="utf-8",
     )
     (model_dir / "hero.png").write_bytes(_png())
 
@@ -392,7 +447,9 @@ def test_model_readme_contract_rejects_undecodable_hero_pixels(tmp_path: Path) -
     ],
 )
 def test_model_readme_contract_rejects_invalid_ancillary_chunks(
-    tmp_path: Path, payload: bytes, message: str,
+    tmp_path: Path,
+    payload: bytes,
+    message: str,
 ) -> None:
     model_dir = tmp_path / "models" / "fixture"
     model_dir.mkdir(parents=True)
@@ -436,11 +493,13 @@ def test_model_readme_contract_rejects_undefined_palette_index(tmp_path: Path) -
 
 
 def test_model_readme_contract_rejects_pipe_table_without_leading_delimiter(tmp_path: Path) -> None:
-    overview = "\n".join((
-        "Name | Value",
-        "--- | ---",
-        "model | " + _overview(48),
-    ))
+    overview = "\n".join(
+        (
+            "Name | Value",
+            "--- | ---",
+            "model | " + _overview(48),
+        )
+    )
     model_dir = tmp_path / "models" / "fixture"
     model_dir.mkdir(parents=True)
     (model_dir / "README.md").write_text(_readme(overview), encoding="utf-8")
@@ -476,7 +535,8 @@ def test_model_readme_contract_rejects_setext_h2_outside_overview(tmp_path: Path
     model_dir = tmp_path / "models" / "fixture"
     model_dir.mkdir(parents=True)
     markdown = _readme(_overview()).replace(
-        _CONTENT, f"{_CONTENT}\n\nUnexpected section\n---\n\nUnexpected content.",
+        _CONTENT,
+        f"{_CONTENT}\n\nUnexpected section\n---\n\nUnexpected content.",
     )
     (model_dir / "README.md").write_text(markdown, encoding="utf-8")
     (model_dir / "hero.png").write_bytes(_png())
@@ -487,7 +547,8 @@ def test_model_readme_contract_rejects_setext_h2_outside_overview(tmp_path: Path
 
 @pytest.mark.parametrize("container", ("> quoted paragraph", "- list item"))
 def test_model_readme_contract_accepts_root_thematic_break_after_container(
-    tmp_path: Path, container: str,
+    tmp_path: Path,
+    container: str,
 ) -> None:
     model_dir = tmp_path / "models" / "fixture"
     model_dir.mkdir(parents=True)
@@ -506,7 +567,8 @@ def test_model_readme_contract_recognizes_inline_markup_in_setext_h2(tmp_path: P
     model_dir = tmp_path / "models" / "fixture"
     model_dir.mkdir(parents=True)
     markdown = _readme(_overview()).replace(
-        _CONTENT, f"{_CONTENT}\n\n{heading}\n---\n\nUnexpected content.",
+        _CONTENT,
+        f"{_CONTENT}\n\n{heading}\n---\n\nUnexpected content.",
     )
     (model_dir / "README.md").write_text(markdown, encoding="utf-8")
     (model_dir / "hero.png").write_bytes(_png())
@@ -531,7 +593,8 @@ def test_model_readme_contract_rejects_nonstandard_headings(tmp_path: Path, head
 
 
 @pytest.mark.parametrize(
-    "heading", ("> ### Setup", "- ### Setup", "1. ### Setup", "- > ### Setup", "> Unexpected\n> ---"),
+    "heading",
+    ("> ### Setup", "- ### Setup", "1. ### Setup", "- > ### Setup", "> Unexpected\n> ---"),
 )
 def test_model_readme_contract_rejects_headings_in_markdown_containers(tmp_path: Path, heading: str) -> None:
     model_dir = tmp_path / "models" / "fixture"
@@ -557,7 +620,8 @@ def test_model_readme_contract_rejects_headings_in_markdown_containers(tmp_path:
     ),
 )
 def test_model_readme_contract_rejects_headings_on_list_continuation_lines(
-    tmp_path: Path, heading: str,
+    tmp_path: Path,
+    heading: str,
 ) -> None:
     model_dir = tmp_path / "models" / "fixture"
     model_dir.mkdir(parents=True)
@@ -613,7 +677,8 @@ def test_model_readme_contract_ignores_h2_inside_fenced_code(tmp_path: Path, mar
     model_dir = tmp_path / "models" / "fixture"
     model_dir.mkdir(parents=True)
     markdown = _readme(_overview()).replace(
-        _CONTENT, f"{marker}bash\n## Setup\necho setup\nUnexpected\n---\n{marker}",
+        _CONTENT,
+        f"{marker}bash\n## Setup\necho setup\nUnexpected\n---\n{marker}",
     )
     (model_dir / "README.md").write_text(markdown, encoding="utf-8")
     (model_dir / "hero.png").write_bytes(_png())
@@ -627,7 +692,8 @@ def test_model_readme_contract_keeps_active_fence_content_opaque(tmp_path: Path)
     model_dir = tmp_path / "models" / "fixture"
     model_dir.mkdir(parents=True)
     markdown = _readme(_overview()).replace(
-        _CONTENT, "````text\n- ```\n## not a section\n````",
+        _CONTENT,
+        "````text\n- ```\n## not a section\n````",
     )
     (model_dir / "README.md").write_text(markdown, encoding="utf-8")
     (model_dir / "hero.png").write_bytes(_png())
@@ -641,7 +707,8 @@ def test_model_readme_contract_keeps_blank_lines_in_list_fences(tmp_path: Path) 
     model_dir = tmp_path / "models" / "fixture"
     model_dir.mkdir(parents=True)
     markdown = _readme(_overview()).replace(
-        _CONTENT, "- ```bash\n\n  ## configure\n  echo ready\n  ```",
+        _CONTENT,
+        "- ```bash\n\n  ## configure\n  echo ready\n  ```",
     )
     (model_dir / "README.md").write_text(markdown, encoding="utf-8")
     (model_dir / "hero.png").write_bytes(_png())
@@ -655,7 +722,8 @@ def test_model_readme_contract_keeps_five_space_list_padding_as_code(tmp_path: P
     model_dir = tmp_path / "models" / "fixture"
     model_dir.mkdir(parents=True)
     markdown = _readme(_overview()).replace(
-        _CONTENT, "-     ### configure\n      echo ready",
+        _CONTENT,
+        "-     ### configure\n      echo ready",
     )
     (model_dir / "README.md").write_text(markdown, encoding="utf-8")
     (model_dir / "hero.png").write_bytes(_png())
@@ -669,7 +737,8 @@ def test_model_readme_contract_ends_fence_when_its_container_ends(tmp_path: Path
     model_dir = tmp_path / "models" / "fixture"
     model_dir.mkdir(parents=True)
     markdown = _readme(_overview()).replace(
-        _CONTENT, "> ~~~text\n## Unexpected\n~~~",
+        _CONTENT,
+        "> ~~~text\n## Unexpected\n~~~",
     )
     (model_dir / "README.md").write_text(markdown, encoding="utf-8")
     (model_dir / "hero.png").write_bytes(_png())
