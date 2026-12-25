@@ -205,6 +205,8 @@ MODELS_REPOSITORY_LINK = re.compile(r"https://github\.com/sima-neat/models/(?:bl
 INTERNAL_TREES = ("AGENTS.md", "agents/", "design-doc/")
 # AGENTS.md is loaded into every agent session, so its length is a cost on every task.
 AGENTS_LINE_BUDGET = 150
+# An agent loads the whole SKILL.md, so detail belongs in the skill's references/.
+SKILL_LINE_BUDGET = 500
 # Claude Code reads skills from .claude/skills/, and Codex from .agents/skills/.
 SKILL_DISCOVERY_FOLDERS = (".claude/skills", ".agents/skills")
 FRONTMATTER = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
@@ -384,6 +386,11 @@ def test_skills_have_the_required_shape() -> None:
             for document in sorted(folder.rglob("*.md"))
             if document != skill and document.resolve() not in linked
         ]
+        line_count = len(skill.read_text(encoding="utf-8").splitlines())
+        if line_count > SKILL_LINE_BUDGET:
+            failures.append(
+                f"{name}/SKILL.md: {line_count} lines, more than {SKILL_LINE_BUDGET}: move detail into its references/"
+            )
     for folder in _customer_skill_folders():
         playbook = folder / "playbook.yml"
         playbook_fields = yaml.safe_load(playbook.read_text(encoding="utf-8")) if playbook.is_file() else None
