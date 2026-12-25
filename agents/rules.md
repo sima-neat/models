@@ -309,7 +309,8 @@ later or never. Apply them while you write.
   benchmark = detector.model.benchmark(options)
   ```
 
-  - An image model takes one 1280x720 RGB frame per sample. For an oriented detector, INT8 builds
+  - An image model takes one 1280x720 RGB frame per sample. A model of a small crop, such as an
+    MNIST digit, takes one dataset crop instead. For an oriented detector, INT8 builds
     letterbox that frame to 1024x1024 inside Neat and decode the rotated boxes, while BF16 builds
     letterbox on the CPU before timing (disclosed under `Not timed:`) and decode inside Neat.
     Cutting DOTA images into windows and merging the results belong to `accuracy.py` and the baseline.
