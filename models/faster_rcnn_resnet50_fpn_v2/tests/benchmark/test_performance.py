@@ -5,6 +5,7 @@ from __future__ import annotations
 import queue
 import threading
 import time
+import weakref
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -129,6 +130,22 @@ def test_drain_tells_the_end_of_stream_from_a_timeout(performance_script: Module
     assert list(performance_script.drain(runner(), "box head", {"box head": 1}, 10)) == [[1]]
     with pytest.raises(RuntimeError, match="1 of 2"):
         list(performance_script.drain(runner(), "box head", {"box head": 2}, 10))
+
+
+def test_drain_keeps_no_output_that_the_caller_released(performance_script: ModuleType) -> None:
+    class Output:
+        pass
+
+    outputs = (SimpleNamespace(tensors=[Output()]) if frame == 0 else None for frame in range(2))
+    drained = performance_script.drain(
+        SimpleNamespace(pull=lambda timeout: next(outputs)), "backbone", {"backbone": 1}, 10
+    )
+
+    tensors = next(drained)
+    alive = weakref.ref(tensors[0])
+    del tensors
+
+    assert alive() is None
 
 
 def test_a_failed_prediction_stops_before_timing(

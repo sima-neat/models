@@ -43,10 +43,21 @@ def quantize(values: np.ndarray, raw: Any) -> tuple[np.ndarray, np.ndarray]:
     return stored, (stored.astype(np.float32) - raw.zero_point) * np.float32(1 / raw.scale)
 
 
-def padded(rows: np.ndarray, raw: Any) -> np.ndarray:
-    """Raw INT8 outputs pad each row to 16 channels. The padding holds a value that would show if it were read."""
-    width = -(-rows.shape[1] // 16) * 16 if raw.scale is not None else rows.shape[1]
-    return np.pad(rows, ((0, 0), (0, width - rows.shape[1])), constant_values=100)
+def padded(rows: np.ndarray) -> np.ndarray:
+    """The MLA pads each row to 16 channels. The padding holds a large value that would show if it were read."""
+    width = -(-rows.shape[1] // 16) * 16
+    filler = 100 if rows.dtype == np.int8 else to_bf16(np.float32([1000]))[0]
+    return np.pad(rows, ((0, 0), (0, width - rows.shape[1])), constant_values=filler)
+
+
+def limits(inference: ModuleType) -> dict[str, float]:
+    detector = inference.FasterRcnnResnet50FpnV2
+    return {
+        "score_threshold": detector.SCORE_THRESHOLD,
+        "nms_threshold": detector.NMS_THRESHOLD,
+        "min_size": detector.BOX_MIN_SIZE,
+        "limit": detector.MAX_DETECTIONS,
+    }
 
 
 def map_cells(case: str) -> np.ndarray:
@@ -79,8 +90,9 @@ def test_kernel_proposes_and_pools_like_the_reference(
     raw = inference.RawFormat(scale, -20) if kind == "int8" else inference.RawFormat()
     grid_raw = inference.RawFormat(50.0, -100) if kind == "int8" else inference.RawFormat()
     stored, real = quantize(map_cells(case), raw)
-    stored = padded(stored, raw)
-    rows = raw.rows(stored, CELLS)
+    # Neat's view of the padded output: its shape leaves out the padding, and its strides step over it.
+    stored = padded(stored)[None, None, :, :271]
+    rows = raw.rows(stored, CELLS, 271)
     picture = (1066.67, 800.0)
     kernel = inference.DetectionKernel(800, 1344, REGIONS, 25)
 
@@ -111,7 +123,7 @@ def test_kernel_clears_the_regions_of_a_fuller_frame(kind: str, load_script: Cal
     inference = load_script("inference")
     raw = inference.RawFormat(40.0, -20) if kind == "int8" else inference.RawFormat()
     stored, _ = quantize(map_cells("many"), raw)
-    rows = raw.rows(stored, CELLS)
+    rows = raw.rows(stored, CELLS, 271)
     kernel = inference.DetectionKernel(800, 1344, REGIONS, 25)
     boxes = kernel.proposals(rows, 16, 2, (1344, 800))
     fresh, reused = (np.full((200, 96, 256), raw.zero_point, raw.dtype) for _ in range(2))
@@ -137,7 +149,7 @@ def test_pooling_reads_the_map_edge_for_a_region_at_the_input_corner(
     )
     grid = np.zeros((200, 96, 256), np.uint16)
 
-    inference.DetectionKernel(800, 1344, REGIONS, 25).pool(raw.rows(stored, CELLS), boxes, grid, raw, 0)
+    inference.DetectionKernel(800, 1344, REGIONS, 25).pool(raw.rows(stored, CELLS, 271), boxes, grid, raw, 0)
 
     features, _, _ = calibration.split_cells(real.T[None, :, None])
     want = calibration.tile_regions(calibration.roi_align(features, boxes))
@@ -166,14 +178,15 @@ def test_kernel_detections_match_the_reference(count: int, kind: str, load_scrip
     logit_raw = inference.RawFormat(10.0, 3) if kind == "int8" else inference.RawFormat()
     delta_raw = inference.RawFormat(30.0, -5) if kind == "int8" else inference.RawFormat()
     (logits, real_logits), (deltas, real_deltas) = quantize(logits, logit_raw), quantize(deltas, delta_raw)
-    logits, deltas = padded(logits, logit_raw), padded(deltas, delta_raw)
+    logits, deltas = padded(logits), padded(deltas)
     rng = np.random.default_rng(2)
     corners = rng.uniform(0, 700, (count, 2))
     proposals = np.concatenate([corners, corners + rng.uniform(1, 400, (count, 2))], axis=1).astype(np.float32)
     picture = (1066.67, 800.0)
 
     kernel = inference.DetectionKernel(800, 1344, REGIONS, 25)
-    found = kernel.detections(logit_raw.rows(logits, REGIONS), delta_raw.rows(deltas, REGIONS), proposals, picture)
+    logit_rows, delta_rows = logit_raw.rows(logits, REGIONS, 91), delta_raw.rows(deltas, REGIONS, 364)
+    found = kernel.detections(logit_rows, delta_rows, proposals, picture, **limits(inference))
 
     expected = baseline.decode_detections([as_output(real_logits), as_output(real_deltas)], proposals, picture)
     assert len(expected) == min(100, len(expected)) and bool(len(expected)) == bool(count)
@@ -189,7 +202,9 @@ def test_kernel_rejects_a_logit_that_is_not_finite(load_script: Callable[[str], 
     kernel = inference.DetectionKernel(800, 1344, REGIONS, 25)
 
     with pytest.raises(RuntimeError, match="not finite"):
-        kernel.detections(raw.rows(logits, REGIONS), raw.rows(deltas, REGIONS), boxes, (1344, 800))
+        kernel.detections(
+            raw.rows(logits, REGIONS, 91), raw.rows(deltas, REGIONS, 364), boxes, (1344, 800), **limits(inference)
+        )
 
 
 def test_inference_declares_the_sizes_and_gains_of_the_converted_graphs(
@@ -202,17 +217,29 @@ def test_inference_declares_the_sizes_and_gains_of_the_converted_graphs(
     assert {name: getattr(detector, name) for name in names} == {name: getattr(surgery, name) for name in names}
 
 
-def test_raw_rows_reject_another_type_or_layout(load_script: Callable[[str], ModuleType]) -> None:
+def test_raw_rows_step_over_padding_and_reject_another_layout(load_script: Callable[[str], ModuleType]) -> None:
     raw = load_script("inference").RawFormat(4.0, 1)
+    values = np.zeros((1, 25, 12, 96), np.int8)
 
-    assert raw.rows(np.zeros((1, 25, 12, 96), np.int8), REGIONS).stride == 96
-    for values in (np.zeros((300, 96), np.float32), np.zeros((300, 96), np.int8).T, np.zeros((299, 96), np.int8)):
-        with pytest.raises(ValueError, match="contiguous int8 rows"):
-            raw.rows(values, REGIONS)
+    for rows in (values, values[..., :91], values.reshape(300, 96), values[..., :91][:, :, None]):
+        assert raw.rows(rows, REGIONS, 91).stride == 96
+    assert raw.rows(np.zeros((1, 25, 12, 91), np.int8), REGIONS, 91).stride == 91
+
+    for rows in (
+        values.astype(np.float32),
+        # Channels before regions, every second channel, padding between grid rows, too few channels, too few regions.
+        values.transpose(0, 3, 1, 2),
+        np.zeros((300, 192), np.int8)[:, ::2],
+        np.zeros((1, 25, 13, 96), np.int8)[:, :, :12],
+        values[..., :90],
+        values[:, :24],
+    ):
+        with pytest.raises(ValueError, match="evenly spaced rows of 91 int8 values"):
+            raw.rows(rows, REGIONS, 91)
 
 
 class FakeTensor:
-    """A PyNeat tensor stand-in with its values and Core's two ways to read them."""
+    """A PyNeat tensor stand-in. As in PyNeat, its type can be relabeled and NumPy cannot view BF16."""
 
     def __init__(self, array: np.ndarray, dtype: str = "Int8") -> None:
         self.array, self.dtype = array, dtype
@@ -220,9 +247,6 @@ class FakeTensor:
     def to_numpy(self, copy: bool = True) -> np.ndarray:
         assert self.dtype != "BFloat16", "PyNeat has no NumPy view of BF16"
         return self.array.copy() if copy else self.array
-
-    def copy_dense_bytes_tight(self) -> bytes:
-        return self.array.tobytes()
 
 
 # Raw formats of the fake components, as their MPK manifests state them. BF16 components cast instead.
@@ -263,25 +287,30 @@ def write_package(directory: Path, kind: str = "int8") -> list[Path]:
 
 @pytest.fixture
 def runtime(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
-    """PyNeat whose backbone returns the same maps for every frame, and whose box head answers from the regions."""
+    """PyNeat whose components return the same outputs for every frame and keep the inputs they were given.
+
+    The backbone's output hides its padding in the strides, and the box head's two outputs show it as extra channels.
+    """
     pyneat = MagicMock(__version__="test")
-    pyneat.TensorDType.BFloat16 = "BFloat16"
+    pyneat.TensorDType.BFloat16, pyneat.TensorDType.UInt16 = "BFloat16", "UInt16"
     pyneat.Tensor.from_numpy.side_effect = lambda array, **_: FakeTensor(np.array(array))
     monkeypatch.setitem(sys.modules, "pyneat", pyneat)
     state = SimpleNamespace(pyneat=pyneat, raw={}, options=[], frames=[], grids=[], closed=[])
 
-    def output(values: np.ndarray, raw: Any) -> FakeTensor:
+    def output(values: np.ndarray, raw: Any, *shape: int) -> FakeTensor:
         stored, _ = quantize(values, raw)
-        return FakeTensor(padded(stored, raw), "BFloat16" if raw.scale is None else "Int8")
+        return FakeTensor(padded(stored).reshape(1, *shape, -1), "BFloat16" if raw.scale is None else "Int8")
 
     def backbone(inputs: list[FakeTensor], timeout_ms: int) -> list[FakeTensor]:
         state.frames.append(inputs[0].array)
-        return [output(map_cells("many"), state.raw[271])]
+        cells = output(map_cells("many"), state.raw[271], 1, CELLS)
+        cells.array = cells.array[..., :271]
+        return [cells]
 
     def box_head(inputs: list[FakeTensor], timeout_ms: int) -> list[FakeTensor]:
         state.grids.append(inputs[0].array)
         logits, deltas = box_head_rows(REGIONS)
-        return [output(logits, state.raw[91]), output(deltas, state.raw[364])]
+        return [output(logits, state.raw[91], 25, 12), output(deltas, state.raw[364], 25, 12)]
 
     def runner(name: str, run: Callable) -> SimpleNamespace:
         return SimpleNamespace(run=run, close=lambda: state.closed.append(name))
@@ -320,7 +349,7 @@ def test_inference_joins_both_components_and_returns_boxes_in_frame_pixels(
         regions = model.region_values()
 
     _, real = quantize(map_cells("many"), runtime.raw[271])
-    _, objectness, deltas = calibration.split_cells(real.T[None, :, None])
+    features, objectness, deltas = calibration.split_cells(real.T[None, :, None])
     picture = (640 * 800 / 480, 800)
     proposals = calibration.propose(objectness, deltas, picture)
     outputs = [as_output(quantize(rows, runtime.raw[rows.shape[1]])[1]) for rows in box_head_rows(REGIONS)]
@@ -328,8 +357,15 @@ def test_inference_joins_both_components_and_returns_boxes_in_frame_pixels(
     expected[:, :4] *= 480 / 800
     np.testing.assert_allclose(found, expected, atol=2e-3)
     np.testing.assert_array_equal(runtime.grids[0], runtime.grids[1])
-    # The benchmark feeds these float32 regions to the box head, whose quantization must give the raw grid back.
+    # The box head receives each proposal's pooled map in its own cell and in the box head's input format.
     grid_raw = inference.RawFormat(50.0, -100) if kind == "int8" else inference.RawFormat()
+    want = calibration.tile_regions(calibration.roi_align(features, proposals))
+    if kind == "int8":
+        want = np.clip(want * grid_raw.scale + grid_raw.zero_point, -128, 127)
+        assert np.abs(runtime.grids[0] - want).max() < 0.51
+    else:
+        np.testing.assert_allclose(from_bf16(runtime.grids[0]), want, atol=0.01, rtol=0.005)
+    # The benchmark feeds the box head float32 regions, whose quantization must give the raw grid back.
     assert regions.dtype == np.float32 and regions.any()
     np.testing.assert_array_equal(quantize(regions, grid_raw)[0], runtime.grids[1])
     assert runtime.closed == ["box_head", "backbone"]

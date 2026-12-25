@@ -49,21 +49,17 @@ KERNEL_SOURCE = r"""
 #define PITCH 8
 #define CLASSES 91
 #define LEVEL_TOP 1000
-#define DETECTIONS 100
 #define MAX_THREADS 16
 #define KEY_CHUNK 4096
 #define REGION_CHUNK 8
 #define KEYS 65536
 #define WEIGHT_ONE 16384
-// Each of a region's classes above the score threshold takes over 1/20 of its probability.
-#define REGION_CANDIDATES 19
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
 
 static const float ANCHOR_SIZES[LEVELS] = {32, 64, 128, 256, 512};
 static const float RATIO_ROOTS[ANCHORS] = {0.70710678f, 1.0f, 1.41421356f};
 static const float RPN_MIN_SIZE = 1e-3f, RPN_NMS = 0.7f;
-static const float SCORE_THRESHOLD = 0.05f, BOX_MIN_SIZE = 1e-2f, BOX_NMS = 0.5f;
 static const float SIZE_LIMIT = 4.135166556742356f;  // log(1000 / 16)
 
 // Rows of raw values: INT8, where real = (value - zero_point) * step, or BF16.
@@ -208,7 +204,7 @@ Kernel *frcnn_open(int height, int width, int regions, int grid_columns, int thr
     pthread_cond_init(&kernel->done, NULL);
     kernel->keys = malloc(sizeof(uint16_t) * ANCHORS * kernel->first_row[LEVELS]);
     kernel->levels = calloc(LEVELS, sizeof(Level));
-    kernel->candidates = malloc(sizeof(Candidate) * regions * REGION_CANDIDATES);
+    kernel->candidates = malloc(sizeof(Candidate) * regions * CLASSES);
     int ready = kernel->keys && kernel->levels && kernel->candidates;
     while (ready && kernel->worker_count < MIN(threads, MAX_THREADS) - 1) {
         ready = pthread_create(&kernel->workers[kernel->worker_count], NULL, worker, kernel) == 0;
@@ -489,10 +485,10 @@ static int by_score(const void *a, const void *b) {
     return x->order - y->order;
 }
 
-// Write up to 100 rows of x1, y1, x2, y2, score and class from the box head's raw outputs, best first, and return
+// Write up to limit rows of x1, y1, x2, y2, score and class from the box head's raw outputs, best first, and return
 // their count, or -1 for a class logit that is not finite. Boxes are in input pixels, clipped to the picture.
 int frcnn_detections(Kernel *kernel, const Raw *logits, const Raw *deltas, const float *boxes, int count, float right,
-                     float bottom, float *out) {
+                     float bottom, float score_threshold, float nms_threshold, float min_size, int limit, float *out) {
     Candidate *candidates = kernel->candidates;
     int found = 0;
     // INT8 logits below the region's best differ from it by at most 255 steps, so the softmax needs 256 exponentials.
@@ -516,7 +512,7 @@ int frcnn_detections(Kernel *kernel, const Raw *logits, const Raw *deltas, const
         float width = box[2] - box[0], height = box[3] - box[1];
         for (int c = 1; c < CLASSES; c++) {
             float score = values[c] / sum;
-            if (!(score > SCORE_THRESHOLD)) continue;
+            if (!(score > score_threshold)) continue;
             long delta = region * deltas->stride + c * 4;
             float x = real(deltas, delta) / 10.0f * width + box[0] + 0.5f * width;
             float y = real(deltas, delta + 1) / 10.0f * height + box[1] + 0.5f * height;
@@ -524,13 +520,13 @@ int frcnn_detections(Kernel *kernel, const Raw *logits, const Raw *deltas, const
             float h = 0.5f * height * expf(MIN(real(deltas, delta + 3) / 5.0f, SIZE_LIMIT));
             Candidate candidate = {clampf(x - w, 0, right), clampf(y - h, 0, bottom), clampf(x + w, 0, right),
                                    clampf(y + h, 0, bottom), score, c, found};
-            if (candidate.x2 - candidate.x1 < BOX_MIN_SIZE || candidate.y2 - candidate.y1 < BOX_MIN_SIZE) continue;
+            if (candidate.x2 - candidate.x1 < min_size || candidate.y2 - candidate.y1 < min_size) continue;
             candidates[found++] = candidate;
         }
     }
     qsort(candidates, found, sizeof(Candidate), by_score);
     int kept = 0;
-    for (int i = 0; i < found && kept < DETECTIONS; i++) {
+    for (int i = 0; i < found && kept < limit; i++) {
         const Candidate *a = &candidates[i];
         int overlaps = 0;
         for (int j = 0; j < kept && !overlaps; j++) {
@@ -539,7 +535,7 @@ int frcnn_detections(Kernel *kernel, const Raw *logits, const Raw *deltas, const
             float w = MIN(a->x2, b->x2) - MAX(a->x1, b->x1), h = MIN(a->y2, b->y2) - MAX(a->y1, b->y1);
             float shared = MAX(w, 0.0f) * MAX(h, 0.0f);
             float areas = (a->x2 - a->x1) * (a->y2 - a->y1) + (b->x2 - b->x1) * (b->y2 - b->y1);
-            overlaps = shared > BOX_NMS * (areas - shared);
+            overlaps = shared > nms_threshold * (areas - shared);
         }
         if (overlaps) continue;
         float *row = out + kept * 6;
@@ -582,15 +578,24 @@ class RawFormat:
 
         return (values.astype(np.float32) - self.zero_point) * np.float32(1 / self.scale)
 
-    def rows(self, values: np.ndarray, count: int) -> RawRows:
-        """Describe count equal rows of a contiguous raw array, which must outlive the kernel call."""
-        if values.dtype != self.dtype or not values.flags.c_contiguous or values.size % count:
+    def rows(self, values: np.ndarray, count: int, channels: int) -> RawRows:
+        """Describe count rows of channels raw values, which must outlive the kernel call.
+
+        The MLA pads each row to 16 channels. Neat returns the padding as extra channels or hides it in the strides.
+        """
+        rows = values.reshape(-1, values.shape[-1])
+        # reshape() copies when the rows are not evenly spaced.
+        in_place = rows.ctypes.data == values.ctypes.data and rows.strides[1] == values.itemsize
+        if values.dtype != self.dtype or not in_place or len(rows) != count or rows.shape[1] < channels:
             raise ValueError(
-                f"expected {count} contiguous {self.dtype.__name__} rows, got {values.dtype} {values.shape}"
+                f"expected {count} evenly spaced rows of {channels} {self.dtype.__name__} values, got {values.dtype} "
+                f"{values.shape} with strides {values.strides}"
             )
 
         step = 1.0 if self.scale is None else 1.0 / self.scale
-        return RawRows(values.ctypes.data, values.size // count, step, self.zero_point, self.scale is None)
+        return RawRows(
+            values.ctypes.data, rows.strides[0] // values.itemsize, step, self.zero_point, self.scale is None
+        )
 
 
 class DetectionKernel:
@@ -626,12 +631,31 @@ class DetectionKernel:
         )
 
     def detections(
-        self, logits: RawRows, deltas: RawRows, boxes: np.ndarray, picture: tuple[float, float]
+        self,
+        logits: RawRows,
+        deltas: RawRows,
+        boxes: np.ndarray,
+        picture: tuple[float, float],
+        *,
+        score_threshold: float,
+        nms_threshold: float,
+        min_size: float,
+        limit: int,
     ) -> np.ndarray:
-        """Return up to 100 [x1, y1, x2, y2, score, class] rows in input pixels, best first."""
-        rows = np.empty((100, 6), np.float32)
+        """Return up to limit [x1, y1, x2, y2, score, class] rows in input pixels, best first."""
+        rows = np.empty((limit, 6), np.float32)
         count = self._library.frcnn_detections(
-            self._handle, logits, deltas, boxes.ctypes.data, len(boxes), *picture, rows.ctypes.data
+            self._handle,
+            logits,
+            deltas,
+            boxes.ctypes.data,
+            len(boxes),
+            *picture,
+            score_threshold,
+            nms_threshold,
+            min_size,
+            limit,
+            rows.ctypes.data,
         )
         if count < 0:
             raise RuntimeError("the box head returned a class logit that is not finite")
@@ -661,7 +685,7 @@ class DetectionKernel:
         kernel.frcnn_proposals.restype = whole
         kernel.frcnn_pool.argtypes = [address, raw, address, whole, address, number, whole, whole]
         kernel.frcnn_pool.restype = None
-        kernel.frcnn_detections.argtypes = [address, raw, raw, address, whole, number, number, address]
+        kernel.frcnn_detections.argtypes = [address, raw, raw, address, whole, *[number] * 5, whole, address]
         kernel.frcnn_detections.restype = whole
         return kernel
 
@@ -682,6 +706,11 @@ class FasterRcnnResnet50FpnV2:
     # Factors that surgery.py divides out of the region proposal outputs, so they share the features' INT8 scale.
     OBJECTNESS_GAIN = 16.0
     DELTA_GAIN = 2.0
+    # Torchvision's limits on the final boxes. The minimum size is in input pixels.
+    SCORE_THRESHOLD = 0.05
+    NMS_THRESHOLD = 0.5
+    BOX_MIN_SIZE = 0.01
+    MAX_DETECTIONS = 100
 
     def __init__(
         self, model_package_dir: str | Path, *, max_frame_width: int = 1280, max_frame_height: int = 720
@@ -816,7 +845,8 @@ class FasterRcnnResnet50FpnV2:
             raise RuntimeError(f"expected the backbone's one output, got {len(outputs)} tensors")
 
         values = self._raw_values(outputs[0])
-        rows = self._backbone_format.rows(values, self._map_cells())
+        # Each cell holds its features, and an objectness and four box offsets for each of its three anchors.
+        rows = self._backbone_format.rows(values, self._map_cells(), self.CHANNELS + 3 * 5)
 
         _, picture = self.letterbox(width, height)
         proposals = self._kernel.proposals(rows, self.OBJECTNESS_GAIN, self.DELTA_GAIN, picture)
@@ -840,14 +870,23 @@ class FasterRcnnResnet50FpnV2:
         if len(outputs) != 2:
             raise RuntimeError(f"expected the box head's class logits and box deltas, got {len(outputs)} tensors")
 
-        # Raw outputs may pad their channels, so the box deltas are the output with more of them.
-        logits, deltas = sorted((self._raw_values(output) for output in outputs), key=lambda values: values.size)
+        # Padding never makes up for the box deltas' four times as many channels.
+        logits, deltas = sorted((self._raw_values(output) for output in outputs), key=lambda values: values.shape[-1])
         _, logit_format, delta_format = self._box_head_formats
-        logit_rows = logit_format.rows(logits, self.REGIONS)
-        delta_rows = delta_format.rows(deltas, self.REGIONS)
+        logit_rows = logit_format.rows(logits, self.REGIONS, self.CLASSES)
+        delta_rows = delta_format.rows(deltas, self.REGIONS, 4 * self.CLASSES)
 
         scale, picture = self.letterbox(width, height)
-        detections = self._kernel.detections(logit_rows, delta_rows, proposals, picture)
+        detections = self._kernel.detections(
+            logit_rows,
+            delta_rows,
+            proposals,
+            picture,
+            score_threshold=self.SCORE_THRESHOLD,
+            nms_threshold=self.NMS_THRESHOLD,
+            min_size=self.BOX_MIN_SIZE,
+            limit=self.MAX_DETECTIONS,
+        )
         detections[:, :4] /= scale
 
         return detections
@@ -899,9 +938,9 @@ class FasterRcnnResnet50FpnV2:
 
     @staticmethod
     def _raw_values(tensor: Any) -> np.ndarray:
-        # PyNeat has no NumPy view of BF16, so that format costs a copy.
+        # NumPy has no BF16 type. Relabeled as uint16, the same values need no copy.
         if tensor.dtype == pyneat.TensorDType.BFloat16:
-            return np.frombuffer(tensor.copy_dense_bytes_tight(), np.uint16)
+            tensor.dtype = pyneat.TensorDType.UInt16
 
         return tensor.to_numpy(copy=False)
 

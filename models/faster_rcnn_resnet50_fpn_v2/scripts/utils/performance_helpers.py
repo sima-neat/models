@@ -65,11 +65,12 @@ def drain(
         sample = runner.pull(timeout_ms)
         if sample is None or not sample.tensors:
             break
-        tensors = sample.tensors
         pulled += 1
-        yield tensors
-        # Release both references before waiting for the next frame.
-        del tensors, sample
+        # Keep no reference while suspended, so the caller's del returns the buffers to the runner.
+        tensors = [sample.tensors]
+        del sample
+        yield tensors.pop()
+
     if pulled != pushed[name]:
         raise RuntimeError(f"the {name} stalled: {pulled} of {pushed[name]} frames came out within {timeout_ms} ms")
 

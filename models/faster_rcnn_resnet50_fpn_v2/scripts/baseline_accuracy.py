@@ -17,18 +17,16 @@ import accuracy
 import calibration
 import numpy as np
 import onnxruntime as ort
+from inference import FasterRcnnResnet50FpnV2 as Detector
 from model_report import detr_baseline, onnx_baseline
 from surgery import BACKBONE_OUTPUT, BOX_HEAD_OUTPUTS, CLASSES, IMAGE, INPUT_HEIGHT, INPUT_WIDTH, REGION_GRID, REGIONS
 
-SCORE_THRESHOLD = 0.05
-NMS_THRESHOLD = 0.5
-BOX_MIN_SIZE = 1e-2
-DETECTIONS = 100
 # Torchvision's box head scales its deltas by these weights in training.
 DELTA_WEIGHTS = np.array([10, 10, 5, 5], np.float32)
 CONDITIONS = (
     f"{INPUT_WIDTH}x{INPUT_HEIGHT} top-left letterbox, ImageNet normalization, {REGIONS} proposals, "
-    f"score threshold {SCORE_THRESHOLD}, class NMS at {NMS_THRESHOLD}, top {DETECTIONS}"
+    f"score threshold {Detector.SCORE_THRESHOLD}, class NMS at {Detector.NMS_THRESHOLD}, "
+    f"top {Detector.MAX_DETECTIONS}"
 )
 
 
@@ -43,21 +41,21 @@ def decode_detections(outputs: Sequence[np.ndarray], proposals: np.ndarray, pict
     scores /= scores.sum(axis=1, keepdims=True)
 
     # Class 0 is the background.
-    regions, labels = np.nonzero(scores[:, 1:] > SCORE_THRESHOLD)
+    regions, labels = np.nonzero(scores[:, 1:] > Detector.SCORE_THRESHOLD)
     labels += 1
     scores = scores[regions, labels]
     deltas = deltas.reshape(-1, CLASSES, 4)[regions, labels] / DELTA_WEIGHTS
     boxes = calibration.decode_boxes(deltas, proposals[regions], picture)
 
     order = np.argsort(-scores, kind="stable")
-    order = order[(boxes[order, 2:] - boxes[order, :2] >= BOX_MIN_SIZE).all(axis=1)]
+    order = order[(boxes[order, 2:] - boxes[order, :2] >= Detector.BOX_MIN_SIZE).all(axis=1)]
     boxes, scores, labels = boxes[order], scores[order], labels[order]
 
     kept = [np.zeros(0, int)]
     for label in np.unique(labels):
         members = np.flatnonzero(labels == label)
-        kept.append(members[calibration.nms(boxes[members], NMS_THRESHOLD)])
-    kept = np.sort(np.concatenate(kept))[:DETECTIONS]
+        kept.append(members[calibration.nms(boxes[members], Detector.NMS_THRESHOLD)])
+    kept = np.sort(np.concatenate(kept))[: Detector.MAX_DETECTIONS]
 
     return np.column_stack([boxes[kept], scores[kept], labels[kept]]).astype(np.float32)
 
