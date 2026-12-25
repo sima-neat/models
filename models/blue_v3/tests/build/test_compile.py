@@ -13,9 +13,9 @@ from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
-from model_registry.conversion import conversion_fingerprint, conversion_outputs
-from model_registry.fetch import Fetcher
-from model_registry.model import load_model, mpk_filename
+from model_registry.conversion import conversion_fingerprint
+from model_registry.fetch import Fetcher, sha256_file
+from model_registry.model import conversion_outputs, load_model, mpk_filename
 from model_registry.package import assemble_package
 
 PROFILE_ID = "w8a16_w16a16"
@@ -34,8 +34,10 @@ def _fixture_mpk(directory: Path, name: str, manifest: dict[str, Any]) -> Path:
 
 def test_vector_estimator_runs_both_guidance_branches_in_one_call(load_script: Callable[[str], ModuleType]) -> None:
     recipe = load_script("compile")
-    parameters = recipe._component_parameters(load_model(recipe.MODEL_DIR), PROFILE_ID)
-    assert list(parameters) == list(COMPONENT_IDS)
+    parameters = {
+        component_id: recipe.component_parameters(recipe.MODEL_DIR, PROFILE_ID, component_id)
+        for component_id in COMPONENT_IDS
+    }
     assert recipe._batch_size(parameters["vector_estimator"]) == 2
     assert recipe._batch_size(parameters["vocoder"]) == 1
     with pytest.raises(ValueError, match="positive"):
@@ -54,12 +56,13 @@ def test_recipe_quantizes_with_the_declared_name_and_audits_the_mpk(
     recipe = load_script("compile")
     contract = recipe.COMPONENTS[component_id]
     graph = tmp_path / "model.onnx"
+    graph.write_bytes(component_id.encode())
     importer, target, quantization = object(), object(), object()
     model = load_model(recipe.MODEL_DIR)
-    parameters = recipe._component_parameters(model, PROFILE_ID)[component_id]
+    parameters = recipe.component_parameters(recipe.MODEL_DIR, PROFILE_ID, component_id)
     model_name = mpk_filename(model, PROFILE_ID, component_id).removesuffix("_mpk.tar.gz")
-    batch_size = recipe._batch_size(parameters)
-    output_sizes = [int(np.prod(shape)) * 4 * batch_size for shape in contract["outputs"].values()]
+    expected_batch = recipe._batch_size(parameters)
+    output_sizes = [int(np.prod(shape)) * 4 * expected_batch for shape in contract["outputs"].values()]
 
     def onnx_source(path: str, shape_dict: Any = None, *, layout: str | None = None) -> object:
         assert (path, shape_dict, layout) == (str(graph), contract["inputs"], "NCHW")
@@ -67,8 +70,7 @@ def test_recipe_quantizes_with_the_declared_name_and_audits_the_mpk(
 
     class Quantized:
         def compile(
-            self, output_path: str, *, batch_size: int, compress: bool, preserve: bool, log_level: int,
-            layer_norm_use_fp32_intermediates: bool,
+            self, output_path: str, *, batch_size: int, log_level: int, layer_norm_use_fp32_intermediates: bool
         ) -> None:
             assert batch_size == expected_batch
             assert layer_norm_use_fp32_intermediates is True
@@ -78,29 +80,26 @@ def test_recipe_quantizes_with_the_declared_name_and_audits_the_mpk(
                     {"name": name, "size": int(np.prod(shape)) * 4 * batch_size}
                     for name, shape in contract["inputs"].items()
                 ],
-                "plugins": [{
-                    "processor": "MLA",
-                    "sequence": 0,
-                    "output_nodes": [{"size": size + int(wrong_output_size)} for size in output_sizes],
-                }],
+                "plugins": [
+                    {
+                        "processor": "MLA",
+                        "sequence": 0,
+                        "output_nodes": [{"size": size + int(wrong_output_size)} for size in output_sizes],
+                    }
+                ],
             }
             _fixture_mpk(Path(output_path), f"{model_name}_mpk.tar.gz", manifest)
-
-    expected_batch = batch_size
-    quantized = Quantized()
 
     class Loaded:
         def quantize(self, *, calibration_data: Any, quantization_config: Any, model_name: str, log_level: int) -> Any:
             assert quantization_config is quantization
             assert model_name == mpk_filename(model, PROFILE_ID, component_id).removesuffix("_mpk.tar.gz")
             assert calibration_data is None
-            return quantized
-
-    loaded = Loaded()
+            return Quantized()
 
     def load_model_stub(params: object, *, target: object) -> Loaded:
         assert params is importer
-        return loaded
+        return Loaded()
 
     modules = {
         "afe.apis.defines": {"InputName": str, "gen2_target": target},
@@ -111,29 +110,39 @@ def test_recipe_quantizes_with_the_declared_name_and_audits_the_mpk(
         module = ModuleType(name)
         module.__dict__.update(attributes)
         monkeypatch.setitem(sys.modules, name, module)
-    monkeypatch.setattr(recipe, "_quantization", lambda _parameters: quantization)
+    monkeypatch.setattr(recipe, "quantization_config", lambda _parameters: quantization)
+    verification = [{"snr_db": 20.0}]
+    monkeypatch.setattr(recipe, "verify_estimator", lambda *_: verification)
+    monkeypatch.setattr(recipe, "verify_vocoder", lambda *_: verification)
+    work_dir = tmp_path / "work"
+    arguments = (component_id, graph, tmp_path, tmp_path, work_dir, PROFILE_ID, parameters)
 
-    assert recipe._load_and_quantize(graph, component_id, model_name, parameters) is quantized
-    archive = recipe._compile(quantized, tmp_path, component_id, batch_size)
     if wrong_output_size:
         with pytest.raises(RuntimeError, match="public output contract mismatch"):
-            recipe.audit_mpk(archive, component_id, batch_size)
-    else:
-        assert archive.name == mpk_filename(model, PROFILE_ID, component_id)
-        assert recipe.audit_mpk(archive, component_id, batch_size)["output_sizes"] == output_sizes
+            recipe.compile_component(*arguments)
+        return
+
+    recipe.compile_component(*arguments)
+
+    report = json.loads((work_dir / recipe.COMPILE_REPORT).read_text(encoding="utf-8"))
+    assert report["mpk"] == mpk_filename(model, PROFILE_ID, component_id)
+    assert report["derived_graph_sha256"] == sha256_file(graph)[0]
+    assert report["batch_size"] == expected_batch
+    assert report["quantized_verification"] == verification
+    assert report["mpk_audit"]["output_sizes"] == output_sizes
 
 
 @pytest.mark.parametrize("precision", ["w8a16", "w16a16"])
 def test_neither_precision_calibrates(
     monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType], precision: str
 ) -> None:
-    recipe = load_script("compile")
+    quantize = load_script("quantize")
     defines = ModuleType("afe.apis.defines")
     for name in ("QuantizationParams", "SkipCalibration", "bfloat16_scheme", "quantization_scheme"):
         setattr(defines, name, MagicMock(name=name))
     defines.RequantizationMode = SimpleNamespace(sima="sima")
     monkeypatch.setitem(sys.modules, "afe.apis.defines", defines)
-    recipe._quantization({"precision": precision})
+    quantize.quantization_config({"precision": precision})
     options = defines.QuantizationParams.call_args.kwargs
     # BF16 activations for both; INT8 per-channel weights only for w8a16.
     assert options["activation_quantization_scheme"] is defines.bfloat16_scheme.return_value
@@ -147,7 +156,7 @@ def test_neither_precision_calibrates(
     assert options["calibration_method"] is defines.SkipCalibration.return_value
     assert (options["requantization_mode"], options["per_token_quant"]) == ("sima", False)
     with pytest.raises(ValueError, match="unsupported precision"):
-        recipe._quantization({"precision": "w4a8"})
+        quantize.quantization_config({"precision": "w4a8"})
 
 
 def test_build_outputs(compiled: Path, model_dir: Path, build_profile: str, load_script) -> None:
@@ -176,75 +185,136 @@ def test_build_outputs(compiled: Path, model_dir: Path, build_profile: str, load
         assert velocities.shape == (8, 2, velocities.shape[2], 144)
         assert np.isfinite(velocities).all()
         assert not np.array_equal(velocities[:, 0], velocities[:, 1])
-    assert actual == {name: recipe.sha256(compiled / name) for name in expected}
+    assert actual == {name: sha256_file(compiled / name)[0] for name in expected}
 
 
-def test_package_ships_the_vocoder_modification_notice(tmp_path, model_dir, load_script, monkeypatch):
+def test_one_invocation_packages_both_mpks_the_runtime_files_and_the_change_notice(
+    tmp_path: Path, model_dir: Path, load_script, monkeypatch: pytest.MonkeyPatch
+) -> None:
     recipe = load_script("compile")
     model = load_model(model_dir)
     repository = model_dir.parents[1]
-    profile = tmp_path / "compiled" / model_dir.name / PROFILE_ID
     selection = {"sha256": "a" * 64, "conversion_fingerprint": conversion_fingerprint(repository, model)}
     monkeypatch.setenv("MODEL_REGISTRY_CONVERSIONS", json.dumps({model_dir.name: selection}))
-    for component in COMPONENT_IDS:
-        directory = profile / component
-        directory.mkdir(parents=True)
-        archive = _fixture_mpk(directory, mpk_filename(model, PROFILE_ID, component), {})
+    names = conversion_outputs(model_dir)
+    # A verified file can arrive under its content address, so only its position names it.
+    models = [tmp_path / f"sha256_{index}" for index in range(len(names))]
+    for path, name in zip(models, names, strict=True):
+        if name == "english.npz":
+            np.savez(tmp_path / "english.npz", **{"en.lex": np.frombuffer(b"lexicon", np.uint8)})
+            (tmp_path / "english.npz").rename(path)
+        else:
+            path.write_bytes(name.encode())
+    compiled_components = []
+
+    def run_in_subprocess(target, *, component_id, graph, runtime_dir, latents_dir, work_dir, profile_id, parameters):
+        assert target is recipe.compile_component
+        compiled_components.append((component_id, graph))
+        assert (runtime_dir / "text_encoder.onnx").read_bytes() == b"text_encoder.onnx"
+        # The first component's check adds the reference that accuracy.py reads.
+        if component_id == "vector_estimator":
+            (runtime_dir / "guidance.npz").write_bytes(b"guidance")
+        (work_dir / "compiled").mkdir(parents=True)
+        name = mpk_filename(model, profile_id, component_id)
+        _fixture_mpk(work_dir / "compiled", name, {})
+        report = {"mpk": name, "derived_graph_sha256": component_id * 2}
+        (work_dir / recipe.COMPILE_REPORT).write_text(json.dumps(report), encoding="utf-8")
+
+    monkeypatch.setattr(recipe, "run_in_subprocess", run_in_subprocess)
+    output = tmp_path / "compiled" / model_dir.name / PROFILE_ID
+
+    archives = recipe.compile_model(models, PROFILE_ID, output)
+
+    assert compiled_components == list(zip(COMPONENT_IDS, models[:2], strict=True))
+    outputs = json.loads((output / "compile-outputs.json").read_text(encoding="utf-8"))
+    assert [item["mpk_path"] for item in outputs["outputs"]] == [
+        f"{component_id}/{archives[component_id].name}" for component_id in COMPONENT_IDS
+    ]
+    listed = {item["path"]: item["sha256"] for item in outputs["runtime_files"]}
+    expected = {f"blue_v3/{name}" for name in names[2:] if name != "english.npz"}
+    assert set(listed) == expected | {"blue_v3/polyg2p_data/en.lex", "blue_v3/guidance.npz", "licenses/NOTICE"}
+    assert listed == {name: sha256_file(output / name)[0] for name in listed}
+    report = json.loads((output / recipe.COMPILE_REPORT).read_text(encoding="utf-8"))
+    assert report["source_sha256"] == {
+        name: sha256_file(path)[0] for name, path in zip(names[:2], models[:2], strict=True)
+    }
+    with pytest.raises(FileExistsError):
+        recipe.compile_model(models, PROFILE_ID, output)
+
+    # Assemble the package a customer downloads. Keep upstream licenses offline and use their install paths.
+    for component_id, archive in archives.items():
         result = {
-            "archive": archive.name, "sha256": recipe.sha256(archive), "size_bytes": archive.stat().st_size,
+            "archive": archive.name,
+            "sha256": sha256_file(archive)[0],
+            "size_bytes": archive.stat().st_size,
             "provenance": {
-                "model_id": model_dir.name, "build_profile_id": PROFILE_ID, "component_id": component,
-                "target": "modalix", "source_sha256": selection["sha256"],
+                "model_id": model_dir.name,
+                "build_profile_id": PROFILE_ID,
+                "component_id": component_id,
+                "target": "modalix",
+                "source_sha256": selection["sha256"],
             },
         }
-        (directory / "compile-result.json").write_text(json.dumps(result))
-
-    assets = tmp_path / "assets"
-    assets.mkdir()
-    tables = assets / "blue_v3_runtime_data.npz"
-    tables.write_bytes(b"runtime tables")
-    vocoder = profile / "vocoder" / mpk_filename(model, PROFILE_ID, "vocoder")
-    outputs = {"runtime_files": recipe._ship_supporting_files(assets, profile, vocoder)}
-    (profile / "compile-outputs.json").write_text(json.dumps(outputs))
-    # Keep upstream licenses offline while exercising their actual install paths.
+        (archive.parent / "compile-result.json").write_text(json.dumps(result))
     license_file = tmp_path / "LICENSE"
     license_file.write_text("upstream license")
     monkeypatch.setattr(Fetcher, "fetch", lambda self, source: (license_file, True))
 
     package = assemble_package(
-        repository=repository, model_id=model_dir.name, build_profile_id=PROFILE_ID, package_id="default",
-        compiled_dir=tmp_path / "compiled", output_dir=tmp_path,
+        repository=repository,
+        model_id=model_dir.name,
+        build_profile_id=PROFILE_ID,
+        package_id="default",
+        compiled_dir=tmp_path / "compiled",
+        output_dir=tmp_path,
     )
 
     package_dir = tmp_path / model_dir.name / PROFILE_ID / "packages" / "default"
     with zipfile.ZipFile(package_dir / package["archive"]) as bundle:
-        assert bundle.read("blue_v3/blue_v3_runtime_data.npz") == tables.read_bytes()
+        assert bundle.read("blue_v3/polyg2p_data/en.lex") == b"lexicon"
         assert "licenses/LICENSE.OpenRAIL-M" in bundle.namelist()
         notice = bundle.read("licenses/NOTICE").decode()
-        assert vocoder.name in notice
+        assert archives["vocoder"].name in notice
         assert "SiMa.ai rewrote, quantized and compiled the vocoder" in notice
 
 
-def test_signal_check_rejects_bad_audio(load_script):
-    recipe = load_script("compile")
+def test_signal_check_rejects_bad_audio(load_script) -> None:
+    signal_to_noise_db = load_script("utils.compile_helpers").signal_to_noise_db
     signal = np.ones(10)
-    assert recipe._snr(signal, signal / 2) == pytest.approx(6.0206, abs=1e-4)
+    assert signal_to_noise_db(signal, signal / 2) == pytest.approx(6.0206, abs=1e-4)
     for invalid in (np.zeros(10), np.full(10, np.nan), np.full(10, np.inf), np.ones(11)):
         with pytest.raises(ValueError):
-            recipe._snr(signal, invalid)
+            signal_to_noise_db(signal, invalid)
 
 
-def test_compile_checks_both_trajectories(tmp_path, load_script, monkeypatch):
+def test_the_vocoder_check_decodes_both_estimator_trajectories(tmp_path: Path, load_script, monkeypatch) -> None:
     recipe = load_script("compile")
-    reference = MagicMock()
-    monkeypatch.setattr(recipe, "_session", lambda _: reference)
-    expected = np.ones((1, 144, 1, 192), np.float32)
-    actual = expected.copy()
-    actual[..., :2] *= 0.9
-    monkeypatch.setattr(recipe, "_denoise", lambda *_: (expected, actual, 2))
-    results = recipe._verify(None, "vector_estimator", None, tmp_path, tmp_path)
-    assert results[0]["latent_snr_db"] == pytest.approx(20.0)
-    reference.run.side_effect = lambda _, feed: [np.repeat(feed["latent"], 6, axis=-1)]
-    monkeypatch.setattr(recipe, "_execute", lambda _, component, feed: np.repeat(feed["latent"], 6, axis=-1))
-    results = recipe._verify(None, "vocoder", None, tmp_path, tmp_path)
-    assert results[0]["waveform_snr_db"] == pytest.approx(20.0)
+    helpers = load_script("utils.compile_helpers")
+    latent_mask = np.zeros((1, 1, 1, 192), np.float32)
+    latent_mask[..., :2] = 1
+    branches = ({"text_emb": np.float32(2)}, {"text_emb": np.float32(1)})
+    conditioning = helpers.Conditioning(
+        [1, 2], 2, np.zeros((1, 144, 1, 192), np.float32), np.zeros(8), {"latent_mask": latent_mask}, branches
+    )
+    monkeypatch.setattr(recipe, "estimator_conditioning", lambda *_: conditioning)
+
+    def predict(feeds):
+        if "latent" in feeds:
+            return np.repeat(feeds["latent"], 6, axis=-1)
+        return np.ones((1, 144, 1, 192), np.float32) * feeds["text_emb"]
+
+    monkeypatch.setattr(recipe, "open_session", lambda _: SimpleNamespace(run=lambda _, feeds: [predict(feeds)]))
+    # The quantized estimator is 10% low in both branches, and the quantized vocoder adds no error.
+    monkeypatch.setattr(
+        recipe, "execute", lambda _, component, feeds: predict(feeds) * (0.9 if component == "vector_estimator" else 1)
+    )
+
+    estimator = recipe.verify_estimator(tmp_path, None, tmp_path, tmp_path)
+    vocoder = recipe.verify_vocoder(tmp_path, None, tmp_path)
+
+    assert [item["latent_snr_db"] for item in estimator] == [pytest.approx(20, abs=1e-3)] * len(recipe.PROMPTS)
+    assert [item["waveform_snr_db"] for item in vocoder] == [pytest.approx(20, abs=1e-3)] * len(recipe.PROMPTS)
+    with np.load(tmp_path / "guidance.npz") as reference:
+        assert reference["velocities"].shape == (8, 2, 2, 144)
+        assert [reference["velocities"][:, slot].mean() for slot in (0, 1)] == [2, 1]
+        assert (reference["seed"], reference["ids"].tolist()) == (11, [1, 2])

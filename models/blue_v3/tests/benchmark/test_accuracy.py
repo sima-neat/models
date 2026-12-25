@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-import inspect
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -15,10 +16,10 @@ def test_accuracy_meets_its_expected_values(accuracy: dict[str, Any], model_dir:
 
 
 def test_wer_stays_within_one_percentage_point_of_fp32(accuracy, model_dir):
-    references = load_model(model_dir)["reference_metrics"]
-    baseline, = (
-        entry["metrics"]["wer"] for entry in references
-        if entry.get("origin") == "fp32_baseline" and entry["dataset"] == {"id": "fleurs", "split": "en-us-test"}
+    (baseline,) = (
+        entry["metrics"]["wer"]
+        for entry in load_model(model_dir)["reference_metrics"]
+        if entry["origin"] == "baseline" and entry["dataset"] == {"id": "fleurs", "split": "test"}
     )
 
     measured = accuracy["datasets"]["fleurs-en-us-test"]["metrics"]["wer"]
@@ -30,47 +31,14 @@ def test_accuracy_scores_the_declared_unique_prompts(accuracy, declared_sample_s
     declared_sample_scored(accuracy, "fleurs-en-us-test", available=350)
 
 
-def test_timed_and_scored_synthesis_match(model_dir, load_script):
-    def synthesis(name):
-        source = (model_dir / "scripts" / f"{name}.py").read_text(encoding="utf-8")
-        return source.split("# Shared synthesis\n", 1)[1].split("# End shared synthesis\n", 1)[0]
-
-    assert synthesis("accuracy") == synthesis("performance")
-    assert inspect.getsource(load_script("accuracy").english_chunks) == inspect.getsource(
-        load_script("performance").english_chunks
-    )
-
-
 def test_ctc_collapses_repeats_before_removing_blanks(load_script):
-    accuracy = load_script("accuracy")
+    ctc_text = load_script("utils.accuracy_helpers").ctc_text
     labels = {0: "<pad>", 1: "A", 2: "L", 3: "|"}
     logits = np.eye(4)[[1, 1, 2, 0, 2, 2, 3, 3, 1]]
-    assert accuracy.decode(logits[None], labels) == "ALL A"
+    assert ctc_text(logits[None], labels) == "ALL A"
     logits[0, 1] = np.nan
     with pytest.raises(ValueError, match="finite"):
-        accuracy.decode(logits[None], labels)
-
-
-def test_synthesis_applies_one_gain_across_all_chunks_and_keeps_the_gap(load_script):
-    accuracy = load_script("accuracy")
-    calls = []
-
-    def raw(ids, seed):
-        calls.append((ids, seed))
-        return np.array(ids, dtype=np.float32)
-
-    result = accuracy.synthesize(raw, [[2], [1]])
-    assert calls == [([2], 11), ([1], 12)]
-    assert result.shape == (4412,)
-    assert not result[1:-1].any()
-    np.testing.assert_allclose(result[[0, -1]], [0.95, 0.475])
-
-
-@pytest.mark.parametrize("bad", [0.0, np.nan, np.inf])
-def test_synthesis_rejects_a_broken_chunk_inside_an_audible_prompt(load_script, bad):
-    accuracy = load_script("accuracy")
-    with pytest.raises(ValueError, match="chunk 2"):
-        accuracy.synthesize(lambda ids, seed: np.array(ids), [[1.0], [bad]])
+        ctc_text(logits[None], labels)
 
 
 @pytest.mark.parametrize("first", ["bat", ""])
@@ -79,91 +47,75 @@ def test_repeated_recordings_count_once_and_wer_uses_the_corpus_word_count(
 ):
     accuracy = load_script("accuracy")
     write_marked_fleurs(tmp_path, {"a.wav": "cat", "b.wav": "walk to school", "c.wav": "cat"})
-    hypotheses = iter([first, "walk to school"])
+    transcripts = {"cat": first, "walk to school": "walk to school"}
+    # The synthesized waveform stands for its text, so a swapped transcript would change the score.
+    recognizer = SimpleNamespace(transcribe=lambda waveform, sample_rate: transcripts[waveform])
+    monkeypatch.setattr(accuracy, "Recognizer", lambda runtime_dir: recognizer)
+    tts = SimpleNamespace(runtime_dir=tmp_path, SAMPLE_RATE_HZ=44100, synthesize=lambda text: text)
 
-    class Recognizer:
-        def transcribe(self, audio):
-            return next(hypotheses)
-
-    monkeypatch.setattr(accuracy, "Recognizer", lambda assets: Recognizer())
-    monkeypatch.setattr(accuracy, "english_chunks", lambda text, assets: [[1]])
-
-    scored = accuracy.score(lambda ids, seed: np.ones(10, np.float32), tmp_path, tmp_path, None)
+    references, available = accuracy.load_dataset(tmp_path, None)
+    scored = accuracy.evaluate(references, available, *accuracy.predict(tts, references))
 
     assert scored["available_samples"] == scored["evaluated_samples"] == 2
     assert scored["metrics"] == {"wer": 0.25}
 
 
-def test_fp32_uses_the_shipped_guided_step_eight_times(load_script):
-    from unittest.mock import Mock
-
-    baseline = load_script("fp32_baseline_accuracy")
-    pipeline = baseline.FloatPipeline.__new__(baseline.FloatPipeline)
-    pipeline.speed = 1.0
-    pipeline.style_dp = np.zeros((1, 8, 16), np.float32)
-    pipeline.style = np.zeros((1, 50, 256), np.float32)
-    pipeline.duration = Mock()
-    pipeline.duration.run.return_value = [np.array([0.1], np.float32)]
-    pipeline.encoder = Mock()
-    embedding = np.full((1, 256, 3), 5, np.float32)
-    pipeline.encoder.run.return_value = [embedding]
-    steps = []
-
-    def advance(_, inputs):
-        assert inputs["text_emb"] is embedding
-        assert inputs["latent_mask"].shape == (1, 1, 2)
-        assert inputs["text_mask"].shape == (1, 1, 3)
-        steps.append((inputs["current_step"].item(), inputs["total_step"].item(), inputs["cfg_scale"].item()))
-        return [inputs["noisy_latent"] + 1]
-
-    pipeline.vector = Mock()
-    pipeline.vector.run.side_effect = advance
-    pipeline.vocoder = Mock()
-    pipeline.vocoder.run.return_value = [np.ones((1, 6144), np.float32)]
-
-    wave = pipeline.raw([4, 5, 6], seed=11)
-
-    assert steps == [(i, 8, 4) for i in range(8)]
-    assert wave.shape == (6144,)
-    latent = pipeline.vocoder.run.call_args.args[1]["latent"]
-    expected = np.random.RandomState(11).randn(1, 144, 2).astype(np.float32) + 8
-    np.testing.assert_allclose(latent, expected, atol=1e-6)
-
-
 @pytest.mark.parametrize("swapped_step", [None, 0, 7])
-def test_guidance_checks_both_slots_at_every_step(load_script, tmp_path, monkeypatch, swapped_step):
-    from unittest.mock import Mock
-
+def test_guidance_checks_both_slots_at_every_step(load_script, tmp_path, swapped_step):
     accuracy = load_script("accuracy")
-    # Two valid frames and a padded one. The slots are deliberately distinguishable.
+    cls = accuracy.BlueV3
+    # Two valid frames. The slots are deliberately distinguishable.
     reference = np.empty((8, 2, 2, 144), np.float32)
     reference[:, 0] = 2
     reference[:, 1] = 1
     np.savez(tmp_path / "guidance.npz", ids=[1, 2], seed=13, velocities=reference)
-    sentence = accuracy.Sentence(2, np.zeros((1, 3, 144), np.float32), np.array([[[1], [1], [0]]]),
-                                 None, None, None)
-    pipeline = Mock()
-    pipeline.prepare.return_value = sentence
+    latents = []
 
-    def run(inputs, timeout_ms):
-        values = reference[sentence.step]
-        if sentence.step == swapped_step:
-            values = values[::-1]
-        return np.pad(values, ((0, 0), (0, 1), (0, 0)), constant_values=99)
+    def velocities(prepared, latent, step):
+        latents.append(latent)
+        values = np.full((2, *cls.LATENT_SHAPE), 99, np.float32)
+        values[:, 0, :2] = reference[step][::-1] if step == swapped_step else reference[step]
+        return values
 
-    pipeline.vector.run.side_effect = run
-    monkeypatch.setattr(accuracy, "output_array", lambda result: result)
+    tts = Mock(wraps=cls, runtime_dir=tmp_path, velocities=velocities)
+    for name in ("DENOISING_STEPS", "GUIDANCE_BATCH", "LATENT_CHANNELS", "LATENT_SHAPE"):
+        setattr(tts, name, getattr(cls, name))
+    tts.prepare_sentence = Mock(return_value=SimpleNamespace(frames=2, noise=np.zeros(cls.LATENT_SHAPE, np.float32)))
+
     if swapped_step is None:
-        accuracy.verify_guidance(pipeline, tmp_path)
-        pipeline.prepare.assert_called_once_with([1, 2], 13)
-        assert sentence.step == 8
-        np.testing.assert_array_equal(sentence.latent[0, :2], 5)
-        assert not sentence.latent[0, 2].any()
+        accuracy.verify_guidance(tts)
+        tts.prepare_sentence.assert_called_once_with([1, 2], 13)
+        # Each step adds (4 * 2 - 3 * 1) / 8 to the valid frames only.
+        np.testing.assert_array_equal([latent[0, 0, 0] for latent in latents], np.arange(8) * 5 / 8)
+        assert not latents[-1][0, 2:].any()
     else:
-        with pytest.raises(ValueError, match=f"step {swapped_step + 1}"):
-            accuracy.verify_guidance(pipeline, tmp_path)
+        with pytest.raises(ValueError, match=f"step {swapped_step}"):
+            accuracy.verify_guidance(tts)
 
 
-def test_guidance_requires_the_compiled_package_reference(load_script, tmp_path):
-    with pytest.raises(SystemExit, match="guidance.npz.*ZIP"):
-        load_script("accuracy").verify_guidance(None, tmp_path)
+def test_fp32_baseline_runs_each_guidance_slot_through_the_converted_graphs(load_script):
+    baseline = load_script("baseline_accuracy")
+    contract = load_script("vector_contract").COMPILED_INPUT_SHAPES
+    rng = np.random.default_rng(0)
+    # Channels last, with both guidance slots, as the class prepares them for the compiled estimator.
+    inputs = [rng.random((2, height, width, channels), np.float32) for _, channels, height, width in contract.values()]
+    calls = []
+
+    def run(_, feeds):
+        calls.append(feeds)
+        return [feeds["noisy_latent"] * 2]
+
+    tts = baseline.FP32BlueV3.__new__(baseline.FP32BlueV3)
+    tts.vector_inputs = lambda prepared, latent, step: inputs
+    tts.estimator = SimpleNamespace(get_inputs=lambda: [SimpleNamespace(name=name) for name in contract], run=run)
+    tts.waveform_decoder = SimpleNamespace(
+        run=lambda _, feeds: [np.arange(512 * 1152, dtype=np.float32).reshape(1, 1152, 1, 512).transpose(0, 3, 2, 1)]
+    )
+
+    velocities = tts.velocities(None, None, 0)
+
+    assert [{name: value.shape for name, value in call.items()} for call in calls] == [contract, contract]
+    np.testing.assert_array_equal(calls[1]["text_emb"][0, 5, 0], inputs[1][1, 0, :, 5])
+    np.testing.assert_array_equal(velocities, inputs[0] * 2)
+    # The vocoder returns consecutive blocks of 512 samples in its channels.
+    np.testing.assert_array_equal(tts.vocode(np.zeros((1, 192, 144), np.float32)), np.arange(512 * 1152))

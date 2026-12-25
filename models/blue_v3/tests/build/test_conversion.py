@@ -6,7 +6,8 @@ import json
 import numpy as np
 import onnx
 import pytest
-from model_registry.conversion import conversion_outputs
+from model_registry.fetch import sha256_file
+from model_registry.model import conversion_outputs
 from onnx import TensorProto, helper, numpy_helper
 from onnx.reference import ReferenceEvaluator
 
@@ -29,10 +30,12 @@ def test_conversion_requires_pinned_inputs_in_order(declared_source, load_script
             converter.validate_source(source)
 
 
-@pytest.mark.parametrize("case", ["valid", "shape", "nan", "absolute", "relative"])
+@pytest.mark.parametrize("case", ["valid", "shape", "nan", "absolute", "relative", "silent"])
 def test_conversion_requires_close_finite_outputs(load_script, case):
-    converter = load_script("convert")
+    converter, helpers = load_script("convert"), load_script("utils.convert_helpers")
     reference = np.array([1.0, 0.1])
+    if case == "silent":
+        reference = np.zeros(2)
     actual = reference.copy()
     if case == "shape":
         actual = actual[:1]
@@ -44,11 +47,45 @@ def test_conversion_requires_close_finite_outputs(load_script, case):
         actual[0] += 2e-5
 
     if case == "valid":
-        assert converter.check_output(reference, actual, "test") == 0
+        assert helpers.check_output(reference, actual, "test", converter.TOLERANCE) == 0
     else:
-        failure = AssertionError if case == "absolute" else ValueError
-        with pytest.raises(failure, match="test"):
-            converter.check_output(reference, actual, "test")
+        with pytest.raises(ValueError, match="test"):
+            helpers.check_output(reference, actual, "test", converter.TOLERANCE)
+
+
+def _attention(equations):
+    """Relative-position attention scores and context, as the pinned text models compute them."""
+    scores, context = equations
+    nodes = [
+        helper.make_node("Einsum", ["query", "table"], ["scores"], name="/attn/Einsum", equation=scores),
+        helper.make_node("Einsum", ["scores", "table"], ["context"], name="/attn/Einsum_1", equation=context),
+    ]
+    inputs = [
+        helper.make_tensor_value_info("query", TensorProto.FLOAT, [1, 2, 5, 3]),
+        helper.make_tensor_value_info("table", TensorProto.FLOAT, [5, 5, 3]),
+    ]
+    outputs = [helper.make_tensor_value_info("context", TensorProto.FLOAT, [1, 2, 5, 3])]
+    return helper.make_model(
+        helper.make_graph(nodes, "attention", inputs, outputs), opset_imports=[helper.make_opsetid("", 17)]
+    )
+
+
+def test_text_attention_einsums_become_equal_matmuls(load_script):
+    surgery = load_script("surgery")
+    equations = ("bhld,ljd->bhlj", "bhlj,ljd->bhld")
+    rng = np.random.default_rng(0)
+    feeds = {"query": rng.random((1, 2, 5, 3), np.float32), "table": rng.random((5, 5, 3), np.float32)}
+    (expected,) = ReferenceEvaluator(_attention(equations)).run(None, feeds)
+
+    rewritten = surgery._text_model(_attention(equations), attention_layers=1)
+
+    assert {node.op_type for node in rewritten.graph.node} == {"Transpose", "MatMul"}
+    (actual,) = ReferenceEvaluator(rewritten).run(None, feeds)
+    np.testing.assert_allclose(actual, expected, rtol=1e-6)
+    with pytest.raises(ValueError, match="attention layers"):
+        surgery._text_model(_attention(equations), attention_layers=2)
+    with pytest.raises(ValueError, match="unexpected Einsum"):
+        surgery._text_model(_attention(("bhld,jld->bhlj", equations[1])), attention_layers=1)
 
 
 def _evaluate(nodes, constants, feeds, output):
@@ -103,8 +140,9 @@ def test_vocoder_embedding_keeps_the_temporal_shuffle_order(load_script):
     filters = np.arange(24 * 7, dtype=np.float32).reshape(1, 24, 7) % 17
     weights = {"filters": numpy_helper.from_array(filters, "filters")}
     shuffle = helper.make_node("DepthToSpace", ["x"], ["rows"], blocksize=6, mode="CRD")
-    embed = helper.make_node("Conv", ["rows", "filters"], ["y"], name="/voc/embed/net/Conv",
-                             group=1, pads=[0, 0], strides=[1], dilations=[1])
+    embed = helper.make_node(
+        "Conv", ["rows", "filters"], ["y"], name="/voc/embed/net/Conv", group=1, pads=[0, 0], strides=[1], dilations=[1]
+    )
 
     conv = surgery._lift_conv(embed, weights)
     actual = _evaluate([shuffle, conv], list(weights.values()), {"x": latent}, "y")
@@ -179,8 +217,12 @@ def test_converted_graphs_and_runtime_assets(model_dir, converted, load_script, 
             assert data[key].dtype == np.float32 and np.isfinite(data[key]).all(), key
 
     pins = {item["path"].split("/")[-1]: item["sha256"] for item in declared_source["files"]}
-    for path in (duration, encoder, voice, vocab, scorer, scorer_vocab):
-        assert surgery.sha256(path) == pins[path.name]
+    for path in (voice, vocab, scorer, scorer_vocab):
+        assert sha256_file(path)[0] == pins[path.name]
+    for path in (duration, encoder):
+        graph = onnx.load(path)
+        onnx.checker.check_model(graph, full_check=True)
+        assert "Einsum" not in {node.op_type for node in graph.graph.node}
     assert np.shape(json.loads(voice.read_text())["style_ttl"]["data"]) == (1, 50, 256)
     assert set(runtime.CHECK_PHONEMES) <= json.loads(vocab.read_text())["char_to_id"].keys()
     assert json.loads(scorer_vocab.read_text())["<pad>"] == 0

@@ -1,6 +1,8 @@
 """BlueV3 host inputs shared by the conversion and the compiled model's verification."""
 
 import json
+import shutil
+from collections.abc import Iterable
 from pathlib import Path
 
 import numpy as np
@@ -12,17 +14,30 @@ ROPE_BANK_SHAPE = (MAX_SEQUENCE_LENGTH, 1, 64, 1, MAX_SEQUENCE_LENGTH)
 CHECK_PHONEMES = "<en>ɡˈʊd mˈɔːɹnɪŋ, hˌaʊ ɑːɹ juː?</en>"
 
 
-def validation_inputs(text_encoder: Path, voice: Path, vocab: Path, length: int) -> tuple[np.ndarray, np.ndarray]:
-    """Exercise exact text lengths by repeating or truncating a known sequence of phoneme IDs."""
-    import onnxruntime as ort
+def stage_runtime_files(files: Iterable[tuple[str, Path]], directory: Path) -> None:
+    """Lay out named conversion outputs as the package's runtime folder, with the dictionaries unpacked."""
+    dictionaries = directory / "polyg2p_data"
+    dictionaries.mkdir(parents=True)
+    for name, path in files:
+        if name != "english.npz":
+            shutil.copyfile(path, directory / name)
+            continue
+        with np.load(path) as contents:
+            for dictionary in contents.files:
+                (dictionaries / dictionary).write_bytes(contents[dictionary].tobytes())
 
+
+def check_token_ids(vocab: Path, length: int) -> np.ndarray:
+    """The IDs [1, length] of a known sentence, repeated or cut to an exact text length."""
     mapping = json.loads(vocab.read_text(encoding="utf-8"))["char_to_id"]
-    tokens = [mapping[character] for character in CHECK_PHONEMES]
-    ids = np.resize(np.array(tokens, np.int64), (1, length))
-    style = np.asarray(json.loads(voice.read_text(encoding="utf-8"))["style_ttl"]["data"], np.float32)
-    feeds = {"text_ids": ids, "style_ttl": style, "text_mask": np.ones((1, 1, length), np.float32)}
-    encoder = ort.InferenceSession(str(text_encoder), providers=["CPUExecutionProvider"])
-    return encoder.run(["text_emb"], feeds)[0], style
+    return np.resize(np.array([mapping[character] for character in CHECK_PHONEMES], np.int64), (1, length))
+
+
+def load_voice(voice: Path) -> tuple[np.ndarray, np.ndarray]:
+    """The voice's text style [1, 50, 256] and duration style [1, 8, 16]."""
+    data = json.loads(voice.read_text(encoding="utf-8"))
+    style, duration = (np.asarray(data[key]["data"], np.float32) for key in ("style_ttl", "style_dp"))
+    return style.reshape(1, 50, 256), duration.reshape(1, 8, 16)
 
 
 def build_time_table(total_steps: int, frequencies: np.ndarray) -> np.ndarray:

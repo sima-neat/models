@@ -1,9 +1,9 @@
-"""Turn BlueV3's guided Euler step into one rank-four velocity prediction and decode fixed-size PCM frames."""
+"""Turn BlueV3's guided Euler step into one rank-four velocity prediction and decode fixed-size PCM frames.
+
+The two text models stay on the CPU at their natural length. Only their attention Einsums become MatMuls.
+"""
 
 from __future__ import annotations
-
-import hashlib
-from pathlib import Path
 
 import numpy as np
 import onnx
@@ -27,14 +27,6 @@ VECTOR_INPUTS = {
 }
 VOCODER_INPUTS = {"latent": (1, LATENT_CHANNELS, 1, LATENT_LENGTH)}
 VOCODER_OUTPUTS = {"wav_frames": (1, PCM_PER_FRAME, 1, EXPANDED_LENGTH)}
-
-
-def sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _require(condition, message):
@@ -129,8 +121,18 @@ class VectorField:
         kernel = self.weights[conv.input[1]]
         weights = self.constant(conv.input[1], kernel[:, :, None, :])
         bias = [self.constant(key, self.weights[key]) for key in conv.input[2:]]
-        return self.node(path, "Conv", value, weights, *bias, kernel_shape=[1, kernel.shape[-1]],
-                         group=attrs["group"], dilations=[1, *attrs["dilations"]], strides=[1, 1], pads=[0] * 4)
+        return self.node(
+            path,
+            "Conv",
+            value,
+            weights,
+            *bias,
+            kernel_shape=[1, kernel.shape[-1]],
+            group=attrs["group"],
+            dilations=[1, *attrs["dilations"]],
+            strides=[1, 1],
+            pads=[0] * 4,
+        )
 
     def projection(self, path, value, op):
         linear = self.layer(path, op)
@@ -152,9 +154,14 @@ class VectorField:
         layers = [self.layer(f"main_blocks.{i}/linear/linear", "Gemm") for i in (1, 7, 13, 19)]
         weights = np.concatenate([self.weights[layer.input[1]] for layer in layers])
         bias = np.concatenate([self.weights[layer.input[2]] for layer in layers])
-        features = self.node("time/projections", "Conv", encoded,
-                             self.constant("time/weights", weights[:, :, None, None]),
-                             self.constant("time/bias", bias), kernel_shape=[1, 1])
+        features = self.node(
+            "time/projections",
+            "Conv",
+            encoded,
+            self.constant("time/weights", weights[:, :, None, None]),
+            self.constant("time/bias", bias),
+            kernel_shape=[1, 1],
+        )
         return self.split("time/blocks", features, 4, 512, axis=1)
 
     def normalize(self, path, value):
@@ -210,10 +217,18 @@ class VectorField:
     def rotary(self, path, value, sin, cos):
         first = self.slice(path + "/first", value, 0, 32, axis=1)
         second = self.slice(path + "/second", value, 32, 64, axis=1)
-        real = self.node(path + "/real", "Sub", self.node(path + "/ac", "Mul", first, cos),
-                         self.node(path + "/bs", "Mul", second, sin))
-        imag = self.node(path + "/imag", "Add", self.node(path + "/as", "Mul", first, sin),
-                         self.node(path + "/bc", "Mul", second, cos))
+        real = self.node(
+            path + "/real",
+            "Sub",
+            self.node(path + "/ac", "Mul", first, cos),
+            self.node(path + "/bs", "Mul", second, sin),
+        )
+        imag = self.node(
+            path + "/imag",
+            "Add",
+            self.node(path + "/as", "Mul", first, sin),
+            self.node(path + "/bc", "Mul", second, cos),
+        )
         return self.node(path, "Concat", real, imag, axis=1)
 
     def heads(self, path, value, count, width):
@@ -251,8 +266,13 @@ class VectorField:
     def shared_inputs(self):
         self.constant("time_axis", [3])
         self.constant("zero", np.zeros((1, 1, 1, 1), np.float32))
-        for name, value in (("one", 1), ("sqrt_two", np.sqrt(2)), ("half", 0.5), ("negative", np.finfo(np.float32).min),
-                            ("attention_scale", 16)):
+        for name, value in (
+            ("one", 1),
+            ("sqrt_two", np.sqrt(2)),
+            ("half", 0.5),
+            ("negative", np.finfo(np.float32).min),
+            ("attention_scale", 16),
+        ):
             self.constant(name, np.float32(value))
         shifted = self.slice("shift", "latent_mask", 1, LATENT_LENGTH, axis=3)
         self.node("next_mask", "Concat", shifted, "zero", axis=3)
@@ -277,8 +297,13 @@ class VectorField:
         for block in range(4):
             value = self.convnext(f"last_convnext/convnext.{block}", value)
         self.node("velocity", "Mul", self.convolution("proj_out/net", value), "latent_mask")
-        graph = helper.make_graph(self.nodes, "blue_v3_velocity", _values(COMPILED_INPUT_SHAPES),
-                                  _values(COMPILED_OUTPUT_SHAPES), self.initializers)
+        graph = helper.make_graph(
+            self.nodes,
+            "blue_v3_velocity",
+            _values(COMPILED_INPUT_SHAPES),
+            _values(COMPILED_OUTPUT_SHAPES),
+            self.initializers,
+        )
         return helper.make_model(graph, opset_imports=self.opsets, ir_version=self.ir_version)
 
 
@@ -295,22 +320,33 @@ def _lift_conv(node, weights):
     kernel.CopyFrom(numpy_helper.from_array(value, kernel.name))
     attrs = {a.name: helper.get_attribute_value(a) for a in node.attribute}
     _require(attrs["pads"] == [0, 0], f"expected unpadded Conv at {node.name}")
-    return helper.make_node("Conv", node.input, node.output, name=node.name, group=attrs["group"],
-                            kernel_shape=list(value.shape[2:]), dilations=[1, *attrs["dilations"]],
-                            strides=[1, *attrs["strides"]], pads=[0] * 4)
+    return helper.make_node(
+        "Conv",
+        node.input,
+        node.output,
+        name=node.name,
+        group=attrs["group"],
+        kernel_shape=list(value.shape[2:]),
+        dilations=[1, *attrs["dilations"]],
+        strides=[1, *attrs["strides"]],
+        pads=[0] * 4,
+    )
 
 
 def _causal_pad(node, weights):
     mode = next(a.s for a in node.attribute if a.name == "mode")
     pads = numpy_helper.to_array(weights[node.input[1]])
-    _require(mode == b"edge" and pads.shape == (6,) and not pads[[0, 1, 3, 4, 5]].any(),
-             f"expected left edge padding at {node.name}")
+    _require(
+        mode == b"edge" and pads.shape == (6,) and not pads[[0, 1, 3, 4, 5]].any(),
+        f"expected left edge padding at {node.name}",
+    )
     # All twelve pads are causal. Repeating the first frame preserves the exact boundary samples.
     first = node.name + "/first"
     return [
         helper.make_node("Slice", [node.input[0], "start", "end", "axis", "step"], [first], name=first),
-        helper.make_node("Concat", [first] * int(pads[2]) + [node.input[0]], node.output,
-                         name=node.name + "/repeat", axis=3),
+        helper.make_node(
+            "Concat", [first] * int(pads[2]) + [node.input[0]], node.output, name=node.name + "/repeat", axis=3
+        ),
     ]
 
 
@@ -334,8 +370,13 @@ def _vocoder(source):
 
     # Replace the temporal shuffle with DepthToSpace. Omit the final flatten because the compiler
     # returns HWC data, already ordered as consecutive groups of 512 samples.
-    replaced = {"/Reshape": "Reshape", "/Transpose": "Transpose", "/Reshape_1": "Reshape",
-                "/voc/head/Transpose": "Transpose", "/Reshape_2": "Reshape"}
+    replaced = {
+        "/Reshape": "Reshape",
+        "/Transpose": "Transpose",
+        "/Reshape_1": "Reshape",
+        "/voc/head/Transpose": "Transpose",
+        "/Reshape_2": "Reshape",
+    }
     nodes = []
     for node in model.graph.node:
         if node.name in replaced:
@@ -344,8 +385,9 @@ def _vocoder(source):
         if node.name == "/Add":
             _require(node.op_type == "Add", "expected vocoder denormalization")
             nodes.append(node)
-            nodes.append(helper.make_node("DepthToSpace", node.output, ["expanded"], name="expand",
-                                          blocksize=6, mode="CRD"))
+            nodes.append(
+                helper.make_node("DepthToSpace", node.output, ["expanded"], name="expand", blocksize=6, mode="CRD")
+            )
         elif node.op_type == "Pad":
             if node.name == "/voc/embed/net/Pad":
                 node.input[0] = "expanded"
@@ -361,8 +403,13 @@ def _vocoder(source):
             nodes.append(node)
     _require(not replaced, f"missing vocoder shuffle or flatten nodes: {list(replaced)}")
     used = {value for node in nodes for value in node.input}
-    graph = helper.make_graph(nodes, "blue_v3_vocoder", _values(VOCODER_INPUTS), _values(VOCODER_OUTPUTS),
-                              [tensor for name, tensor in weights.items() if name in used])
+    graph = helper.make_graph(
+        nodes,
+        "blue_v3_vocoder",
+        _values(VOCODER_INPUTS),
+        _values(VOCODER_OUTPUTS),
+        [tensor for name, tensor in weights.items() if name in used],
+    )
     return helper.make_model(graph, opset_imports=source.opset_import, ir_version=source.ir_version)
 
 
@@ -374,12 +421,57 @@ def _vector(source, output, tables):
     _save(field.graph(), output)
 
 
+def _text_model(source, attention_layers):
+    """Replace the relative-position Einsums, which ONNX Runtime runs slowly on the DevKit's Arm cores.
+
+    With q the query position and k the key position, bhqd,qkd->bhqk is a MatMul of [b, q, h, d] and [q, d, k],
+    and bhqk,qkd->bhqd is a MatMul of [b, q, h, k] and [q, k, d]. ONNX Runtime 1.29.0 on a Modalix DevKit
+    returns the same bits. On four threads the text encoder takes 120 ms instead of 185 ms.
+    """
+    nodes = []
+    replaced = []
+    for node in source.graph.node:
+        if node.op_type != "Einsum":
+            nodes.append(node)
+            continue
+
+        equation = helper.get_attribute_value(node.attribute[0]).decode()
+        _require(equation in ("bhld,ljd->bhlj", "bhlj,ljd->bhld"), f"unexpected Einsum {equation} at {node.name}")
+        value, table = node.input
+        if equation == "bhld,ljd->bhlj":
+            nodes.append(
+                helper.make_node("Transpose", [table], [node.name + "/table"], node.name + "/table", perm=[0, 2, 1])
+            )
+            table = node.name + "/table"
+        swapped, product = node.name + "/swapped", node.name + "/product"
+        nodes += [
+            helper.make_node("Transpose", [value], [swapped], swapped, perm=[0, 2, 1, 3]),
+            helper.make_node("MatMul", [swapped, table], [product], product),
+            helper.make_node("Transpose", [product], node.output, node.name + "/restored", perm=[0, 2, 1, 3]),
+        ]
+        replaced.append(equation)
+
+    _require(
+        len(replaced) == 2 * attention_layers and len(set(replaced)) == 2,
+        f"expected two Einsums in each of {attention_layers} attention layers, found {replaced}",
+    )
+    del source.graph.node[:]
+    source.graph.node.extend(nodes)
+    onnx.checker.check_model(source, full_check=True)
+    return source
+
+
 def prepare_model(source, output_dir):
-    vector, vocoder = source
+    """Write the rewritten estimator, vocoder, runtime tables, duration predictor and text encoder."""
+    vector, vocoder, duration, encoder = source
     output_dir.mkdir(parents=True, exist_ok=False)
     derived_vector = output_dir / "velocity.onnx"
     derived_vocoder = output_dir / "decoder.onnx"
     tables = output_dir / "tables.npz"
     _vector(onnx.load(vector), derived_vector, tables)
     _save(_vocoder(onnx.load(vocoder)), derived_vocoder)
-    return derived_vector, derived_vocoder, tables
+    derived_duration = output_dir / "duration.onnx"
+    derived_encoder = output_dir / "encoder.onnx"
+    onnx.save(_text_model(onnx.load(duration), attention_layers=2), derived_duration)
+    onnx.save(_text_model(onnx.load(encoder), attention_layers=4), derived_encoder)
+    return derived_vector, derived_vocoder, tables, derived_duration, derived_encoder

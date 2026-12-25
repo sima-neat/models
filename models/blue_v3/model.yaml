@@ -101,22 +101,20 @@ pipeline:
 - {cpu: Select valid audio and limit the peak}
 
 accuracy:
-  samples: 100
   datasets:
-  - {id: fleurs, variant: en-us-test, sha256: c2b7984079a73f169b147f531699af5ffe0eb60bb071277ac9f4a455e786acb2, size_bytes: 289947446}
+  - {id: fleurs, variant: en-us-test, sha256: c2b7984079a73f169b147f531699af5ffe0eb60bb071277ac9f4a455e786acb2, size_bytes: 289947446, samples: 100}
 
 performance: {}
 
-# BlueV3 reports English WER on unnamed sentences with unseen voices and Whisper large-v3.
-# Use the original release on the same FLEURS prompts and recognizer as the compiled build.
+# BlueV3 reports English WER on unnamed sentences with unseen voices and Whisper large-v3, so the converted FP32
+# graphs are scored on the same FLEURS prompts and recognizer as the compiled build.
 reference_metrics:
-- origin: fp32_baseline
-  script: scripts/fp32_baseline_accuracy.py
-  dataset: {id: fleurs, split: en-us-test}
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset: {id: fleurs, split: test}
   conditions: >-
-    BlueV3 v3.0.1 ONNX FP32 on 100 seeded unique English FLEURS prompts, Noa at speed 1,
-    eight steps with guidance scale 4 and seed 11 plus the chunk index. Wav2Vec2 Base 960h
-    with quantized ONNX weights, greedy CTC decoding and Whisper English normalization.
-    The host recognizer returned two empty transcripts for non-silent FP32 audio.
-    These count as 53 word deletions out of 2,185 reference words.
-  metrics: {wer: 0.1304}
+    FP32 ONNX Runtime, 100 samples, Noa at speed 1, eight steps with guidance scale 4 and seed 11 plus the chunk
+    index, Wav2Vec2 Base 960h with quantized ONNX weights, greedy CTC decoding and Whisper English normalization.
+    The recognizer returned two empty transcripts for non-silent audio, and every word of those prompts counts as
+    deleted.
+  metrics: {wer: 0.1300}
