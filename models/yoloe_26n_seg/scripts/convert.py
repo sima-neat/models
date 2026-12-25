@@ -1,9 +1,12 @@
-"""Export YOLOE-26-seg's MobileCLIP2-B text encoder and open-vocabulary detector to ONNX, prepare both for the compiler
-with surgery.py, and check the prepared graphs against PyTorch.
+"""Export YOLOE-26-seg's MobileCLIP2-B text encoder, visual prompt encoder and open-vocabulary detector to ONNX,
+prepare them for the compiler with surgery.py, and check the prepared graphs against PyTorch.
 
 - The text encoder is the path of Ultralytics' get_text_pe from token IDs: MobileCLIP2-B's text tower, as open_clip
   builds it from Apple's checkpoint, then this checkpoint's reprta and the L2 norm. Its output is the class embedding
   the detector takes.
+- The visual prompt encoder is the path of Ultralytics' get_visual_pe for one example region: the detector's backbone
+  and neck on the image, then SAVPE on the region's mask at the stride-8 grid. Its output is a class embedding too,
+  normalized as the text encoder's, which predict takes as it takes a text one.
 - The detector is Ultralytics' YOLOE forward pass with the class embeddings as a second input, prepared as
   Ultralytics' ONNX exporter prepares it: the one-to-many branch that predict uses, with the decoded boxes, class
   scores and mask coefficients of every anchor, and the mask prototypes.
@@ -37,6 +40,8 @@ from surgery import (
     SOURCE_DETECTOR_OUTPUTS,
     SOURCE_TEXT_INPUTS,
     SOURCE_TEXT_OUTPUTS,
+    SOURCE_VISUAL_INPUTS,
+    SOURCE_VISUAL_OUTPUTS,
     STRIDES,
     prepare_model,
     token_lookup,
@@ -57,6 +62,10 @@ TEXT_ENCODER = (
     {name: (INT64, shape) for name, shape in SOURCE_TEXT_INPUTS.items()},
     {name: (FLOAT, shape) for name, shape in SOURCE_TEXT_OUTPUTS.items()},
 )
+VISUAL_PROMPT_ENCODER = (
+    {name: (FLOAT, shape) for name, shape in SOURCE_VISUAL_INPUTS.items()},
+    {name: (FLOAT, shape) for name, shape in SOURCE_VISUAL_OUTPUTS.items()},
+)
 DETECTOR = (
     {name: (FLOAT, shape) for name, shape in SOURCE_DETECTOR_INPUTS.items()},
     {name: (FLOAT, shape) for name, shape in SOURCE_DETECTOR_OUTPUTS.items()},
@@ -64,6 +73,9 @@ DETECTOR = (
 # How far the prepared graphs in ONNX Runtime may be from PyTorch: on the class embeddings, and on the detector's boxes
 # (pixels), class scores, mask coefficients and prototypes for the bus image with the 80 COCO names.
 EMBEDDING_ATOL, BOX_ATOL, SCORE_ATOL, MASK_ATOL = 1e-5, 1e-2, 1e-3, 1e-3
+# The example region of the visual prompt encoder's check: the cells of the person at the bus image's right edge, on
+# the stride-8 grid of its 640x640 letterbox (rows, columns).
+EXAMPLE_CELLS = (slice(30, 65), slice(60, 70))
 # Boxes and mask values also get a relative part, because float32 export rounding grows with the value and with model
 # size.
 BOX_RTOL = MASK_RTOL = 1e-3
@@ -80,24 +92,29 @@ def convert(source, output_dir):
         work = Path(temporary)
         yoloe = load_detector(source, work)
         text_encoder = text_encoder_module(load_text_tower(source.parent / TEXT_CHECKPOINT), yoloe.model)
-        detector = detector_module(yoloe.model)
+        prepared = prepared_model(yoloe.model)
+        visual_prompt_encoder, detector = visual_prompt_encoder_module(prepared), detector_module(prepared)
 
         (work / "export").mkdir()
-        text_export, detector_export = work / "export/text_encoder.onnx", work / "export/detector.onnx"
-        export(text_encoder, text_export, TEXT_ENCODER)
-        export(detector, detector_export, DETECTOR)
+        exports = [work / f"export/{name}.onnx" for name in ("text_encoder", "visual_prompt_encoder", "detector")]
+        modules = (text_encoder, visual_prompt_encoder, detector)
+        interfaces = (TEXT_ENCODER, VISUAL_PROMPT_ENCODER, DETECTOR)
+        for module, path, interface in zip(modules, exports, interfaces, strict=True):
+            export(module, path, interface)
 
         # compile.py compiles the graphs surgery.py prepares, so those are checked and published.
-        text_graph, detector_graph, token_table = prepare_model(text_export, detector_export, work / "prepared")
-        compare_outputs(text_encoder, detector, text_graph, detector_graph, token_table, work)
+        *graphs, token_table = prepare_model(*exports, work / "prepared")
+        compare_outputs(modules, graphs, token_table, work)
 
-        prepared_files = [text_graph, detector_graph, source.parent / TOKENIZER, token_table]
+        text_graph, visual_graph, detector_graph = graphs
+        prepared_files = [text_graph, visual_graph, detector_graph, source.parent / TOKENIZER, token_table]
         for prepared_file, output_file in zip(prepared_files, output_files, strict=True):
             shutil.copyfile(prepared_file, output_file)
 
     print(
-        "PyTorch/ONNX Runtime check passed: the prepared text encoder on the 80 COCO names, the prepared detector on "
-        f"Ultralytics' bus image with their embeddings: {output_files[0]}"
+        "PyTorch/ONNX Runtime check passed: the prepared text encoder on the 80 COCO names, the prepared visual prompt "
+        "encoder on a person in Ultralytics' bus image, the prepared detector on the bus image with the 80 names' "
+        f"embeddings: {output_files[0]}"
     )
 
     return output_files
@@ -169,10 +186,9 @@ def text_encoder_module(text_tower, model):
     return TextEncoder().eval()
 
 
-def detector_module(model):
-    """YOLOEModel.predict on a copy prepared as Ultralytics' Exporter prepares a model for ONNX, but with the class
-    embeddings as an input instead of folded into the head."""
-    import torch
+def prepared_model(model):
+    """A copy of the YOLOE model prepared as Ultralytics' Exporter prepares a model for ONNX, with its classes open:
+    fused, the one-to-many head of predict, every anchor decoded."""
     from ultralytics.nn.modules import C2f, Detect
     from ultralytics.nn.modules.block import SPPF
 
@@ -196,6 +212,31 @@ def detector_module(model):
     head = model.model[-1]
     if (head.end2end, head.nm, tuple(int(stride) for stride in head.stride)) != (False, MASK_COEFFICIENTS, STRIDES):
         raise ValueError(f"Unexpected YOLOE head: end2end {head.end2end}, {head.nm} mask coefficients, {head.stride}")
+
+    return model
+
+
+def visual_prompt_encoder_module(model):
+    """get_visual_pe on the prepared model for one example region: predict with the region's mask as the visual
+    prompt, which returns the L2-normalized SAVPE embedding [1, 1, 512] of the one prompt before the head runs.
+    surgery.py drops the prompt axis."""
+    import torch
+
+    class VisualPromptEncoder(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.model = model
+
+        def forward(self, images, region_mask):
+            return self.model.predict(images, vpe=region_mask, return_vpe=True)
+
+    return VisualPromptEncoder().eval()
+
+
+def detector_module(model):
+    """YOLOEModel.predict on the prepared model, with the class embeddings as an input instead of folded into the
+    head."""
+    import torch
 
     class Detector(torch.nn.Module):
         def __init__(self):
@@ -243,15 +284,19 @@ def check_interface(path, inputs, outputs):
         raise ValueError(f"{path.name}: expected inputs {inputs} and outputs {outputs}, found {actual}")
 
 
-def compare_outputs(text_encoder, detector, text_graph, detector_graph, token_table, directory):
+def compare_outputs(modules, graphs, token_table, directory):
     """Compare each prepared graph with the PyTorch module it was exported from (checks the export and the surgery):
-    the text encoder on the 80 COCO names, its tokens looked up on the host, then the detector on Ultralytics' bus
-    image with those 80 class embeddings, its heads decoded as Ultralytics decodes them."""
+    the text encoder on the 80 COCO names, its tokens looked up on the host; the visual prompt encoder on a person in
+    Ultralytics' bus image; then the detector on the bus image with the 80 class embeddings, its heads decoded as
+    Ultralytics decodes them."""
     import clip
     import cv2
     import torch
     from ultralytics.data.augment import LetterBox
     from ultralytics.utils import ASSETS
+
+    text_encoder, visual_prompt_encoder, detector = modules
+    text_graph, visual_graph, detector_graph = graphs
 
     names = coco_names(directory)
     tokens = clip.clip.tokenize(names).to(torch.int64)
@@ -265,6 +310,13 @@ def compare_outputs(text_encoder, detector, text_graph, detector_graph, token_ta
 
     image = LetterBox((IMAGE_SIZE, IMAGE_SIZE), auto=False)(image=cv2.imread(str(ASSETS / "bus.jpg")))
     images = np.ascontiguousarray(image[..., ::-1].transpose(2, 0, 1))[None].astype(np.float32) / 255
+    region_mask = np.zeros(SOURCE_VISUAL_INPUTS["region_mask"], np.float32)
+    region_mask[(0, 0, *EXAMPLE_CELLS)] = 1
+    with torch.inference_mode():
+        visual = visual_prompt_encoder(torch.from_numpy(images), torch.from_numpy(region_mask)).numpy().reshape(1, -1)
+    actual = open_session(visual_graph).run(None, {"images": images, "region_mask": region_mask})[0].reshape(1, -1)
+    np.testing.assert_allclose(actual, visual, rtol=0, atol=EMBEDDING_ATOL, err_msg="visual class_embedding")
+
     with torch.inference_mode():
         reference, prototypes = (
             value.numpy() for value in detector(torch.from_numpy(images), torch.from_numpy(expected[None]))
