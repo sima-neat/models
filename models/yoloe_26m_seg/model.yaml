@@ -1,0 +1,152 @@
+display_name: YOLOE-26m-seg
+description: Open-vocabulary instance segmentation prompted by text, with a BF16 MobileCLIP2-B text encoder and a
+  YOLOE-26m-seg detector with 80 prompt slots.
+model_type: vlm
+tasks: [instance_segmentation]
+
+modalities:
+  # bounding_boxes as an input: the example region of a visual prompt.
+  inputs: [image, text, bounding_boxes]
+  outputs: [bounding_boxes, class_scores, masks]
+
+architecture: yoloe_26_seg
+
+license:
+  spdx: AGPL-3.0-only
+  redistribution: restricted
+  attribution: YOLOE-26 is developed by Ultralytics and distributed under AGPL-3.0. Its text encoder is Apple's
+    MobileCLIP2-B, distributed under the Apple Machine Learning Research Model License. The compiled text encoder and
+    its token embedding table are Model Derivatives of MobileCLIP2-B. The table holds MobileCLIP2-B's token
+    embeddings, unchanged and moved out of the graph to the host. The text encoder adds YOLOE's text projection
+    (reprta) and its L2 normalization, is rebuilt in 4-D with the attention scale folded into the query projection,
+    runs in BF16, and is compiled for Modalix. Apple Machine Learning Research Model is licensed under the Apple
+    Machine Learning Research Model License Agreement.
+
+upstream:
+  repository: https://github.com/ultralytics/assets
+  revision: dcececebff9fe00420c144baa5cd25a641d10aa6
+  paper_url: https://arxiv.org/abs/2606.03748
+  derived_from: https://github.com/ultralytics/ultralytics/tree/b62088e5cd032d92de9476ac84a00013b8da9256
+
+resources:
+  license:
+    source:
+      uri: https://raw.githubusercontent.com/ultralytics/ultralytics/b62088e5cd032d92de9476ac84a00013b8da9256/LICENSE
+      sha256: 0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0
+      size_bytes: 34523
+    install_path: licenses/LICENSE
+  license_mobileclip2:
+    # The text encoder is Apple's MobileCLIP2-B.
+    source:
+      uri: hf://models/apple/MobileCLIP2-B@c61288acd0f82f59f99bc4b8691ba1c2c100597a/LICENSE
+      sha256: 30c59d255d2b4075ba11b81ce5aa0109c28d28138d66d52f7f5d8cbba814df8b
+      size_bytes: 5816
+    install_path: licenses/LICENSE-MobileCLIP2
+
+conversion:
+  # The graphs surgery.py prepares, the text encoder first, then the files the package ships unchanged in prompt_assets:
+  # the CLIP tokenizer, and the token embedding table the host looks each token up in.
+  outputs: [text_encoder.onnx, detector.onnx, tokenizer.json, token_embedding_table.npy]
+  source:
+    # MobileCLIP2-B, the text encoder, comes from Apple's Hugging Face repository: its text tower gives the features of
+    # Ultralytics' TorchScript copy, mobileclip2_b.ts (cosine 0.9999998 or more on 96 prompts, 2026-12-23).
+    repository: apple/MobileCLIP2-B
+    revision: c61288acd0f82f59f99bc4b8691ba1c2c100597a
+    main_file: yoloe-26m-seg.pt
+    files:
+      yoloe-26m-seg.pt:
+        # No Hugging Face repository holds the YOLOE-26 checkpoints; use the official ultralytics/assets release file.
+        uri: https://github.com/ultralytics/assets/releases/download/v8.4.0/yoloe-26m-seg.pt
+        sha256: 585f5ec9028fd358035da8d860c27c56be285a795cba2076fba536a4391c2c83
+        size_bytes: 70443185
+      mobileclip2_b.pt:
+        sha256: 144b1344f5f01f08af8be1077f0db5eec95bf0fd1e349c1e9ca6102724448486
+        size_bytes: 599216287
+      mobileclip2_b.ts:
+        # The text model Ultralytics' get_text_pe runs. The conversion tests compare the text encoder with it.
+        uri: https://github.com/ultralytics/assets/releases/download/v8.4.0/mobileclip2_b.ts
+        sha256: 35d7f213e4d75f38514e4656ad3cb91158bd33e3805d8ac349f23b186f66982f
+        size_bytes: 253794476
+      tokenizer/tokenizer.json:
+        # CLIP's BPE tokenizer, the one MobileCLIP2-B and Ultralytics use, in the Hugging Face format.
+        uri: hf://models/openai/clip-vit-base-patch32@3d74acf9a28c67741b2f4f2ea7635f0aaf6f0268/tokenizer.json
+        sha256: b556ac8c99757ffb677208af34bc8c6721572114111a6e0aaf5fa69ff0b8d842
+        size_bytes: 2224041
+
+compilation:
+  format: onnx
+  source: conversion
+  components:
+  - text_encoder
+  - detector
+
+calibrations:
+- id: coco-2017-cal
+  dataset: {id: coco-2017, variant: cal, sha256: 54c64d84122eba371ac014d7b43849a461551c2e6c5c430b5ead90ec1dec12b1, size_bytes: 187510866}
+
+build_profiles:
+  w16a16:
+    components:
+      text_encoder:
+        parameters: {precision: w16a16, context_tokens: 77}
+      detector:
+        parameters: {precision: w16a16, prompt_slots: 80}
+
+  w16a16_w8a8_mixed:
+    calibration_dataset: coco-2017-cal
+    components:
+      text_encoder:
+        parameters: {precision: w16a16, context_tokens: 77}
+      detector:
+        # INT8, except per level the last box convolution, the class branch's last convolution, the class logits
+        # computed from it and the mask coefficient branch's last convolution, and the prototypes' last convolution
+        # with its SiLU (quantize.py). The prototypes must be BF16 like the other heads: with INT8 prototypes, BoxDecode
+        # refuses the detector ("lineages mix incompatible source dtypes", 2026-12-24). The 2048 histogram bins are
+        # YOLO26n's and YOLO-World's.
+        parameters: {precision: w8a8, prompt_slots: 80, calibration_samples: 20, calibration_bins: 2048,
+                     bf16_regions: [box_conv, class_conv, class_logits, mask_conv, proto_conv]}
+
+pipeline:
+- cpu: Tokenize prompts and look up tokens
+- component: text_encoder
+- cpu: Letterbox RGB to 640x640
+- component: detector
+- cpu: Decode boxes and masks, NMS, restore original image coordinates
+
+accuracy:
+  datasets:
+  - id: coco-2017
+    variant: val
+    sha256: a40de1caf42b47c5a8976eb97efe3c83f3a41337c4d16d318eb15d65c293f2da
+    size_bytes: 898368520
+
+performance:
+  scope: components
+
+# Measured 2026-12-25 with scripts/baseline_accuracy.py on the conversion the builds compiled, on the public COCO 2017
+# val images (public COCO, local), not the pinned archive: remeasure on the pinned archive before merge.
+reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: coco-2017
+    split: val
+  conditions: FP32 ONNX Runtime, 5000 samples, FP32 MobileCLIP2-B text encoder, all
+    80 COCO prompts, 640x640 letterbox (rect=False), single label per cell unlike
+    Ultralytics val's multi_label, score at least 0.001, class-wise NMS IoU 0.7, top
+    300, masks cropped at 160x160, then resized bilinearly to source pixels
+  metrics:
+    coco_mask_map: 0.3426348017272494
+    coco_mask_ap50: 0.5516724478379076
+    coco_mask_ap75: 0.3625701230801502
+    coco_mask_ap_small: 0.1787210984095254
+    coco_mask_ap_medium: 0.3913393265150964
+    coco_mask_ap_large: 0.487186059289921
+    coco_mask_ar1: 0.29576512329736065
+    coco_mask_ar10: 0.4700927469593732
+    coco_mask_ar100: 0.49963305463860336
+    coco_mask_ar_small: 0.3035389554854786
+    coco_mask_ar_medium: 0.5696921120564195
+    coco_mask_ar_large: 0.6654285627866571
+    coco_box_map: 0.41470756647298906
+    coco_box_ap50: 0.584533499169046
