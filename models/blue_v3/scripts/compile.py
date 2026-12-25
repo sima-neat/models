@@ -16,6 +16,7 @@ from model_registry.fetch import sha256_file
 from model_registry.model import conversion_outputs, mpk_filename
 from model_registry.model import load_model as load_metadata
 from model_utils.compile import (
+    audit_float32_single_mla_mpk,
     compiler_log_level,
     component_parameters,
     find_one_mpk,
@@ -29,7 +30,6 @@ from runtime_inputs import CHECK_PHONEMES, stage_runtime_files
 from utils.compile_helpers import (
     COMPILE_REPORT,
     COMPONENTS,
-    audit_mpk,
     denoise,
     estimator_conditioning,
     save_guidance,
@@ -125,12 +125,24 @@ def compile_component(
     )
     archive = find_one_mpk(build_dir)
 
+    def batched(shape: tuple[int, ...]) -> tuple[int, ...]:
+        # Every converted shape starts with one, and the MPK stacks batch_size of them.
+        return (batch_size, *shape[1:])
+
+    contract = COMPONENTS[component_id]
+    audit_float32_single_mla_mpk(
+        archive,
+        {name: batched(shape) for name, shape in contract["inputs"].items()},
+        [batched(shape) for shape in contract["outputs"].values()],
+        # BF16 activations end in a cast to float32.
+        output_kernel="cast_transform",
+    )
+
     report = {
         "derived_graph_sha256": sha256_file(graph)[0],
         "mpk": archive.name,
         "batch_size": batch_size,
         "quantized_verification": verification,
-        "mpk_audit": audit_mpk(archive, component_id, batch_size),
     }
     write_json(work_dir / COMPILE_REPORT, report)
 

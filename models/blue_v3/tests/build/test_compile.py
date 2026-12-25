@@ -14,9 +14,11 @@ from unittest.mock import MagicMock
 import numpy as np
 import pytest
 from model_registry.conversion import conversion_fingerprint
+from model_registry.errors import ValidationError
 from model_registry.fetch import Fetcher, sha256_file
 from model_registry.model import conversion_outputs, load_model, mpk_filename
 from model_registry.package import assemble_package
+from model_utils.compile import audit_float32_single_mla_mpk
 
 PROFILE_ID = "w8a16_w16a16"
 COMPONENT_IDS = ("vector_estimator", "vocoder")
@@ -45,13 +47,22 @@ def test_vector_estimator_runs_both_guidance_branches_in_one_call(load_script: C
 
 
 @pytest.mark.parametrize("component_id", COMPONENT_IDS)
-@pytest.mark.parametrize("wrong_output_size", [False, True])
+@pytest.mark.parametrize(
+    ("fault", "message"),
+    [
+        (None, None),
+        ("repeated_input", "MPK input interface repeats an input"),
+        ("output_kernel", "MPK output kernel mismatch"),
+        ("batch_size", "MPK input interface mismatch"),
+    ],
+)
 def test_recipe_quantizes_with_the_declared_name_and_audits_the_mpk(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     load_script: Callable[[str], ModuleType],
     component_id: str,
-    wrong_output_size: bool,
+    fault: str | None,
+    message: str | None,
 ) -> None:
     recipe = load_script("compile")
     contract = recipe.COMPONENTS[component_id]
@@ -62,7 +73,6 @@ def test_recipe_quantizes_with_the_declared_name_and_audits_the_mpk(
     parameters = recipe.component_parameters(recipe.MODEL_DIR, PROFILE_ID, component_id)
     model_name = mpk_filename(model, PROFILE_ID, component_id).removesuffix("_mpk.tar.gz")
     expected_batch = recipe._batch_size(parameters)
-    output_sizes = [int(np.prod(shape)) * 4 * expected_batch for shape in contract["outputs"].values()]
 
     def onnx_source(path: str, shape_dict: Any = None, *, layout: str | None = None) -> object:
         assert (path, shape_dict, layout) == (str(graph), contract["inputs"], "NCHW")
@@ -74,18 +84,27 @@ def test_recipe_quantizes_with_the_declared_name_and_audits_the_mpk(
         ) -> None:
             assert batch_size == expected_batch
             assert layer_norm_use_fp32_intermediates is True
+            built_batch = batch_size + int(fault == "batch_size")
+            inputs = [
+                {"name": name, "size": int(np.prod(shape)) * 4 * built_batch}
+                for name, shape in contract["inputs"].items()
+            ]
+            if fault == "repeated_input":
+                inputs.append(inputs[0])
+            kernel = "pass_through" if fault == "output_kernel" else "cast_transform"
             manifest = {
                 "model_sdk_version": recipe.COMPILER_VERSION,
-                "input_nodes": [
-                    {"name": name, "size": int(np.prod(shape)) * 4 * batch_size}
-                    for name, shape in contract["inputs"].items()
-                ],
+                "input_nodes": inputs,
                 "plugins": [
+                    {"processor": "MLA", "sequence": 0, "output_nodes": []},
                     {
-                        "processor": "MLA",
-                        "sequence": 0,
-                        "output_nodes": [{"size": size + int(wrong_output_size)} for size in output_sizes],
-                    }
+                        "processor": "EV74",
+                        "sequence": 1,
+                        "config_params": {"kernel": kernel},
+                        "output_nodes": [
+                            {"size": int(np.prod(shape)) * 4 * built_batch} for shape in contract["outputs"].values()
+                        ],
+                    },
                 ],
             }
             _fixture_mpk(Path(output_path), f"{model_name}_mpk.tar.gz", manifest)
@@ -117,8 +136,8 @@ def test_recipe_quantizes_with_the_declared_name_and_audits_the_mpk(
     work_dir = tmp_path / "work"
     arguments = (component_id, graph, tmp_path, tmp_path, work_dir, PROFILE_ID, parameters)
 
-    if wrong_output_size:
-        with pytest.raises(RuntimeError, match="public output contract mismatch"):
+    if fault:
+        with pytest.raises(RuntimeError, match=message):
             recipe.compile_component(*arguments)
         return
 
@@ -129,7 +148,13 @@ def test_recipe_quantizes_with_the_declared_name_and_audits_the_mpk(
     assert report["derived_graph_sha256"] == sha256_file(graph)[0]
     assert report["batch_size"] == expected_batch
     assert report["quantized_verification"] == verification
-    assert report["mpk_audit"]["output_sizes"] == output_sizes
+
+
+def test_an_undeclared_profile_stops_before_any_output(tmp_path: Path, load_script) -> None:
+    recipe = load_script("compile")
+    with pytest.raises(ValidationError):
+        recipe.compile_model([tmp_path] * 3, "w4a8", tmp_path / "output")
+    assert not (tmp_path / "output").exists()
 
 
 @pytest.mark.parametrize("precision", ["w8a16", "w16a16"])
@@ -164,8 +189,13 @@ def test_build_outputs(compiled: Path, model_dir: Path, build_profile: str, load
     model = load_model(model_dir)
     report = json.loads((compiled / "compile-report.json").read_text())["components"]
     for component, batch in (("vector_estimator", 2), ("vocoder", 1)):
-        mpk = compiled / component / mpk_filename(model, build_profile, component)
-        assert recipe.audit_mpk(mpk, component, batch)["mla_plugins"] == 1
+        contract = recipe.COMPONENTS[component]
+        audit_float32_single_mla_mpk(
+            compiled / component / mpk_filename(model, build_profile, component),
+            {name: (batch, *shape[1:]) for name, shape in contract["inputs"].items()},
+            [(batch, *shape[1:]) for shape in contract["outputs"].values()],
+            output_kernel="cast_transform",
+        )
         assert report[component]["batch_size"] == batch
         scores = report[component]["quantized_verification"]
         assert len(scores) == len(recipe.PROMPTS)

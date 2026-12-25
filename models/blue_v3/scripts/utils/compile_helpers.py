@@ -1,4 +1,4 @@
-"""Support compile.py for BlueV3: denoising trajectories, output errors, MPK audit, and output packaging."""
+"""Support compile.py for BlueV3: denoising trajectories, output errors, and output packaging."""
 
 from __future__ import annotations
 
@@ -11,7 +11,6 @@ from typing import Any
 
 import numpy as np
 from model_registry.fetch import sha256_file
-from model_utils.compile import read_mpk_manifest
 from model_utils.onnx_graph import open_session
 from runtime_inputs import MAX_SEQUENCE_LENGTH, ROPE_TABLE_KEY, build_time_table, load_voice, pack_rope_input
 from surgery import (
@@ -146,35 +145,6 @@ def to_nchw(value: np.ndarray, shape: tuple[int, ...]) -> np.ndarray:
         return value.transpose(0, 3, 1, 2)
 
     raise RuntimeError(f"unexpected quantized output shape {value.shape} for {shape}")
-
-
-def audit_mpk(archive: Path, component_id: str, batch_size: int = 1) -> dict[str, Any]:
-    """Require the whole component on one MLA segment and its float32 interface, and return the report's audit."""
-    names, manifest = read_mpk_manifest(archive)
-    plugins = sorted(manifest.get("plugins", []), key=lambda item: item.get("sequence", 0))
-    mla = [item for item in plugins if str(item.get("processor", "")).upper() == "MLA"]
-    host = [item for item in plugins if str(item.get("processor", "")).upper() in {"A65", "APU", "CPU"}]
-    elfs = [name for name in names if name.endswith(".elf")]
-    shared = [name for name in names if name.endswith(".so") or ".so." in name]
-    if len(mla) != 1 or len(elfs) != 1 or host or shared:
-        raise RuntimeError(
-            f"invalid {component_id} MPK: MLA={len(mla)}, ELF={len(elfs)}, host={len(host)}, shared_objects={shared}"
-        )
-
-    contract = COMPONENTS[component_id]
-    expected_inputs = {
-        name: int(np.prod(shape, dtype=np.int64)) * 4 * batch_size for name, shape in contract["inputs"].items()
-    }
-    actual_inputs = {item.get("name"): item.get("size") for item in manifest.get("input_nodes", [])}
-    if actual_inputs != expected_inputs:
-        raise RuntimeError(f"public input contract mismatch: {actual_inputs} != {expected_inputs}")
-
-    expected_outputs = [int(np.prod(shape, dtype=np.int64)) * 4 * batch_size for shape in contract["outputs"].values()]
-    actual_outputs = [item.get("size") for item in plugins[-1].get("output_nodes", [])]
-    if actual_outputs != expected_outputs:
-        raise RuntimeError(f"public output contract mismatch: {actual_outputs} != {expected_outputs}")
-
-    return {"elf": elfs[0], "mla_plugins": len(mla), "output_sizes": actual_outputs}
 
 
 def save_outputs(
