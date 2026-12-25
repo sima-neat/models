@@ -245,6 +245,11 @@ architectures:
     description: Finds distinctive image points and computes descriptors for matching.
     paradigm: cnn
     allowed_model_types: [vision]
+  ssd_mobilenet:
+    display_name: SSD-MobileNet
+    description: Detects objects and their bounding boxes in one pass with lightweight convolutional networks.
+    paradigm: cnn
+    allowed_model_types: [vision]
   superglue:
     display_name: SuperGlue
     description: Matches image keypoints using their locations and descriptors.

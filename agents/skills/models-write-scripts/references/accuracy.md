@@ -48,6 +48,13 @@ difference from the published evaluation. When the transform or decoder changes,
 the previous and new predictions on the same images and package. Report recall changes in
 the PR even if the new baseline passes. Keep the existing tolerances.
 
+If a detector whose class scores come from a softmax runs much slower than its MLA time
+suggests, sweep the score threshold on the FP32 baseline before you accept the decoder's
+speed. A very low upstream threshold can pass thousands of anchors that do not change mAP.
+[Choose a score threshold](../../../../skills/sima-benchmark-model/references/accuracy.md#choose-a-score-threshold)
+gives the steps and one measured sweep. A threshold that differs from the upstream one is a
+deviation: name it in the accuracy script's docstring and in the PR for the reviewer to accept.
+
 ## Shape
 
 Keep scoring incremental when the metric allows it. For ImageNet, count top-1 and top-5 hits

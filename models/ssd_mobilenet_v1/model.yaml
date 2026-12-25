@@ -1,0 +1,85 @@
+display_name: SSD-MobileNet V1
+description: Detects COCO objects with a MobileNet V1 backbone.
+model_type: vision
+tasks: [object_detection]
+
+modalities:
+  inputs: [image]
+  outputs: [bounding_boxes, class_scores]
+
+architecture: ssd_mobilenet
+
+license:
+  spdx: Apache-2.0
+  redistribution: allowed
+  attribution: Derived from the ONNX Model Zoo SSD-MobileNet V1 model and distributed under Apache-2.0.
+
+upstream:
+  repository: https://huggingface.co/onnxmodelzoo/ssd_mobilenet_v1_12
+  revision: 019281f3fcb151a90e491f3b2f0273f9f31bd6be
+  paper_url: https://arxiv.org/abs/1704.04861
+  derived_from: https://github.com/tensorflow/models/tree/ac8d0651935ecf8a5e7c73ff4aaa97ca1b3623b5/research/object_detection
+
+resources:
+  license:
+    # The ONNX repository has no LICENSE file. TensorFlow's models repository carries the Apache-2.0 text.
+    source:
+      uri: https://raw.githubusercontent.com/tensorflow/models/ac8d0651935ecf8a5e7c73ff4aaa97ca1b3623b5/LICENSE
+      sha256: d4c434ed1f5b4f853f32acd11f6be7c2b34763babbe9fdd71fb95ed5fd6b3d8a
+      size_bytes: 11405
+    install_path: licenses/LICENSE
+
+conversion:
+  source:
+    uri: hf://models/onnxmodelzoo/ssd_mobilenet_v1_12@019281f3fcb151a90e491f3b2f0273f9f31bd6be/ssd_mobilenet_v1_12.onnx
+    sha256: b8fba5e404077d4048d27fcd1667e85e27e192eb9bf51e696c46a3acd7d21058
+    size_bytes: 29461455
+
+compilation:
+  format: onnx
+  source: conversion
+
+calibrations:
+- id: coco-2017-cal
+  dataset: {id: coco-2017, variant: cal, sha256: 54c64d84122eba371ac014d7b43849a461551c2e6c5c430b5ead90ec1dec12b1, size_bytes: 187510866}
+
+build_profiles:
+  w16a16:
+    components:
+      model:
+        parameters: {precision: w16a16}
+
+  w8a8:
+    calibration_dataset: coco-2017-cal
+    components:
+      model:
+        parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
+
+accuracy:
+  datasets:
+  - {id: coco-2017, variant: val, sha256: a40de1caf42b47c5a8976eb97efe3c83f3a41337c4d16d318eb15d65c293f2da, size_bytes: 898368520}
+
+performance: {}
+
+reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: coco-2017
+    split: val
+  conditions: FP32 ONNX Runtime, 5000 samples, 300x300 stretch, best class per anchor,
+    score at least 1e-08, class-wise NMS IoU 0.6, top 100; the checkpoint may have
+    been trained on all but 996 of the val2017 images
+  metrics:
+    coco_map: 0.2594104715597076
+    coco_ap50: 0.41558003339598
+    coco_ap75: 0.27605620467325914
+    coco_ap_small: 0.02730101452492452
+    coco_ap_medium: 0.21979520212889006
+    coco_ap_large: 0.5563717338802783
+    coco_ar1: 0.2334441142122203
+    coco_ar10: 0.3323925211578013
+    coco_ar100: 0.35010577286268574
+    coco_ar_small: 0.054172514677195985
+    coco_ar_medium: 0.33695541127566114
+    coco_ar_large: 0.6929866685565342
