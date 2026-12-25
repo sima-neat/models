@@ -8,11 +8,13 @@ accuracy:
     w16a16:
       mnist-default:
         top1_accuracy: 0.9658
-  pending:
-    w8a8: 0.9656 was measured with 500 calibration digits and the profile now takes 20 (#547); set the value from its first CI run
+    w8a8:
+      mnist-default:
+        top1_accuracy: 0.9658
 performance:
   run_tests: true
-  expected: {}
-  pending:
-    w16a16: the benchmark input changed from a 720p frame to one 28x28 digit (#547); set the value from its first CI run
-    w8a8: the benchmark input changed from a 720p frame to one 28x28 digit (#547); set the value from its first CI run
+  expected:
+    w16a16:
+      throughput_fps: 3682.4
+    w8a8:
+      throughput_fps: 3846.4

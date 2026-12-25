@@ -43,8 +43,9 @@ calibrations:
   dataset: {id: mnist, variant: default, sha256: 9f362a9b0c6b9237ca379a2f9cd541b0f71b06d0b31a8134e7845fa43ef88eca, size_bytes: 11595829}
 
 build_profiles:
-  # BF16 scores 0.9892 on the 10,000 test digits on a DevKit, but some runs stop with "[runtime.element_failed] A
-  # pipeline stage stopped while processing data". Measured with Model Compiler 3.0.0 and not yet repeated with 3.0.1.
+  # Both precisions have stopped on a DevKit with "[runtime.element_failed] A pipeline stage stopped while processing
+  # data". BF16 scores 0.9892 on the 10,000 test digits, but 5 of 9 accuracy runs stopped with Model Compiler 3.0.0, and
+  # it has not been repeated with 3.0.1.
   # w16a16:
   #   components:
   #     model:
@@ -53,8 +54,7 @@ build_profiles:
   #         input_name: Input3
   #         input_shape: [1, 1, 28, 28]
 
-  # An earlier INT8 build, calibrated with 500 digits, scored 0.9888 on the 10,000 test digits on a DevKit. This
-  # 20-digit recipe has no score yet.
+  # INT8 scores 0.9889 on the 10,000 test digits on a DevKit. With Model Compiler 3.0.1, 1 of 2 benchmark runs stopped.
   w8a8:
     calibration_dataset: mnist-default
     components:
