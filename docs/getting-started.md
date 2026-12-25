@@ -504,7 +504,7 @@ The model may need several input files or a different calibration dataset.
 | A clone of this repository. Run each command from its root. | `ls models/yolo26n/model.yaml` |
 | Python 3.12 and internet access, for the conversion. | `python3.12 --version` |
 | The Model Compiler, at the version [`deps/manifest.json`](../deps/manifest.json) pins under `model-compiler`. Activate its environment in the shell that runs step 5. In the Neat SDK, run `activate-model-compiler`. | `python -c 'import afe; print("Model Compiler Python APIs available")'` prints that sentence. |
-| A Modalix DevKit that your machine reaches over SSH, with PyNeat, NumPy and OpenCV. Step 8 also needs internet access on the DevKit. [DevKit performance](benchmarking.md) describes the setup. | `~/pyneat/bin/python -c 'import pyneat, numpy, cv2; print(pyneat.__version__)'` prints the PyNeat version. |
+| A Modalix DevKit that your machine reaches over SSH, with PyNeat, NumPy and OpenCV. Faster R-CNN also needs `gcc` there, because its `inference.py` builds its CPU steps when it starts. Step 8 also needs internet access on the DevKit. [DevKit performance](benchmarking.md) describes the setup. | `~/pyneat/bin/python -c 'import pyneat, numpy, cv2; print(pyneat.__version__)'` prints the PyNeat version. |
 
 Steps 4 to 6 run in one clone, because each step reads what the step before wrote to
 `build/`.
