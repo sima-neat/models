@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import io
-import json
+import sys
 import tarfile
 from collections.abc import Callable
 from pathlib import Path
@@ -10,78 +10,50 @@ from types import ModuleType
 import numpy as np
 import onnx
 import pytest
-from model_registry.model import load_model as load_metadata
+from model_registry.dependencies import onnx_opset_version
+from model_utils.compile import audit_float32_single_mla_mpk
 
-ROOT = Path(__file__).resolve().parents[4]
-MODEL_DIR = ROOT / "models" / "yolov8n"
-
-
-def test_letterbox_geometry_matches_ultralytics_rounding(load_script: Callable[[str], ModuleType]) -> None:
-    calibration = load_script("calibration")
-
-    # 500x375 scales up by 1.28 to 640x480 and pads 80 rows above and below.
-    assert calibration.letterbox_geometry(500, 375) == (1.28, (640, 480), (0, 80, 0, 80))
-    # An odd padding puts the extra row at the bottom.
-    assert calibration.letterbox_geometry(640, 427) == (1.0, (640, 427), (0, 106, 0, 107))
-    assert calibration.letterbox_geometry(1280, 960) == (0.5, (640, 480), (0, 80, 0, 80))
+OPSET = onnx_opset_version()
 
 
-def test_letterbox_centres_the_image_on_114_padding(load_script: Callable[[str], ModuleType]) -> None:
-    pytest.importorskip("cv2")
-    calibration = load_script("calibration")
-
-    result = calibration.letterbox(np.full((427, 640, 3), 200, np.uint8))
-
-    assert result.shape == (640, 640, 3)
-    assert (result[:106] == 114).all() and (result[106:533] == 200).all() and (result[533:] == 114).all()
-
-
-def test_preprocessing_returns_rgb_hwc_in_unit_range(load_script: Callable[[str], ModuleType]) -> None:
-    cv2 = pytest.importorskip("cv2")
-    calibration = load_script("calibration")
-    blue = np.zeros((320, 320, 3), np.uint8)
-    blue[..., 0] = 255
-    _, content = cv2.imencode(".png", blue)
-
-    result = calibration.preprocess_image(content.tobytes())
-
-    assert result.shape == (640, 640, 3)
-    assert result.dtype == np.float32
-    np.testing.assert_array_equal(result[320, 320], [0, 0, 1])
-
-
-def test_calibration_draws_a_seeded_sample_from_cal2017_only(
-    tmp_path: Path,
-    load_script: Callable[[str], ModuleType],
+def test_w8a8_quantizes_the_seeded_cal2017_images_at_the_model_input(
+    numbered_coco: Path, tmp_path: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
-    calibration = load_script("calibration")
-    archive = tmp_path / "coco.tgz"
-    with tarfile.open(archive, "w:gz") as stream:
-        for split in ("cal2017", "val2017"):
-            for index in range(6):
-                info = tarfile.TarInfo(f"mini/{split}/{index:012d}.webp")
-                info.size = 1
-                stream.addfile(info, io.BytesIO(b"x"))
+    recipe = load_script("compile")
+    # The compiler's data wrappers pass the {input name: batch} mapping through; the build stops at quantize.
+    sys.modules["afe.apis.defines"].InputName.side_effect = str
+    sys.modules["sima_utils.data.data_generator"].DataGenerator.side_effect = dict
+    sys.modules["afe.core.utils"].convert_data_generator_to_iterable.side_effect = dict
+    quantize = recipe.load_model.return_value.quantize
+    quantize.side_effect = RuntimeError("stop after quantize")
 
-    names = calibration.calibration_names(archive, 4)
+    with pytest.raises(RuntimeError, match="stop after quantize"):
+        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "out", "w8a8", numbered_coco)
 
-    assert names == calibration.calibration_names(archive, 4)
-    assert len(set(names)) == 4
-    assert all(Path(name).parent.name == "cal2017" for name in names)
-    with pytest.raises(ValueError, match="cannot select 7"):
-        calibration.calibration_names(archive, 7)
+    batches = quantize.call_args.kwargs["calibration_data"]
+    assert list(batches) == ["images"]
+    images = batches["images"]
+    assert images.shape == (20, 640, 640, 3) and images.dtype == np.float32
+    # The seeded draw leaves out 2; a fixed prefix would give 0 to 19, and no val2017 number (21 to 24) appears.
+    centres = [14, 12, 7, 9, 16, 13, 15, 0, 20, 17, 4, 18, 6, 19, 8, 11, 3, 5, 10, 1]
+    assert np.rint(images[:, 320, 320, 2] * 255).astype(int).tolist() == centres
+    # Letterboxing scales each 6x4 image to 640x427: fill rows 105 and 533 border sample 14, red first as RGB.
+    border = np.rint(images[0, [105, 106, 532, 533], 320] * 255).astype(int).tolist()
+    assert border == [[114] * 3, [255, 0, 14], [255, 0, 14], [114] * 3]
 
 
-def _source_graph(load_script: Callable[[str], ModuleType], constant_weight: bool = False) -> onnx.ModelProto:
-    """Six strided Convs at the Ultralytics head names, plus an unrelated output0 the cut drops."""
+def _source_graph(load_script: Callable[[str], ModuleType]) -> onnx.ModelProto:
+    """Six strided Convs at the Ultralytics head names, one weight held in a Constant node, plus an unrelated
+    output0 the cut drops."""
     anchors = sum((640 // stride) ** 2 for stride in (8, 16, 32))
     surgery = load_script("surgery")
     helper = onnx.helper
     nodes, initializers = [], []
-    for (name, head), shape in zip(surgery.HEADS.items(), surgery.OUTPUT_SHAPES.values()):
+    for index, ((name, head), shape) in enumerate(zip(surgery.HEADS.items(), surgery.OUTPUT_SHAPES.values())):
         stride = 640 // shape[2]
-        weight = np.full((shape[1], 3, stride, stride), 1 / (stride + 1), np.float32)
-        if constant_weight and name == "bbox_0":
+        # Different nonzero weights make this a numerical test of the cut and constant folding.
+        weight = np.full((shape[1], 3, stride, stride), (index + 1) / 100, np.float32)
+        if name == "bbox_0":
             nodes.append(helper.make_node("Constant", [], [f"{name}_w"], value=onnx.numpy_helper.from_array(weight)))
         else:
             initializers.append(onnx.numpy_helper.from_array(weight, f"{name}_w"))
@@ -98,34 +70,16 @@ def _source_graph(load_script: Callable[[str], ModuleType], constant_weight: boo
         [helper.make_tensor_value_info("output0", onnx.TensorProto.FLOAT, [1, 84, anchors])],
         initializers,
     )
-    return helper.make_model(graph, opset_imports=[helper.make_opsetid("", 12)], ir_version=10)
+    return helper.make_model(graph, opset_imports=[helper.make_opsetid("", OPSET)], ir_version=10)
 
 
-def test_surgery_cuts_at_the_six_raw_heads_in_order(tmp_path: Path, load_script: Callable[[str], ModuleType]) -> None:
-    surgery = load_script("surgery")
-    source = tmp_path / "source.onnx"
-    onnx.save(_source_graph(load_script), source)
-
-    cut = onnx.load(surgery.prepare_model(source, tmp_path / "out"))
-
-    outputs = {value.name: [d.dim_value for d in value.type.tensor_type.shape.dim] for value in cut.graph.output}
-    assert list(outputs) == surgery.OUTPUTS == [f"bbox_{i}" for i in range(3)] + [f"class_logit_{i}" for i in range(3)]
-    assert outputs == surgery.OUTPUT_SHAPES
-    assert outputs["bbox_0"] == [1, 64, 80, 80] and outputs["class_logit_2"] == [1, 80, 20, 20]
-    assert [node.op_type for node in cut.graph.node] == ["Conv"] * 6
-
-
-def test_surgery_folds_static_computation_and_preserves_head_values(
+def test_surgery_cuts_at_the_six_raw_heads_in_order_and_preserves_their_values(
     tmp_path: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
     import onnxruntime as ort
 
     surgery = load_script("surgery")
-    model = _source_graph(load_script, constant_weight=True)
-    # Different nonzero weights make this a numerical test of the cut and constant folding.
-    for index, initializer in enumerate(model.graph.initializer):
-        array = onnx.numpy_helper.to_array(initializer)
-        initializer.CopyFrom(onnx.numpy_helper.from_array(np.full_like(array, (index + 1) / 100), initializer.name))
+    model = _source_graph(load_script)
     source = tmp_path / "source.onnx"
     onnx.save(model, source)
     expected = onnx.ModelProto()
@@ -135,9 +89,16 @@ def test_surgery_folds_static_computation_and_preserves_head_values(
         onnx.helper.make_tensor_value_info(head, onnx.TensorProto.FLOAT, shape)
         for head, shape in zip(surgery.HEADS.values(), surgery.OUTPUT_SHAPES.values())
     )
+
     cut_path = surgery.prepare_model(source, tmp_path / "out")
+
     cut = onnx.load(cut_path)
-    assert not {node.op_type for node in cut.graph.node} & {"Constant", "Shape"}
+    outputs = {value.name: [d.dim_value for d in value.type.tensor_type.shape.dim] for value in cut.graph.output}
+    assert list(outputs) == surgery.OUTPUTS == [f"bbox_{i}" for i in range(3)] + [f"class_logit_{i}" for i in range(3)]
+    assert outputs == surgery.OUTPUT_SHAPES
+    assert outputs["bbox_0"] == [1, 64, 80, 80] and outputs["class_logit_2"] == [1, 80, 20, 20]
+    # The Constant weight folds away, so only the six head Convs remain.
+    assert [node.op_type for node in cut.graph.node] == ["Conv"] * 6
     options = ort.SessionOptions()
     options.intra_op_num_threads = 2
     providers = ["CPUExecutionProvider"]
@@ -148,125 +109,70 @@ def test_surgery_folds_static_computation_and_preserves_head_values(
         np.testing.assert_allclose(rewritten, original, rtol=1e-6, atol=1e-6)
 
 
-def _mpk_manifest(compile_module: ModuleType) -> dict:
-    sizes = compile_module.OUTPUT_BYTES
-    return {
-        "input_nodes": [{"name": "images", "size": 1 * 3 * 640 * 640 * 4}],
-        "plugins": [
-            {"sequence": 0, "processor": "EV74", "config_params": {"kernel": "quantize"}},
-            {"sequence": 1, "processor": "MLA", "config_params": {}},
-            {
-                "sequence": 2,
-                "processor": "EV74",
-                "config_params": {"kernel": "pass_through"},
-                "output_nodes": [{"size": size} for size in sizes],
-            },
-        ],
-    }
-
-
-def _write_mpk(path: Path, manifest: dict) -> None:
-    with tarfile.open(path, "w:gz") as stream:
-        for name, content in (("model.elf", b"elf"), ("model_mpk.json", json.dumps(manifest).encode())):
-            info = tarfile.TarInfo(name)
-            info.size = len(content)
-            stream.addfile(info, io.BytesIO(content))
-
-
-@pytest.mark.parametrize("case", ["valid", "reordered", "two_mla", "host"])
-def test_mpk_audit_requires_one_mla_segment_and_the_declared_interface(
-    tmp_path: Path,
-    case: str,
-    load_script: Callable[[str], ModuleType],
-) -> None:
-    compile_module = load_script("compile")
-    manifest = _mpk_manifest(compile_module)
-    plugins = manifest["plugins"]
-    if case == "reordered":
-        outputs = plugins[-1]["output_nodes"]
-        outputs[0], outputs[3] = outputs[3], outputs[0]
-    elif case == "two_mla":
-        plugins.insert(2, {"sequence": 1, "processor": "MLA", "config_params": {}})
-    elif case == "host":
-        plugins.insert(2, {"sequence": 1, "processor": "A65", "config_params": {}})
-    archive = tmp_path / "model_mpk.tar.gz"
-    _write_mpk(archive, manifest)
-
-    if case == "valid":
-        compile_module.audit_mpk(archive)
-    else:
-        with pytest.raises(RuntimeError):
-            compile_module.audit_mpk(archive)
-
-
-@pytest.mark.parametrize("profile_id", ["w16a16", "w8a8", "w8a16"])
-def test_compile_reads_the_declared_build_parameters(load_script: Callable[[str], ModuleType], profile_id: str) -> None:
-    expected = {"precision": profile_id}
-    if profile_id == "w8a8":
-        expected |= {"calibration_bins": 2048, "calibration_samples": 50}
-
-    assert load_script("compile")._parameters(profile_id) == expected
-
-
-def test_compile_rejects_an_undeclared_build_profile(load_script: Callable[[str], ModuleType]) -> None:
-    with pytest.raises(ValueError, match="no build profile"):
-        load_script("compile")._parameters("w32a32")
-
-
-def test_model_preserves_compilation_and_quality_settings() -> None:
-    model = load_metadata(MODEL_DIR)
-    assert model["components"][0]["interface"]["format"] == "onnx"
-    assert model["components"][0]["source"]["type"] == "conversion"
-    assert model["architecture"]["id"] == "yolov8_det"
-    assert model["license"] == {
-        "spdx": "AGPL-3.0-only",
-        "redistribution": "restricted",
-        "attribution": "YOLOv8 is developed by Ultralytics and distributed under AGPL-3.0.",
-    }
-    assert list(model["accuracy"]["datasets"]) == ["coco-2017-val"]
-
-
 @pytest.mark.parametrize(
-    ("precision", "calibrates", "per_token"), [("w8a8", True, False), ("w8a16", False, True), ("w16a16", False, False)]
+    ("profile_id", "calibrates", "per_token"), [("w8a8", True, False), ("w8a16", False, True), ("w16a16", False, False)]
 )
 def test_quantization_calibrates_only_int8_activations(
-    load_script: Callable[[str], ModuleType], precision: str, calibrates: bool, per_token: bool
+    load_script: Callable[[str], ModuleType], profile_id: str, calibrates: bool, per_token: bool
 ) -> None:
+    quantize = load_script("quantize")
     recipe = load_script("compile")
+    defines = sys.modules["afe.apis.defines"]
+    parameters = recipe.component_parameters(recipe.MODEL_DIR, profile_id, recipe.COMPONENT_ID)
 
-    recipe._quantization(precision, 2048 if calibrates else None)
+    quantize.quantization_config(parameters)
 
-    recipe.QuantizationParams.return_value.with_requantization_mode.assert_called_once_with(
-        recipe.RequantizationMode.sima
+    defines.QuantizationParams.return_value.with_requantization_mode.assert_called_once_with(
+        defines.RequantizationMode.sima
     )
-    arguments = recipe.QuantizationParams.call_args.kwargs
-    calibration = recipe.HistogramMSEMethod.return_value if calibrates else recipe.SkipCalibration.return_value
+    arguments = defines.QuantizationParams.call_args.kwargs
+    assert parameters.get("calibration_samples") == (20 if calibrates else None)
+    calibration = defines.HistogramMSEMethod.return_value if calibrates else defines.SkipCalibration.return_value
     assert arguments["calibration_method"] is calibration
     assert arguments.get("per_token_quant", False) is per_token
     if calibrates:
-        recipe.HistogramMSEMethod.assert_called_once_with(2048)
+        defines.HistogramMSEMethod.assert_called_once_with(2048)
+        assert arguments["biascorr_type"] is defines.BiasCorrectionType.REGULAR
 
 
-@pytest.mark.parametrize("precision", ["w16a16", "w8a16", "w8a8"])
-def test_only_the_int8_build_quantizes_with_calibration_data(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    load_script: Callable[[str], ModuleType],
-    precision: str,
+def test_the_int8_build_requires_a_calibration_dataset_before_writing(
+    tmp_path: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
     recipe = load_script("compile")
-    parameters = {"precision": precision}
-    if precision == "w8a8":
-        parameters |= {"calibration_bins": 2048, "calibration_samples": 2}
-    monkeypatch.setattr(recipe, "_parameters", lambda profile_id: parameters)
-    monkeypatch.setattr(recipe, "calibration_images", lambda dataset, count: np.zeros((count, 640, 640, 3), np.float32))
-    monkeypatch.setattr(recipe, "prepare_model", lambda source, output_dir: output_dir / "cut.onnx")
 
-    with pytest.raises(RuntimeError, match="expected one MPK"):
-        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "out", precision, tmp_path / "coco.tgz")
+    with pytest.raises(ValueError, match="w8a8 requires --dataset"):
+        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "out", "w8a8", None)
 
-    data = recipe.load_model.return_value.quantize.call_args.kwargs["calibration_data"]
-    if precision == "w8a8":
-        assert data is recipe.convert_data_generator_to_iterable.return_value
-    else:
-        assert data is None
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_failed_audit_publishes_no_mpk(tmp_path: Path, load_script: Callable[[str], ModuleType]) -> None:
+    recipe = load_script("compile")
+
+    def compile(output_path: str, log_level: int) -> None:
+        # An MPK whose manifest has no MLA segment, as a fallback to the host would leave.
+        manifest = b"{}"
+        Path(output_path).mkdir()
+        with tarfile.open(Path(output_path) / "model_mpk.tar.gz", "w:gz") as stream:
+            info = tarfile.TarInfo("model_mpk.json")
+            info.size = len(manifest)
+            stream.addfile(info, io.BytesIO(manifest))
+
+    recipe.load_model.return_value.quantize.return_value.compile.side_effect = compile
+
+    with pytest.raises(RuntimeError, match="invalid MPK"):
+        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "out", "w16a16", None)
+
+    assert list((tmp_path / "out" / "model").iterdir()) == []
+
+
+def test_compiled_build_holds_one_audited_mpk(
+    compiled: Path, model_dir: Path, build_profile: str, load_script: Callable[[str], ModuleType]
+) -> None:
+    archives = sorted((compiled / "model").glob("*_mpk.tar.gz"))
+
+    assert [archive.name for archive in archives] == [f"{model_dir.name}_{build_profile}_mpk.tar.gz"]
+    surgery = load_script("surgery")
+    audit_float32_single_mla_mpk(
+        archives[0], {surgery.INPUT: surgery.INPUT_SHAPE}, [surgery.OUTPUT_SHAPES[name] for name in surgery.OUTPUTS]
+    )

@@ -4,60 +4,63 @@ compile:
   run_tests: true
 accuracy:
   run_tests: true
+  # All metrics use native YoloV26Seg BoxDecode (one class per cell, 160x160 masks) on 5,000 COCO val2017 images (run 50766801612).
   expected:
     w16a16:
       coco-2017-val:
-        coco_mask_map: 0.3354
-        coco_mask_ap50: 0.5255
-        coco_mask_ap75: 0.3559
-        coco_mask_ap_small: 0.1402
-        coco_mask_ap_medium: 0.3732
-        coco_mask_ap_large: 0.5147
-        coco_mask_ar1: 0.2907
-        coco_mask_ar10: 0.4637
-        coco_mask_ar100: 0.5052
-        coco_mask_ar_small: 0.2861
-        coco_mask_ar_medium: 0.5590
-        coco_mask_ar_large: 0.7069
-        coco_box_map: 0.3965
-        coco_box_ap50: 0.5542
+        coco_mask_map: 0.3291
+        coco_mask_ap50: 0.5139
+        coco_mask_ap75: 0.3492
+        coco_mask_ap_small: 0.1310
+        coco_mask_ap_medium: 0.3647
+        coco_mask_ap_large: 0.5053
+        coco_mask_ar1: 0.2735
+        coco_mask_ar10: 0.4277
+        coco_mask_ar100: 0.4665
+        coco_mask_ar_small: 0.2397
+        coco_mask_ar_medium: 0.5171
+        coco_mask_ar_large: 0.6494
+        coco_box_map: 0.3849
+        coco_box_ap50: 0.5399
     w8a8:
       coco-2017-val:
-        coco_mask_map: 0.3155
-        coco_mask_ap50: 0.5008
-        coco_mask_ap75: 0.3333
-        coco_mask_ap_small: 0.1307
-        coco_mask_ap_medium: 0.3499
-        coco_mask_ap_large: 0.4873
-        coco_mask_ar1: 0.2808
-        coco_mask_ar10: 0.4539
-        coco_mask_ar100: 0.4969
-        coco_mask_ar_small: 0.2791
-        coco_mask_ar_medium: 0.5543
-        coco_mask_ar_large: 0.6919
-        coco_box_map: 0.3708
-        coco_box_ap50: 0.5304
+        coco_mask_map: 0.3125
+        coco_mask_ap50: 0.4949
+        coco_mask_ap75: 0.3284
+        coco_mask_ap_small: 0.1242
+        coco_mask_ap_medium: 0.3421
+        coco_mask_ap_large: 0.4899
+        coco_mask_ar1: 0.2629
+        coco_mask_ar10: 0.4190
+        coco_mask_ar100: 0.4596
+        coco_mask_ar_small: 0.2375
+        coco_mask_ar_medium: 0.5131
+        coco_mask_ar_large: 0.6428
+        coco_box_map: 0.3609
+        coco_box_ap50: 0.5193
     w8a16:
       coco-2017-val:
-        coco_mask_map: 0.3241
-        coco_mask_ap50: 0.5084
-        coco_mask_ap75: 0.3450
-        coco_mask_ap_small: 0.1325
-        coco_mask_ap_medium: 0.3637
-        coco_mask_ap_large: 0.4997
-        coco_mask_ar1: 0.2853
-        coco_mask_ar10: 0.4541
-        coco_mask_ar100: 0.4962
-        coco_mask_ar_small: 0.2788
-        coco_mask_ar_medium: 0.5497
-        coco_mask_ar_large: 0.6945
-        coco_box_map: 0.3827
-        coco_box_ap50: 0.5423
+        coco_mask_map: 0.3233
+        coco_mask_ap50: 0.5064
+        coco_mask_ap75: 0.3440
+        coco_mask_ap_small: 0.1268
+        coco_mask_ap_medium: 0.3589
+        coco_mask_ap_large: 0.4938
+        coco_mask_ar1: 0.2684
+        coco_mask_ar10: 0.4242
+        coco_mask_ar100: 0.4627
+        coco_mask_ar_small: 0.2405
+        coco_mask_ar_medium: 0.5145
+        coco_mask_ar_large: 0.6433
+        coco_box_map: 0.3778
+        coco_box_ap50: 0.5326
 performance:
-  run_tests: false
-  skip_reason: The w8a16 build has no published report to expect values from yet.
+  run_tests: true
+  # Native Neat letterbox and YoloV26Seg BoxDecode on 1280x720 RGB frames (run 50766801612).
   expected:
     w16a16:
       throughput_fps: 231.5
     w8a8:
-      throughput_fps: 5.9
+      throughput_fps: 999.1
+    w8a16:
+      throughput_fps: 232.6

@@ -1,6 +1,4 @@
-# A build profile of this model compiles for over 20 minutes, so it builds only on request.
-build-on-demand: true
-display_name: Depth Anything 3 Small
+display_name: Depth Anything 3 Small 504×378
 description: Single-view relative depth estimation at 378×504 (4:3).
 model_type: vision
 tasks: [depth_estimation]
@@ -17,7 +15,16 @@ license:
 upstream:
   repository: https://huggingface.co/depth-anything/DA3-SMALL
   revision: e08cab65ca0ec38e7826075418411ab90cab4da3
+  paper_url: https://arxiv.org/abs/2511.10647
   derived_from: https://github.com/ByteDance-Seed/Depth-Anything-3/tree/41736238f5bced4debf3f2a12375d2466874866d
+
+resources:
+  license:
+    source:
+      uri: https://raw.githubusercontent.com/ByteDance-Seed/Depth-Anything-3/41736238f5bced4debf3f2a12375d2466874866d/LICENSE
+      sha256: 78446e29c48900cda82620a8df183cca61f0a595e05a49d0401a5fd604dd1870
+      size_bytes: 11355
+    install_path: licenses/LICENSE
 
 conversion:
   source:
@@ -51,11 +58,14 @@ accuracy:
 performance: {}
 
 reference_metrics:
-- origin: fp32_baseline
-  script: scripts/fp32_baseline_accuracy.py
-  dataset: {id: nyu-depth-v2, split: test}
-  conditions: >-
-    FP32 ONNX; 654 NYU test images; 378x504; original PNG/float32 depth;
-    Eigen crop; per-image inverse-depth scale/shift alignment.
-  note: Full 4:3 image retained.
-  metrics: {abs_rel: 0.09419286468503807, delta1: 0.9041079043065734}
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: nyu-depth-v2
+    split: test
+  conditions: FP32 ONNX Runtime, 654 samples, 504x378 cover resize and center crop,
+    registered JPEG and millimeter-PNG archive, Eigen crop, per-image scale and shift
+    in inverse depth
+  metrics:
+    abs_rel: 0.08420460626762818
+    delta1: 0.9255465062875646

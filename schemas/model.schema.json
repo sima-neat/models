@@ -15,6 +15,10 @@
     "display_name": {"type": "string", "minLength": 1},
     "parameter_count_billion": {"type": "number", "exclusiveMinimum": 0, "description": "Published parameter count in billions before quantization, including embeddings and all MoE experts; may be rounded."},
     "description": {"type": "string", "minLength": 1},
+    "example_app": {
+      "description": "Apps portal page of an example application that runs this model. The model browser links it.",
+      "type": "string", "pattern": "^https://developer\\.sima\\.ai/examples/app/[A-Za-z0-9._%-]+$"
+    },
     "build-on-demand": {"type": "boolean", "default": false},
     "model_type": {"$ref": "#/$defs/id"},
     "tasks": {"$ref": "#/$defs/idSet"},
@@ -37,6 +41,11 @@
         "repository": {"type": "string", "format": "uri"},
         "revision": {"type": "string", "minLength": 1},
         "model_card": {"type": "string", "format": "uri", "pattern": "^https://"},
+        "paper_url": {
+          "description": "Official research paper or technical report of the model or its family, on arXiv, a listed publisher, or as a file in a GitHub or Hugging Face repository. The model browser links it.",
+          "type": "string", "format": "uri",
+          "pattern": "^https://(arxiv\\.org/abs/(\\d{4}\\.\\d{4,5}|[a-z-]+(\\.[A-Z]{2})?/\\d{7})|(openreview\\.net|openaccess\\.thecvf\\.com|aclanthology\\.org|proceedings\\.mlr\\.press|proceedings\\.neurips\\.cc)/\\S+|(github\\.com|huggingface\\.co)/[^/\\s]+/[^/\\s]+/blob/\\S+)$"
+        },
         "derived_from": {"type": "string", "format": "uri"}
       }
     },
@@ -46,9 +55,13 @@
       "properties": {
         "source": {"$ref": "#/$defs/source"},
         "outputs": {
-          "description": "File names scripts/convert.py writes, default [model.onnx]. compile.py receives the first as --model.",
+          "description": "File names scripts/convert.py writes, default [model.onnx]. The first is the ONNX graph compile.py compiles; further graphs and .json, .npy and .npz files the application or the compile reads may follow. compile.py receives each as a --model. None is manifest.json, which names the published bundle's own manifest.",
           "type": "array", "minItems": 1, "uniqueItems": true,
-          "items": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*\\.(onnx|pt|pth)$"}
+          "prefixItems": [{"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*\\.onnx$"}],
+          "items": {
+            "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*\\.(onnx|json|npy|npz)$",
+            "not": {"const": "manifest.json"}
+          }
         }
       }
     },
@@ -121,7 +134,10 @@
           "properties": {
             "method": {"const": "seeded_random_without_replacement"},
             "seed": {"type": "integer", "minimum": 0}, "offset": {"type": "integer", "minimum": 0},
-            "samples": {"type": "integer", "minimum": 1}
+            "samples": {
+              "description": "The fidelity samples scripts/compile.py compares. At most 5, because the compile runs the source and the quantized graph on each one.",
+              "type": "integer", "minimum": 1, "maximum": 5
+            }
           }
         },
         "outputs": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "minLength": 1}}
@@ -131,7 +147,7 @@
       "description": "The datasets scripts/accuracy.py evaluates the whole model on, on a DevKit. datasets/<id>.yaml says which metrics each dataset requires for the model's tasks.",
       "type": "object", "additionalProperties": false, "required": ["datasets"],
       "properties": {
-        "datasets": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/dataset"}},
+        "datasets": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/accuracyDataset"}},
         "build_profiles": {"$ref": "#/$defs/profileIds"}
       }
     },
@@ -140,27 +156,44 @@
       "type": "object", "additionalProperties": false,
       "properties": {
         "build_profiles": {"$ref": "#/$defs/profileIds"},
-        "scope": {"enum": ["model", "components"], "default": "model"}
+        "scope": {"enum": ["model", "components"], "default": "model"},
+        "samples": {
+          "description": "Optional, for a model whose build profiles declare a benchmark_baseline: how many prompts of each speculative benchmark dataset to measure, as a seeded random subset. text and image cap each text and image dataset, and the baseline measures the same prompts. Omitted, every prompt is measured on both deployments.",
+          "type": "object", "additionalProperties": false, "required": ["text"],
+          "properties": {
+            "text": {"type": "integer", "minimum": 1},
+            "image": {"type": "integer", "minimum": 1}
+          }
+        }
       }
     },
     "reference_metrics": {
-      "description": "Reference scores beside the measured accuracy: what the source model's authors published (origin published, the default), copied from a pinned page, or what the FP32 source model scores on the package's own inputs (origin fp32_baseline), measured by the model's baseline script.",
+      "description": "Reference scores beside the measured accuracy: what the source model's authors published (origin published, the default), copied from a pinned page, or what the source model scores on the package's own inputs, measured by the model's baseline script (origin baseline with scripts/baseline_accuracy.py). Record the precision and evaluation protocol in conditions.",
       "type": "array",
       "items": {
         "type": "object", "additionalProperties": false, "required": ["dataset", "conditions", "metrics"],
-        "if": {"required": ["origin"], "properties": {"origin": {"const": "fp32_baseline"}}},
-        "then": {"required": ["script"], "not": {"required": ["source"]}},
-        "else": {"required": ["source"], "not": {"required": ["script"]}},
+        "allOf": [
+          {
+            "if": {"properties": {"origin": {"const": "published"}}},
+            "then": {"required": ["source"], "not": {"required": ["script"]}},
+            "else": {"required": ["script"], "not": {"required": ["source"]}}
+          },
+          {
+            "if": {"required": ["accuracy_gate"], "properties": {"accuracy_gate": {"const": false}}},
+            "then": {"required": ["note"]}
+          }
+        ],
         "properties": {
-          "origin": {"enum": ["published", "fp32_baseline"], "default": "published"},
+          "origin": {"enum": ["published", "baseline"], "default": "published"},
           "source": {"type": "string", "format": "uri", "pattern": "^https://"},
-          "script": {"const": "scripts/fp32_baseline_accuracy.py"},
+          "script": {"const": "scripts/baseline_accuracy.py"},
           "dataset": {
             "type": "object", "additionalProperties": false, "required": ["id", "split"],
             "properties": {"id": {"$ref": "#/$defs/datasetId"}, "split": {"$ref": "#/$defs/datasetId"}}
           },
           "conditions": {"type": "string", "minLength": 1},
           "note": {"type": "string", "minLength": 1},
+          "accuracy_gate": {"type": "boolean", "default": true},
           "metrics": {"type": "object", "minProperties": 1, "propertyNames": {"$ref": "#/$defs/id"}, "additionalProperties": {"type": "number"}}
         }
       }
@@ -232,6 +265,17 @@
       "properties": {
         "id": {"$ref": "#/$defs/datasetId"}, "variant": {"$ref": "#/$defs/datasetId"},
         "sha256": {"$ref": "#/$defs/sha256"}, "size_bytes": {"type": "integer", "minimum": 1}
+      }
+    },
+    "accuracyDataset": {
+      "type": "object", "additionalProperties": false, "required": ["id", "variant", "sha256", "size_bytes"],
+      "properties": {
+        "id": {"$ref": "#/$defs/datasetId"}, "variant": {"$ref": "#/$defs/datasetId"},
+        "sha256": {"$ref": "#/$defs/sha256"}, "size_bytes": {"type": "integer", "minimum": 1},
+        "samples": {
+          "description": "Optional cap on the samples scripts/accuracy.py evaluates on this dataset, passed as --limit. Omitted, it evaluates every sample.",
+          "type": "integer", "minimum": 1
+        }
       }
     }
   }

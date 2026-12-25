@@ -1,31 +1,38 @@
+import { startAnalytics } from "./analytics.js";
 import { installHeroImageRecovery } from "./hero-images.js";
-import { variantDownloads, prepareDownloads, startDownloads, packageFormat, artifactDelivery, deploymentSize, huggingFaceLocation, modelDownloadCommand } from "./downloads.js";
 import { mountDeveloperPortal } from "./portal-shell.js";
 import {
-  allPages, branchModels, catalogBuildRuns, runProfile, variantBuildKey, variantBuilds,
+  allPages, branchModels, catalogBuildRuns, runProfile, variantBuilds,
 } from "./branch-builds.js";
 import {
-  config, customerView, branchSelectionEnabled, DEFAULT_BRANCH, CATEGORY_QUERY_FIELDS, state, elements,
-  categoryFilters, catalogMode, branchSnapshotMode, currentVariant, showView,
+  config, shows, branchSelectionEnabled, DEFAULT_BRANCH, CATEGORY_QUERY_FIELDS, state, elements, categoryFilters,
+  catalogMode, branchSnapshotMode, currentVariant, showView,
 } from "./state.js";
-import { icons, escapeHtml, branchName, showToast, profileLabel, variantLabel } from "./ui.js";
-import { formatBytes } from "./metrics.js";
+import { icons, branchName, showToast, variantLabel } from "./ui.js";
 import {
-  api, readBranchPreference, writeBranchPreference, readCachedBranches, readCachedCatalog,
-  writeCachedCatalog, runFromCatalogBuild, loadRunDetail, variantPackage, loadVariant, loadPackageRun,
-  loadHistoricalCatalogModel, selectedCatalogBuild,
+  api, snapshotModels, readBranchPreference, writeBranchPreference, readCachedBranches, readCachedCatalog,
+  writeCachedBranches,
+  runFromCatalogBuild, loadRunDetail, variantPackage, loadVariant, loadPackageRun, loadHistoricalCatalogModel,
+  selectedCatalogBuild, variantCacheKey,
 } from "./api.js";
 import {
-  populateCategoryFilters, setCategoryFiltersDisabled, loadTaxonomy, activeFilterCount,
-  setFilterDrawer, updateFilterIndicators, applyCatalog, loadBranches, renderRuns,
+  populateCategoryFilters, fetchCatalogDocument, fetchSelections, chooseSelection, applyTaxonomy, activeFilterCount, setFilterDrawer,
+  updateFilterIndicators, applyCatalog, loadBranches, renderRuns, renderCatalogLoading,
 } from "./catalog-view.js";
-import { renderComparison, picksFromUrl, writePicksToUrl, pickKey, toggleComparison, updateComparisonChart, showComparisonTooltip, hideComparisonTooltip } from "./compare-view.js";
 import {
-  detailSkeleton, showEmptyDetail, renderDetail, errorPanel, updateLayerAnalysis, selectComponentPanel, highlightLayerLegend,
-  showExecutionTooltip, hideExecutionTooltip, keepExecutionTooltip, deferHideExecutionTooltip,
-} from "./model-view.js";
+  renderComparison, picksFromUrl, writePicksToUrl, pickKey, toggleComparison, updateComparisonChart,
+  showComparisonTooltip, hideComparisonTooltip,
+} from "./compare-view.js";
+import { detailSkeleton, showEmptyDetail, renderDetail, errorPanel } from "./model-view.js";
+import {
+  updateLayerAnalysis, highlightLayerLegend, showExecutionTooltip, hideExecutionTooltip, keepExecutionTooltip,
+  deferHideExecutionTooltip,
+} from "./execution-section.js";
+import { selectComponentPanel } from "./page-parts.js";
+import { downloadVariant, downloadPackage, downloadArtifact, copyText } from "./download-dialog.js";
 
 installHeroImageRecovery(document);
+startAnalytics(config.analytics);
 
 function writeCategoryFilterUrl({ push = false } = {}) {
   const url = new URL(location.href);
@@ -52,16 +59,21 @@ function writeHistoryUrl() {
   history.replaceState({}, "", url);
 }
 
-function setTheme(theme) {
+// persist: false shows the theme without storing it: a theme from ?theme (index.html marks it
+// with data-theme-source="url"), so the theme the user picked on the site stays as it was.
+function setTheme(theme, { persist = true } = {}) {
   document.documentElement.dataset.theme = theme;
-  try {
-    localStorage.setItem("sima-neat-artifact-theme", theme);
-    localStorage.setItem("theme", theme);
-    localStorage.setItem("portal-theme", theme);
-  } catch {
-    // Storage may be disabled; theme selection still works for this page load.
+  if (persist) {
+    delete document.documentElement.dataset.themeSource;
+    try {
+      localStorage.setItem("sima-neat-artifact-theme", theme);
+      localStorage.setItem("theme", theme);
+      localStorage.setItem("portal-theme", theme);
+    } catch {
+      // Storage may be disabled; theme selection still works for this page load.
+    }
+    document.cookie = `sima-neat-theme=${theme}; Path=/; Max-Age=31536000; SameSite=Lax${location.protocol === "https:" ? "; Secure" : ""}`;
   }
-  document.cookie = `sima-neat-theme=${theme}; Path=/; Max-Age=31536000; SameSite=Lax${location.protocol === "https:" ? "; Secure" : ""}`;
   const dark = theme === "dark";
   elements["theme-toggle"].innerHTML = dark ? icons.sun : icons.moon;
   elements["theme-toggle"].setAttribute("aria-label", `Switch to ${dark ? "light" : "dark"} mode`);
@@ -108,7 +120,7 @@ async function selectRun(runId, { updateUrl = true, expand = false } = {}) {
   if (updateUrl && catalogRun) writeVariantUrl(catalogRun);
   try {
     const anchor = (await loadRunDetail(runId)).summary.run;
-    const cached = state.variantCache.has(variantBuildKey(anchor));
+    const cached = state.variantCache.has(variantCacheKey(anchor));
     const variant = await loadVariant(anchor);
     const currentPackage = variantPackage(variant.runs);
     // A cached variant may gain package context later; avoid retrying a fetch from this selection.
@@ -134,274 +146,103 @@ async function selectRun(runId, { updateUrl = true, expand = false } = {}) {
   }
 }
 
-let pendingDownloads = null;
-let downloadRequest = 0;
-let pendingCommand = null;
-
-function resetDownloadDialog({ title, description, confirmLabel }) {
-  pendingDownloads = null;
-  pendingCommand = null;
-  elements["download-copy-cli"].hidden = true;
-  elements["download-title"].textContent = title;
-  elements["download-description"].textContent = description;
-  elements["download-list"].innerHTML = "";
-  elements["download-list"].hidden = false;
-  elements["download-package-info"].hidden = true;
-  elements["download-package-info"].classList.remove("download-package-summary");
-  elements["download-package-info"].innerHTML = "";
-  elements["download-dialog"].querySelector(".download-note").hidden = true;
-  elements["download-status"].textContent = "";
-  elements["download-confirm"].disabled = true;
-  elements["download-confirm"].hidden = false;
-  elements["download-confirm"].textContent = confirmLabel;
-}
-
-function catalogDownloadCommand(run) {
-  const current = state.models.some((model) => model.model_id === run.metadata?.model_id
-    && (model.builds?.some((build) => build.run_id === run.id)
-      || model.packages?.some((item) => item.run_id === run.id)));
-  return current ? modelDownloadCommand(run.metadata.model_id, runProfile(run),
-    elements["branch-filter"].value || branchName(run.git_ref), config.environment?.toLowerCase() === "staging") : null;
-}
-
-function showFolderDownload(run, downloads) {
-  const dialog = elements["download-dialog"];
-  pendingCommand = catalogDownloadCommand(run);
-  elements["download-title"].textContent = "Download model folder";
-  elements["download-description"].textContent = "This model is provided as a folder of individual files, similar to a Hugging Face repository, rather than a ZIP archive. Use sima-cli 2.1.19 or later to download the files in parallel and assemble the model folder.";
-  elements["download-list"].hidden = true;
-  elements["download-package-info"].hidden = false;
-  elements["download-package-info"].innerHTML = downloads.map((item) => {
-    const location = item.delivery === "huggingface" ? huggingFaceLocation(item.artifact) : null;
-    return `<dt>Deployment</dt><dd>${escapeHtml(item.component)}</dd>
-      <dt>Files</dt><dd>${escapeHtml(item.artifact.metadata?.file_count ?? "Not recorded")}</dd>
-      <dt>Download size</dt><dd>${escapeHtml(formatBytes(item.size))}</dd>
-      <dt>Storage</dt><dd>${item.delivery === "huggingface" ? "Hugging Face" : item.delivery === "archive" ? "Archive" : "Registry folder"}</dd>
-      ${location ? `<dt>Repository</dt><dd><a href="${escapeHtml(location.url)}" target="_blank" rel="noreferrer">${escapeHtml(location.repo_id)} ↗</a></dd><dt>Revision</dt><dd><code>${escapeHtml(location.revision)}</code></dd>${location.subdirectory ? `<dt>Folder</dt><dd>${escapeHtml(location.subdirectory)}</dd>` : ""}` : item.delivery === "huggingface" ? `<dt>Repository</dt><dd>Pinned repository location unavailable. Refresh the catalog to retry.</dd>` : ""}`;
-  }).join("") + (pendingCommand ? `<dt>Command</dt><dd><code>${escapeHtml(pendingCommand)}</code></dd>`
-    : `<dt>Command</dt><dd>Open the current catalog variant for its verified CLI download command.</dd>`);
-  const note = dialog.querySelector(".download-note");
-  note.hidden = false;
-  note.textContent = downloads.some((item) => item.delivery === "huggingface")
-    ? "The repository link opens the compiled deployment at its pinned revision. Use that revision and folder when downloading from Hugging Face."
-    : "The CLI uses the manifest to preserve the folder structure and verify each file’s checksum.";
-  elements["download-confirm"].innerHTML = `${icons.copy}<span>Copy CLI command</span>`;
-  elements["download-confirm"].hidden = !pendingCommand;
-  elements["download-confirm"].disabled = false;
-}
-
-async function downloadVariant(runId) {
-  const request = ++downloadRequest;
-  const catalogModels = elements["history-filter"].checked ? [] : state.models;
-  const dialog = elements["download-dialog"];
-  resetDownloadDialog({
-    title: "Download components",
-    description: "Checking the selected variant’s components…",
-    confirmLabel: "Download all files",
-  });
-  dialog.showModal();
-  try {
-    const summary = await api(`/v1/runs/${encodeURIComponent(runId)}`);
-    const model = catalogModels.find((model) => model.model_id === summary.run.metadata?.model_id);
-    const downloads = await prepareDownloads(await variantDownloads(summary.run, api, model), api);
-    if (request !== downloadRequest || !dialog.open) return;
-    if (downloads.some((item) => item.delivery !== "archive" && item.delivery)) {
-      showFolderDownload(summary.run, downloads);
-      return;
-    }
-    pendingDownloads = downloads;
-    pendingCommand = catalogDownloadCommand(summary.run);
-    elements["download-copy-cli"].hidden = !pendingCommand;
-    const profile = profileLabel(summary.run);
-    const fileLabel = downloads.length === 1 ? "file" : "files";
-    elements["download-description"].textContent = `${profile} contains ${downloads.length} model ${fileLabel}. ${downloads.length === 1 ? "Confirm to download this variant." : "Download all components to use this variant."}`;
-    const note = elements["download-dialog"].querySelector(".download-note");
-    note.hidden = downloads.length === 1;
-    note.textContent = "Files download separately and in parallel. Your browser may ask you to allow multiple downloads.";
-    elements["download-list"].innerHTML = downloads.map((item) => `<li><div><strong>${escapeHtml(item.component)}</strong><span>${escapeHtml(item.filename)}</span></div><span>${formatBytes(item.size)}</span></li>`).join("");
-    elements["download-confirm"].textContent = `Download ${downloads.length} ${fileLabel}`;
-    elements["download-confirm"].disabled = false;
-  } catch (error) {
-    if (request === downloadRequest && dialog.open) elements["download-status"].textContent = error.message;
-  }
-}
-
-async function downloadPackage(runId) {
-  const request = ++downloadRequest;
-  const dialog = elements["download-dialog"];
-  resetDownloadDialog({
-    title: "Download model package",
-    description: "Checking the package manifest and download metadata…",
-    confirmLabel: "Download",
-  });
-  dialog.showModal();
-  try {
-    const summary = await api(`/v1/runs/${encodeURIComponent(runId)}`);
-    const run = summary.run;
-    const artifact = (summary.artifacts || []).find((item) => item.artifact_type === "model-package");
-    if (!run || !artifact) throw new Error("No complete package is available for this build.");
-    const metadata = run.metadata || {};
-    const packageId = metadata.package_id;
-    const profile = variantLabel(metadata.build_profile_id);
-    const components = Object.keys(metadata.component_run_ids);
-    // The registry serves the package under its published filename: a ZIP, or the MPK of a build published before ZIPs.
-    const downloads = await prepareDownloads([{
-      runId: run.id,
-      component: "Full package",
-      name: artifact.name,
-      size: deploymentSize(artifact), artifact, delivery: artifactDelivery(artifact),
-    }], api);
-    const filename = downloads[0].filename;
-    const format = packageFormat(artifact, filename);
-    if (request !== downloadRequest || !dialog.open) return;
-    if (downloads.some((item) => item.delivery !== "archive" && item.delivery)) {
-      showFolderDownload(run, downloads);
-      return;
-    }
-    pendingDownloads = downloads;
-    pendingCommand = catalogDownloadCommand(run);
-    elements["download-copy-cli"].hidden = !pendingCommand;
-    const license = metadata.license || {};
-    const redistribution = license.redistribution
-      ? `${license.spdx || "License"} · redistribution ${license.redistribution}`
-      : license.spdx || "Not recorded";
-    const componentLabel = `${components.length} ${components.length === 1 ? "component" : "components"}`;
-    const modelName = state.models.find((model) => model.model_id === metadata.model_id)?.display_name
-      || metadata.model_id || "model";
-    elements["download-title"].textContent = `Download ${modelName}`;
-    elements["download-description"].textContent = `${profile} · ${formatBytes(deploymentSize(artifact))}`;
-    elements["download-package-info"].hidden = false;
-    elements["download-package-info"].classList.add("download-package-summary");
-    elements["download-package-info"].innerHTML = `
-      <div class="download-filename"><dt>File name</dt><dd><code>${escapeHtml(filename)}</code></dd></div>
-      ${customerView ? "" : `<div class="download-technical-fact"><dt>Package</dt><dd>${escapeHtml(packageId)} · ${escapeHtml(componentLabel)} · ${escapeHtml(format)}</dd></div>
-        <div class="download-technical-fact"><dt>SHA-256</dt><dd><code>${escapeHtml(artifact.sha256 || "Not recorded")}</code></dd></div>`}
-      <div class="download-license"><dt>License</dt><dd>${escapeHtml(redistribution)}</dd></div>
-      ${!customerView && license.attribution ? `<div class="download-technical-fact"><dt>Attribution</dt><dd>${escapeHtml(license.attribution)}</dd></div>` : ""}`;
-    const note = elements["download-dialog"].querySelector(".download-note");
-    note.hidden = true;
-    note.textContent = "";
-    elements["download-list"].hidden = true;
-    elements["download-confirm"].textContent = "Download";
-    elements["download-confirm"].disabled = false;
-  } catch (error) {
-    if (request === downloadRequest && dialog.open) elements["download-status"].textContent = error.message;
-  }
-}
-
-elements["download-copy-cli"].innerHTML = `${icons.copy}<span>Copy CLI command</span>`;
-elements["download-cancel"].addEventListener("click", () => elements["download-dialog"].close());
-elements["download-copy-cli"].addEventListener("click", () => {
-  if (pendingCommand) copyText(pendingCommand);
-});
-elements["download-dialog"].addEventListener("close", () => {
-  downloadRequest += 1;
-  pendingDownloads = null;
-  pendingCommand = null;
-});
-elements["download-confirm"].addEventListener("click", async () => {
-  if (!pendingDownloads && pendingCommand) { await copyText(pendingCommand); return; }
-  if (!pendingDownloads) return;
-  const request = downloadRequest;
-  elements["download-confirm"].disabled = true;
-  elements["download-status"].textContent = "Preparing all downloads…";
-  try {
-    const ready = await prepareDownloads(pendingDownloads, api);
-    if (request !== downloadRequest || !elements["download-dialog"].open) return;
-    startDownloads(ready, document);
-    elements["download-dialog"].close();
-    showToast(ready.length === 1 ? "Download requested." : `${ready.length} downloads requested. If prompted, allow multiple downloads in your browser.`);
-  } catch (error) {
-    if (request === downloadRequest && elements["download-dialog"].open) {
-      elements["download-status"].textContent = error.message;
-      elements["download-confirm"].disabled = false;
-    }
-  }
-});
-
-async function downloadArtifact(runId, name, button) {
-  const prior = button.innerHTML;
-  const priorLabel = button.getAttribute("aria-label");
-  button.disabled = true;
-  button.setAttribute("aria-busy", "true");
-  button.setAttribute("aria-label", "Preparing model artifact download");
-  button.innerHTML = `<span class="spinner"></span>`;
-  try {
-    const payload = await api(`/v1/runs/${runId}/artifacts/${encodeURIComponent(name)}`);
-    if (!payload.artifact?.download_url) throw new Error("The registry did not return a download URL.");
-    showToast(`Download ready for ${name}. The link is valid for ${Math.round((payload.artifact.download_url_expires_in || 300) / 60)} minutes.`);
-    location.href = payload.artifact.download_url;
-  } catch (error) {
-    showToast(error.message, true);
-  } finally {
-    button.disabled = false;
-    button.removeAttribute("aria-busy");
-    if (priorLabel) button.setAttribute("aria-label", priorLabel);
-    button.innerHTML = prior;
-  }
-}
-
-async function copyText(value) {
-  try {
-    await navigator.clipboard.writeText(value);
-    showToast("Copied to clipboard.");
-  } catch {
-    showToast("Clipboard access is unavailable.", true);
-  }
-}
-
 async function loadRuns({ append = false, branch = elements["branch-filter"].value, limit = 50 } = {}) {
   const repo = state.repository;
   if (!repo) return;
   const requestId = ++state.runsRequestId;
   elements["load-more"].disabled = true;
-  const query = new URLSearchParams({ limit: String(limit) });
   const historical = elements["history-filter"].checked || !branch;
-  query.set("status", "completed");
-  query.set("run_type", "model_compile");
-  if (historical && !elements["history-filter"].checked) query.set("latest_per_model_compiler", "true");
-  if (branch) query.set("git_ref", `refs/heads/${branch}`);
-  if (historical) {
-    if (elements.search.value.trim()) query.set("q", elements.search.value.trim());
-    Object.entries(categoryFilters()).forEach(([name, value]) => {
-      if (value) query.set(name, value);
-    });
-  }
-  if (append && state.cursor) query.set("cursor", state.cursor);
+  const base = `/v1/repositories/${encodeURIComponent(repo.organization)}/${encodeURIComponent(repo.name)}`;
+  const snapshotBranch = branch || DEFAULT_BRANCH;
+  const gitRef = `refs/heads/${snapshotBranch}`;
+  const fetchSnapshot = async () => {
+    if (state.selection) {
+      try {
+        return await fetchCatalogDocument(snapshotBranch);
+      } catch (error) {
+        // A newer load owns the selection now, so this one changes nothing.
+        if (requestId !== state.runsRequestId) return null;
+        // A selection retired after the page listed it: show Main's branch catalog, as before selections existed.
+        state.selections = [];
+        state.selection = null;
+        showToast(`The selected release is unavailable, so the catalog shows Main. ${error.message}`, true);
+      }
+    }
+    try {
+      return await fetchCatalogDocument(snapshotBranch);
+    } catch (error) {
+      // A branch has no catalog until its first orchestrator run publishes one.
+      if (error.status !== 404) throw error;
+      return null;
+    }
+  };
 
   try {
-    const base = `/v1/repositories/${encodeURIComponent(repo.organization)}/${encodeURIComponent(repo.name)}`;
-    let payload;
     if (historical) {
-      payload = await api(`${base}/runs?${query}`);
-    } else {
-      const compileQuery = new URLSearchParams(query);
-      compileQuery.set("limit", "100");
-      const packageQuery = new URLSearchParams({
-        limit: "100", status: "completed", run_type: "model_package", git_ref: `refs/heads/${branch}`,
+      if (state.taxonomyBranch !== snapshotBranch) {
+        const document = await fetchSnapshot().catch((error) => {
+          if (requestId === state.runsRequestId) showToast(`Category filters are temporarily unavailable. ${error.message}`, true);
+          return null;
+        });
+        if (requestId !== state.runsRequestId) return;
+        applyTaxonomy(document?.taxonomy || null, snapshotBranch);
+      }
+      const query = new URLSearchParams({ limit: String(limit), status: "completed", run_type: "model_compile" });
+      if (!elements["history-filter"].checked) query.set("latest_per_model_compiler", "true");
+      if (branch) query.set("git_ref", gitRef);
+      if (elements.search.value.trim()) query.set("q", elements.search.value.trim());
+      Object.entries(categoryFilters()).forEach(([name, value]) => {
+        if (value) query.set(name, value);
       });
-      const modelQuery = new URLSearchParams({ limit: "100", git_ref: `refs/heads/${branch}` });
-      const [branchRuns, packageRuns, catalogDefinitions] = await Promise.all([
-        allPages(api, `${base}/runs`, compileQuery, "runs"),
-        allPages(api, `${base}/runs`, packageQuery, "runs"),
-        // A branch has no catalog until its first orchestrator run publishes one.
-        allPages(api, `${base}/models`, modelQuery, "models").catch((error) => {
-          if (error.status === 404) return [];
-          throw error;
-        }),
-      ]);
-      const gitRef = `refs/heads/${branch}`;
-      const ownRuns = branchRuns.filter((run) => run.git_ref === gitRef);
-      const inheritedRuns = await catalogBuildRuns(catalogDefinitions, ownRuns, api, base);
-      payload = {
-        mode: "models",
-        compileRuns: [...ownRuns, ...inheritedRuns],
-        packageRuns: packageRuns.filter((run) => run.git_ref === gitRef),
-        catalogDefinitions,
-      };
+      if (append && state.cursor) query.set("cursor", state.cursor);
+      const payload = await api(`${base}/runs?${query}`);
+      if (requestId !== state.runsRequestId) return;
+      // History and All branches mix catalogs, so they show no single platform and Core.
+      state.catalogInputs = null;
+      state.catalogLoaded = true;
+      applyCatalog(payload, { append });
+      return;
+    }
+
+    // A selection pins its builds, so newer branch runs must not replace them.
+    const runLists = shows.catalogRunMetadata && !state.selection ? Promise.allSettled(["model_compile", "model_package"].map((run_type) => {
+      const query = new URLSearchParams({ limit: "200", status: "completed", run_type, git_ref: gitRef });
+      return allPages(api, `${base}/runs`, query, "runs");
+    })) : null;
+    const document = await fetchSnapshot();
+    const catalogDefinitions = document ? snapshotModels(document) : [];
+    if (requestId !== state.runsRequestId) return;
+    applyTaxonomy(document?.taxonomy || null, snapshotBranch);
+    state.catalogInputs = document?.catalog_inputs || null;
+    const payload = { mode: "models", catalogDefinitions };
+    state.catalogLoaded = !runLists;
+    applyCatalog(payload);
+    if (!runLists) {
+      // The compile runs of the catalog's own builds name each build's compiler for the Compiler filter,
+      // and add no build. Without them the filter offers only Any version.
+      const catalogRuns = await catalogBuildRuns(catalogDefinitions, [], api, base).catch(() => []);
+      if (requestId !== state.runsRequestId || !catalogRuns.length) return;
+      applyCatalog({ ...payload, compileRuns: catalogRuns }, { cache: false });
+      return;
+    }
+
+    const [compile, packages] = await runLists;
+    if (requestId !== state.runsRequestId) return;
+    const branchRuns = (result) => result.value?.filter((run) => run.git_ref === gitRef) || [];
+    const ownRuns = branchRuns(compile);
+    let inheritedRuns = [];
+    let metadataError = [compile, packages].find((result) => result.status === "rejected")?.reason;
+    try {
+      inheritedRuns = await catalogBuildRuns(catalogDefinitions, ownRuns, api, base);
+    } catch (error) {
+      metadataError ||= error;
     }
     if (requestId !== state.runsRequestId) return;
-    applyCatalog(payload, { append });
+    state.catalogLoaded = true;
+    applyCatalog({ ...payload, compileRuns: [...ownRuns, ...inheritedRuns], packageRuns: branchRuns(packages) }, { cache: false });
+    // Persist branch discovery only after registry runs have supplied their source branches.
+    writeCachedBranches();
+    if (metadataError) showToast(`Some build metadata is temporarily unavailable. ${metadataError.message}`, true);
   } catch (error) {
     if (requestId === state.runsRequestId) throw error;
   } finally {
@@ -413,12 +254,12 @@ async function loadRuns({ append = false, branch = elements["branch-filter"].val
 async function initialize() {
   const navigationId = ++state.navigationId;
   state.runsRequestId += 1;
-  setTheme(document.documentElement.dataset.theme || "light");
+  state.catalogLoaded = false;
+  setTheme(document.documentElement.dataset.theme || "light", { persist: document.documentElement.dataset.themeSource !== "url" });
   const link = new URLSearchParams(location.search);
   elements.search.value = link.get("q") || "";
-  elements["history-filter"].checked = !customerView && link.get("history") === "1";
-  state.selectedId = customerView ? null : link.get("run");
-  if (customerView) elements["compiler-filter"].value = "";
+  elements["history-filter"].checked = shows.buildHistory && link.get("history") === "1";
+  state.selectedId = shows.buildHistory ? link.get("run") : null;
   const compareLink = link.get("view") === "compare";
   // Other pages keep the picks, so returning to Compare finds them.
   if (compareLink) state.comparePicks = picksFromUrl(link);
@@ -432,6 +273,7 @@ async function initialize() {
     Object.entries(CATEGORY_QUERY_FIELDS).map(([elementId, queryName]) => [elementId, link.get(queryName) || ""]),
   );
   state.taxonomy = null;
+  state.taxonomyBranch = null;
   if (compareLink) {
     showView("compare");
     elements["compare-pane"].innerHTML = `<div class="detail-loading"><span></span><span></span><span></span></div>`;
@@ -449,9 +291,7 @@ async function initialize() {
   }
   elements["environment-name"].textContent = `${config.environment || "Public"} registry`;
   // Returning to the catalog keeps the cards on screen while they reload, so the restored scroll position holds.
-  if (!elements["result-list"].querySelector(".model-card, .run-entry")) {
-    elements["result-list"].innerHTML = Array.from({ length: 5 }, () => `<div class="row-skeleton"><span></span><span></span><span></span></div>`).join("");
-  }
+  if (!elements["result-list"].querySelector(".model-card, .run-entry")) renderCatalogLoading();
 
   const validApiOrigin = /^https:\/\/[^/]+$/.test(state.apiBase)
     || /^http:\/\/(?:127\.0\.0\.1|localhost)(?::[0-9]+)?$/.test(state.apiBase);
@@ -478,14 +318,20 @@ async function initialize() {
     }
   }
   if (navigationId !== state.navigationId) return;
+  // Without branch selection, a page on Main shows a selection main published, chosen before the cache is read
+  // because the cache keeps each selection's catalog apart. Another branch shows its own catalog's platform and Core.
+  if (!branchSelectionEnabled && DEFAULT_BRANCH === "main") {
+    state.selections = await fetchSelections();
+    if (navigationId !== state.navigationId) return;
+    state.selection = chooseSelection(state.selections, link.get("platform"), link.get("core"));
+  }
 
   const cached = readCachedCatalog();
   const cachedBranches = readCachedBranches();
   if (cachedBranches) state.availableBranches = cachedBranches;
   if (cached) {
     if (!cachedBranches && Array.isArray(cached.branches)) state.availableBranches = cached.branches;
-    state.taxonomy = cached.taxonomy || null;
-    if (state.taxonomy) populateCategoryFilters();
+    applyTaxonomy(cached.taxonomy || null, null);
     applyCatalog(cached, { cache: false });
   }
 
@@ -499,19 +345,10 @@ async function initialize() {
       elements["branch-filter"].innerHTML = `<option value="${DEFAULT_BRANCH}">${DEFAULT_BRANCH}</option>`;
       elements["branch-filter"].value = DEFAULT_BRANCH;
     }
-    const taxonomyResult = await Promise.resolve(loadTaxonomy(elements["branch-filter"].value || DEFAULT_BRANCH)).then(
-      () => ({ status: "fulfilled" }),
-      (reason) => ({ status: "rejected", reason }),
-    );
     if (navigationId !== state.navigationId) return;
-    if (taxonomyResult.status === "rejected") {
-      setCategoryFiltersDisabled(true);
-      showToast(`Category filters are temporarily unavailable. ${taxonomyResult.reason.message}`, true);
-    }
     if (branchResult.status === "rejected") {
       showToast(`Branch catalog is temporarily unavailable. ${branchResult.reason.message}`, true);
     }
-    if (activeFilterCount()) setFilterDrawer(true);
     if (cached || branchResult.status === "fulfilled" || state.availableBranches.length) {
       await loadRuns({ branch: elements["branch-filter"].value });
     } else {
@@ -519,9 +356,15 @@ async function initialize() {
       // without making that page authoritative.
       await loadRuns({ branch: "", limit: 200 });
     }
+    if (navigationId === state.navigationId && activeFilterCount()) setFilterDrawer(true);
   } catch (error) {
-    if (cached) showToast(error.message, true);
-    else {
+    if (navigationId !== state.navigationId) return;
+    // The registry did answer, with an error: show the snapshot it could not refresh, or the error itself.
+    state.catalogLoaded = true;
+    if (cached) {
+      renderRuns();
+      showToast(error.message, true);
+    } else {
       elements["result-list"].innerHTML = errorPanel(error.message);
       elements["result-list"].setAttribute("aria-busy", "false");
     }
@@ -557,9 +400,10 @@ function latestVariantRun({ modelId, profile }) {
 }
 
 elements["theme-toggle"].addEventListener("click", () => setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"));
+// The shared header says persist: false for a theme from ?theme (sima-neat/docs#199); an older header doesn't say.
 window.addEventListener("developer-center-theme-change", (event) => {
   const theme = event.detail?.theme;
-  if (theme === "light" || theme === "dark") setTheme(theme);
+  if (theme === "light" || theme === "dark") setTheme(theme, { persist: event.detail.persist !== false });
 });
 const portalMenu = document.querySelector(".portal-menu-toggle");
 portalMenu.addEventListener("click", () => {
@@ -597,12 +441,9 @@ elements.search.addEventListener("input", () => {
   if (branchSnapshotMode()) return;
   searchTimer = setTimeout(() => loadRuns({ branch: state.preferredBranch }).catch((error) => showToast(error.message, true)), 250);
 });
-elements["branch-filter"].addEventListener("change", async () => {
-  const navigationId = ++state.navigationId;
-  state.runsRequestId += 1;
-  state.preferredBranch = elements["branch-filter"].value;
-  state.urlBranch = true;
-  writeBranchPreference(state.preferredBranch);
+// Clears the shown catalog and loads the one the filters now select, recording them in the URL.
+async function reloadCatalog(url) {
+  state.navigationId += 1;
   state.selectedId = null;
   state.selectedVariantKey = null;
   state.models = [];
@@ -610,27 +451,39 @@ elements["branch-filter"].addEventListener("change", async () => {
   state.compileRuns = [];
   state.packageRuns = [];
   state.catalogDefinitions = [];
-  elements["result-list"].innerHTML = Array.from({ length: 5 }, () => `<div class="row-skeleton"><span></span><span></span><span></span></div>`).join("");
+  state.catalogLoaded = false;
+  renderCatalogLoading();
   showEmptyDetail();
-  const url = new URL(location.href);
-  url.searchParams.set("branch", state.preferredBranch);
   deletePageParams(url);
   history.pushState({}, "", url);
   updateFilterIndicators();
   try {
-    await loadTaxonomy(state.preferredBranch || DEFAULT_BRANCH);
-  } catch (error) {
-    if (navigationId !== state.navigationId) return;
-    setCategoryFiltersDisabled(true);
-    showToast(`Category filters are temporarily unavailable. ${error.message}`, true);
-  }
-  if (navigationId !== state.navigationId) return;
-  try {
     await loadRuns({ branch: state.preferredBranch });
   } catch (error) {
-    showToast(error.message, true);
+    elements["result-list"].innerHTML = errorPanel(error.message);
+    elements["result-list"].setAttribute("aria-busy", "false");
   }
+}
+elements["branch-filter"].addEventListener("change", async () => {
+  state.preferredBranch = elements["branch-filter"].value;
+  state.urlBranch = true;
+  writeBranchPreference(state.preferredBranch);
+  const url = new URL(location.href);
+  url.searchParams.set("branch", state.preferredBranch);
+  await reloadCatalog(url);
 });
+// A branch catalog lists one platform and Core, so only a published selection changes with these filters.
+async function selectPlatformAndCore(platform, core) {
+  if (!state.selections.length) return;
+  state.selection = chooseSelection(state.selections, platform, core);
+  const url = new URL(location.href);
+  url.searchParams.set("platform", state.selection.platform_version);
+  url.searchParams.set("core", state.selection.neat_core_version);
+  await reloadCatalog(url);
+}
+elements["platform-filter"].addEventListener("change", () => selectPlatformAndCore(elements["platform-filter"].value, null));
+elements["core-filter"].addEventListener("change", () => (
+  selectPlatformAndCore(elements["platform-filter"].value, elements["core-filter"].value)));
 elements["compiler-filter"].addEventListener("change", async () => {
   updateFilterIndicators();
   if (branchSnapshotMode() && catalogMode()) {
@@ -638,7 +491,6 @@ elements["compiler-filter"].addEventListener("change", async () => {
       elements["compiler-filter"].value);
     state.runs = state.models.flatMap((model) => model.builds.map((build) => runFromCatalogBuild(model, build)));
     renderRuns();
-    writeCachedCatalog();
     return;
   }
   renderRuns();
@@ -657,10 +509,11 @@ elements["history-filter"].addEventListener("change", async () => {
     showToast(error.message, true);
   }
 });
-async function selectCategoryFilter(elementId, value) {
+async function selectCategoryFilter(elementId, value, { push = true } = {}) {
   elements[elementId].value = value;
   state.categorySelection[elementId] = value;
-  writeCategoryFilterUrl({ push: true });
+  writeCategoryFilterUrl({ push });
+  populateCategoryFilters();
   updateFilterIndicators();
   if (branchSnapshotMode()) {
     renderRuns();
@@ -686,8 +539,11 @@ elements["clear-filters"].addEventListener("click", async () => {
   state.preferredBranch = resetBranch;
   state.urlBranch = true;
   writeBranchPreference(state.preferredBranch);
+  if (state.selections.length) state.selection = chooseSelection(state.selections, null, null);
   const resetUrl = new URL(location.href);
   resetUrl.searchParams.set("branch", resetBranch);
+  resetUrl.searchParams.delete("platform");
+  resetUrl.searchParams.delete("core");
   deletePageParams(resetUrl);
   history.pushState({}, "", resetUrl);
   state.selectedId = null;
@@ -699,6 +555,7 @@ elements["clear-filters"].addEventListener("click", async () => {
     elements[elementId].value = "";
     state.categorySelection[elementId] = "";
   });
+  populateCategoryFilters();
   writeSearchUrl();
   writeCategoryFilterUrl();
   writeHistoryUrl();
@@ -741,9 +598,12 @@ function returnToCatalog() {
   renderRuns();
   showEmptyDetail();
 }
-elements["nav-models"].addEventListener("click", (event) => {
+// The navigation link opens the whole catalog; the breadcrumb returns to the family the reader came from.
+// Clearing the family rewrites the entry returnToCatalog() pushed, so Back returns to the page the reader left.
+elements["nav-models"].addEventListener("click", async (event) => {
   event.preventDefault();
   returnToCatalog();
+  if (elements["architecture-filter"].value) await selectCategoryFilter("architecture-filter", "", { push: false });
 });
 // The Compare page adds the model page the reader came from to its first empty picker.
 elements["nav-compare"].addEventListener("click", (event) => {

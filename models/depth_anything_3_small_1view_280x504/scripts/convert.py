@@ -1,25 +1,64 @@
-"""Export the unmodified DA3-Small forward pass to ONNX at the shipped input shape.
+"""Export DA3-Small 280x504 to ONNX, rewrite it for MLA with surgery.py, and verify parity against PyTorch.
 
-Only static constant folding runs here; surgery.py owns all MLA-specific rewrites.
-The Cartesian-product symbolic fills an unsupported PyTorch-to-ONNX export operator.
+See docs/getting-started.md for setup and commands.
 """
 
-import argparse
-import json
+import shutil
+import tempfile
 from pathlib import Path
 
 import numpy as np
-import onnx
 from model_registry.conversion import conversion_outputs
-from model_registry.fetch import Fetcher
-from model_registry.model import load_model as load_metadata
-from preprocess import HEIGHT, WIDTH
+from model_registry.dependencies import onnx_opset_version
+from model_utils.convert import fetch_source, parse_arguments
+from model_utils.onnx_graph import fold_constants, validate_export
+from preprocess import HEIGHT, MEAN, STD, WIDTH
+from surgery import INPUT_SHAPES, INPUTS, OUTPUT_SHAPES, OUTPUTS, prepare_model
+from utils.convert_helpers import (
+    cartesian_product,
+    onnx_outputs,
+    pytorch_outputs,
+    sample_inputs,
+    validate_config,
+)
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 PRESET = "da3-small"
 SOURCE = ("file_set", "model.safetensors", ["model.safetensors", "config.json"])
 MISSING_KEYS = {f"head.scratch.output_conv2_aux.{level}.2.{name}" for level in (1, 2, 3) for name in ("weight", "bias")}
-INTERFACE = {"image": [1, 3, HEIGHT, WIDTH], "depth": [1, 1, HEIGHT, WIDTH], "depth_conf": [1, 1, HEIGHT, WIDTH]}
+# Random images in [0, 1], and how far each depth and confidence value may be from its reference.
+SEEDS = range(123, 126)
+RTOL, ATOL = 1e-3, 1e-3
+
+
+def convert(source: Path, output_dir: Path) -> Path:
+    import torch
+
+    output_dir.mkdir(parents=True, exist_ok=False)
+    (filename,) = conversion_outputs(MODEL_DIR)
+    output_graph = output_dir / filename
+    torch.set_num_threads(4)
+
+    upstream = single_view(load_model(source.parent))
+    samples = sample_inputs(SEEDS, HEIGHT, WIDTH, MEAN, STD)
+    references = pytorch_outputs(upstream, samples)
+
+    with tempfile.TemporaryDirectory(prefix="depth-anything-3-") as temporary:
+        export = Path(temporary) / "export.onnx"
+        export_model(upstream, samples[0], export)
+        fold_constants(export)
+        validate_export(export, INPUT_SHAPES, OUTPUT_SHAPES)
+
+        # The conversion output is the export rewritten for MLA, which is the graph compile.py compiles.
+        rewritten_graph = prepare_model(export, Path(temporary) / "graphs")
+        rewritten = onnx_outputs(rewritten_graph, samples, INPUTS, OUTPUTS)
+        compare_outputs(onnx_outputs(export, samples, INPUTS, OUTPUTS), rewritten)
+        compare_outputs(references, rewritten)
+        shutil.move(rewritten_graph, output_graph)
+
+    print(f"Seeded-input PyTorch/ONNX depth and confidence check passed on {len(samples)} samples: {output_graph}")
+
+    return output_graph
 
 
 def validate_source(source):
@@ -28,17 +67,14 @@ def validate_source(source):
         raise ValueError(f"Expected the file set {SOURCE}, model.yaml declares {declared}")
 
 
-def build_network(directory):
+def load_model(directory):
+    """Build the package's DA3-Small preset and load the checkpoint files in directory into it."""
     from depth_anything_3.cfg import create_object, load_config
     from depth_anything_3.registry import MODEL_REGISTRY
-    from omegaconf import OmegaConf
     from safetensors.torch import load_file
 
-    declared = json.loads((directory / "config.json").read_text(encoding="utf-8"))
     config = load_config(MODEL_REGISTRY[PRESET])
-    # The Hugging Face mixin builds the network from the package preset that config.json names.
-    if declared.get("model_name") != PRESET or OmegaConf.to_container(config) != declared.get("config"):
-        raise ValueError(f"config.json does not describe the package's {PRESET} preset")
+    validate_config(directory, PRESET, config)
     network = create_object(config).eval()
     state = load_file(directory / "model.safetensors")
     if not all(key.startswith("model.") for key in state):
@@ -49,64 +85,9 @@ def build_network(directory):
     return network
 
 
-def sample_inputs():
-    """Three normalized noise images and one smooth RGB gradient."""
-    from preprocess import MEAN, STD
-
-    samples = [
-        np.random.RandomState(seed).uniform(0, 1, (HEIGHT, WIDTH, 3)).astype(np.float32) for seed in range(123, 126)
-    ]
-    y, x = np.meshgrid(
-        np.linspace(0, 1, HEIGHT, dtype=np.float32), np.linspace(0, 1, WIDTH, dtype=np.float32), indexing="ij"
-    )
-    samples.append(np.stack([x, y, (x + y) / 2], axis=-1))
-    return [np.ascontiguousarray(((image - MEAN) / STD).transpose(2, 0, 1)[None]) for image in samples]
-
-
-def cartesian_product(graph, values):
-    """Lower a pair of 1-D tensors in torch.cartesian_prod to ONNX broadcasting, in the same row order."""
+def single_view(network):
+    """Wrap the network so it takes one image and returns its depth and confidence maps."""
     import torch
-    from torch.onnx import symbolic_helper
-
-    rows, columns = symbolic_helper._unpack_list(values)
-
-    def constant(values):
-        return graph.op("Constant", value_t=torch.tensor(values, dtype=torch.int64))
-
-    shape = graph.op("Concat", graph.op("Shape", rows), graph.op("Shape", columns), axis_i=0)
-    left = graph.op("Expand", graph.op("Unsqueeze", rows, constant([1])), shape)
-    right = graph.op("Expand", graph.op("Unsqueeze", columns, constant([0])), shape)
-    pairs = graph.op(
-        "Concat", graph.op("Unsqueeze", left, constant([2])), graph.op("Unsqueeze", right, constant([2])), axis_i=2
-    )
-    return graph.op("Reshape", pairs, constant([-1, 2]))
-
-
-def validate_export(path):
-    model = onnx.load(path)
-    onnx.checker.check_model(model, full_check=True)
-    if [version.version for version in model.opset_import if not version.domain] != [17]:
-        raise ValueError("expected ONNX opset 17")
-    values = [*model.graph.input, *model.graph.output]
-    if [value.name for value in values] != list(INTERFACE):
-        raise ValueError("expected image, depth and depth_conf")
-    for value in values:
-        tensor = value.type.tensor_type
-        shape = [dimension.dim_value for dimension in tensor.shape.dim]
-        if tensor.elem_type != onnx.TensorProto.FLOAT or shape != INTERFACE[value.name]:
-            raise ValueError(f"unexpected input/output: {value.name}")
-
-
-def convert(source: Path, output_dir: Path) -> Path:
-    import onnxruntime as ort
-    import torch
-    from onnxsim import simplify
-
-    output_dir.mkdir(parents=True, exist_ok=False)
-    (filename,) = conversion_outputs(MODEL_DIR)
-    output = output_dir / filename
-    torch.set_num_threads(4)
-    network = build_network(source.parent)
 
     class Upstream(torch.nn.Module):
         def __init__(self, model):
@@ -117,52 +98,45 @@ def convert(source: Path, output_dir: Path) -> Path:
             result = self.model(image[:, None], ref_view_strategy="first")
             return result.depth, result.depth_conf
 
-    upstream = Upstream(network).eval()
-    samples = sample_inputs()
+    return Upstream(network).eval()
+
+
+def export_model(upstream, sample, path):
+    """Export the unmodified forward pass, with an ONNX form of the operator PyTorch cannot export."""
+    import torch
+
     with torch.inference_mode():
-        references = [[value.numpy() for value in upstream(torch.from_numpy(sample))] for sample in samples]
-        torch.onnx.register_custom_op_symbolic("aten::cartesian_prod", cartesian_product, 17)
+        torch.onnx.register_custom_op_symbolic("aten::cartesian_prod", cartesian_product, onnx_opset_version())
         try:
             torch.onnx.export(
                 upstream,
-                (torch.from_numpy(samples[0]),),
-                str(output),
-                opset_version=17,
+                (torch.from_numpy(sample),),
+                str(path),
+                opset_version=onnx_opset_version(),
                 input_names=["image"],
                 output_names=["depth", "depth_conf"],
                 dynamo=False,
             )
         finally:
-            torch.onnx.unregister_custom_op_symbolic("aten::cartesian_prod", 17)
-    model, valid = simplify(onnx.load(output), perform_optimization=False)
-    if not valid:
-        raise RuntimeError("ONNX constant folding failed")
-    onnx.save(model, output)
-    validate_export(output)
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 4
-    session = ort.InferenceSession(str(output), options, providers=["CPUExecutionProvider"])
-    for sample, expected in zip(samples, references, strict=True):
-        for reference, actual in zip(expected, session.run(None, {"image": sample}), strict=True):
-            if not np.isfinite(actual).all():
-                raise ValueError("non-finite ONNX output")
-            np.testing.assert_allclose(actual, reference, rtol=1e-3, atol=1e-3)
-    print(f"Exported the original {PRESET} forward pass: {output}")
-    return output
+            torch.onnx.unregister_custom_op_symbolic("aten::cartesian_prod", onnx_opset_version())
+
+
+def compare_outputs(references, outputs):
+    """Require each sample's maps to have the declared shape and finite values close to the reference's."""
+    for expected, actual in zip(references, outputs, strict=True):
+        for name, reference, candidate in zip(OUTPUTS, expected, actual, strict=True):
+            if not list(reference.shape) == list(candidate.shape) == OUTPUT_SHAPES[name]:
+                raise ValueError(f"unexpected {name} shape: {candidate.shape} vs {reference.shape}")
+            if not np.isfinite(reference).all() or not np.isfinite(candidate).all():
+                raise ValueError(f"non-finite {name}")
+
+            np.testing.assert_allclose(candidate, reference, rtol=RTOL, atol=ATOL, err_msg=name)
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--conversion", default="default")
-    parser.add_argument("--output-dir", type=Path, required=True)
-    args = parser.parse_args()
-    conversions = load_metadata(MODEL_DIR).get("conversion", {})
-    if args.conversion not in conversions:
-        parser.error(f"unknown conversion {args.conversion!r}")
-    source = conversions[args.conversion]["source"]
+    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
     validate_source(source)
-    path, *_ = Fetcher().fetch_source(source)
-    convert(path, args.output_dir.resolve())
+    convert(fetch_source(source), output_dir)
 
 
 if __name__ == "__main__":

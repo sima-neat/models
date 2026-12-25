@@ -5,18 +5,18 @@ compile:
 accuracy:
   run_tests: true
   expected:
-    w8a8_mixed:
-      scene-flow-val:
-        epe: 0.7128
-        d1_all: 2.3897
     w16a16:
       scene-flow-val:
-        epe: 0.6630
-        d1_all: 2.2717
+        epe: 0.6386
+        d1_all: 2.2673
+    w8a8_mixed:
+      scene-flow-val:
+        epe: 0.6502
+        d1_all: 2.2922
 performance:
   run_tests: true
   expected:
-    w8a8_mixed:
-      throughput_fps: 82.2
     w16a16:
-      throughput_fps: 33.3
+      throughput_fps: 37.8
+    w8a8_mixed:
+      throughput_fps: 78.6

@@ -19,6 +19,7 @@ license:
 upstream:
   repository: https://huggingface.co/simaai/Gemma-4-E4B-it-TextOnly-GPTQ-Safetensors
   revision: 3e78d281a85a591493ea1a824a32c31b18f737fc
+  paper_url: https://arxiv.org/abs/2607.02770
   derived_from: https://huggingface.co/google/gemma-4-E4B-it
 compilation:
   format: huggingface
@@ -53,4 +54,6 @@ build_profiles:
           speculative_method: gemma4_mtp
           draft_precision: a16w8
 
-performance: {}
+performance:
+  samples:
+    text: 50

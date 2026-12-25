@@ -1,21 +1,41 @@
-# Depth Anything 3 Small
+# Depth Anything 3 Small 504×378
 
-![Depth Anything 3 Small model hero](hero.png)
+![Depth Anything 3 Small 504×378 model hero](hero.png)
 
 ## Overview
 
-Depth Anything 3 Small estimates relative depth from one RGB image. It returns a dense depth map and a matching confidence map, allowing applications to distinguish nearby surfaces from distant ones and identify uncertain regions. This single-view entry processes one image at a time at 378×504 pixels, suitable for a 4:3 camera view. It uses one compiled model and needs no camera pose, focal length, second view, or text prompt. Depth values do not represent meters.
+Depth Anything 3 Small estimates how far away every pixel of an image is, from a
+single camera view. Use it for obstacle avoidance, scene understanding, or
+separating near surfaces from far ones. It returns a depth map and a matching
+confidence map that marks uncertain regions. The depth is relative: the values
+are not meters. This package takes one 378×504 image at a time, which suits a
+4:3 camera, and needs no camera pose, focal length, or second view. It does not
+return the camera pose or the rays of the original model.
 
-## Inputs and outputs
+## Inputs
 
-Prepare `image` as RGB using these steps:
+One 378×504×3 (height, width, channel) RGB image, normalized with the ImageNet mean and standard deviation.
 
-1. Resize while preserving aspect ratio until the image covers 378×504 pixels; use area interpolation when shrinking and bicubic interpolation when enlarging.
-2. Center-crop to 378×504 pixels.
-3. Divide pixel values by 255, subtract RGB means `[0.485, 0.456, 0.406]`, and divide by `[0.229, 0.224, 0.225]`.
-4. Supply the preprocessed float32 tensor with explicit HWC layout using Neat's tensor interface.
+Preprocessing:
 
-`depth` and `depth_conf` each contain one value per image pixel. Larger `depth` means farther away, with an unknown scale and shift in inverse depth. `depth_conf` is a confidence score; larger values mean greater confidence. Read the two outputs in that order and reshape each to 378×504 for display. No detection decoder is needed. These entries omit the upstream camera-pose and auxiliary ray outputs.
+1. Resize, keeping the aspect ratio, until the image covers 378×504. Use bilinear interpolation, with antialiasing when shrinking.
+2. Crop the center 378×504.
+3. Divide by 255.
+4. Subtract (0.485, 0.456, 0.406) and divide by (0.229, 0.224, 0.225).
+
+## Outputs
+
+| Output | Size | Holds |
+|---|---|---|
+| `depth` | 378×504 values | relative depth, larger for farther points and not in meters |
+| `depth_conf` | 378×504 values | confidence: larger is more certain |
+
+Postprocessing:
+
+1. Reshape `depth` and `depth_conf` to 378×504 each.
+2. To read an image pixel, apply the resize scale and crop offset from preprocessing, and take the output pixel that contains it.
+3. For metric depth, fit a scale s and an offset t so that s / value + t matches 1 / distance at points of known distance, such as from a depth sensor.
+4. Take each pixel's distance as 1 / (s / value + t), capped at the farthest distance your scene can contain.
 
 ## Building applications
 

@@ -1,6 +1,4 @@
-# A build profile of this model compiles for over 20 minutes, so it builds only on request.
-build-on-demand: true
-display_name: YOLO-World v2 L
+display_name: YOLO-Worldv2-L
 description: Open-vocabulary detection with a BF16 CLIP text encoder and a mostly INT8 image detector, supporting 80 dynamic
   prompt slots.
 model_type: vlm
@@ -21,10 +19,27 @@ license:
 upstream:
   repository: https://huggingface.co/wondervictor/YOLO-World
   revision: 4340b03f4f59f46279a6581bbb818e0f77765d4d
+  paper_url: https://arxiv.org/abs/2401.17270
   derived_from: https://github.com/AILab-CVC/YOLO-World/tree/b1b09f2f0340ca7dede69e10b7e909c469677fd9
+resources:
+  license:
+    source:
+      uri: https://raw.githubusercontent.com/AILab-CVC/YOLO-World/b1b09f2f0340ca7dede69e10b7e909c469677fd9/LICENSE
+      sha256: e1d283b7a07b0964e38ddd080e69f95b52ecb40f594254168994f1816c7d7829
+      size_bytes: 70296
+    install_path: licenses/LICENSE
+  license_clip:
+    # The text encoder is OpenAI's CLIP, distributed under MIT.
+    source:
+      uri: https://raw.githubusercontent.com/openai/CLIP/d05afc436d78f1c48dc0dbf8e5980a9d471f35f6/LICENSE
+      sha256: 987e63b32f6c89ff5160e429458a872ff048e6860b590a3912e938f9da8f14db
+      size_bytes: 1064
+    install_path: licenses/LICENSE-CLIP
 conversion:
-  outputs:
-  - weights.pth
+  # The graphs surgery.py exports, the text encoder first, then the files the build reads beside them: the text
+  # graph that encodes calibration prompts in rows, and the CLIP tokenizer and token embedding table, which the
+  # package ships unchanged in prompt_assets.
+  outputs: [text_encoder.onnx, detector.onnx, text_calibration.onnx, tokenizer.json, token_embedding_table.npy]
   source:
     repository: wondervictor/YOLO-World
     revision: 4340b03f4f59f46279a6581bbb818e0f77765d4d
@@ -79,7 +94,7 @@ build_profiles:
         parameters:
           precision: w8a8
           prompt_slots: 80
-          calibration_samples: 64
+          calibration_samples: 20
           calibration_method: mse
           bf16_regions: [projection_attention]
 pipeline:
@@ -87,7 +102,7 @@ pipeline:
 - component: text_encoder
 - cpu: Normalize prompts; resize RGB
 - component: detector
-- cpu: DFL decode and NMS
+- cpu: Restore original image coordinates
 accuracy:
   datasets:
   - id: coco-2017
@@ -98,24 +113,24 @@ performance:
   scope: components
 
 reference_metrics:
-- origin: fp32_baseline
-  script: scripts/fp32_baseline_accuracy.py
+- origin: baseline
+  script: scripts/baseline_accuracy.py
   dataset:
     id: coco-2017
     split: val
-  conditions: 640x640, all 80 COCO prompts, FP32 image detector with frozen BF16 CLIP vectors, score 0.001, class-aware NMS
-    IoU 0.7, max 300 detections; ONNX Runtime CUDA with TF32 disabled
-  note: Full official 5000-image validation; the same BF16 text encoder is used for the reference and mixed detector.
+  conditions: FP32 ONNX Runtime, 5000 samples, FP32 CLIP text encoder, all 80 COCO
+    prompts, 640x640 letterbox, best class per cell, score at least 0.001, class-wise
+    NMS IoU 0.7, top 300
   metrics:
-    coco_map: 0.4539159759806826
-    coco_ap50: 0.6104287243957544
-    coco_ap75: 0.49424238673818827
-    coco_ap_small: 0.3065425418740506
-    coco_ap_medium: 0.5003824874433724
-    coco_ap_large: 0.5807587959821662
-    coco_ar1: 0.37188561263792363
-    coco_ar10: 0.6255870961963023
-    coco_ar100: 0.6786455478793613
-    coco_ar_small: 0.512638252249028
-    coco_ar_medium: 0.7374859618626389
-    coco_ar_large: 0.8302621868042529
+    coco_map: 0.44701890931320626
+    coco_ap50: 0.6016497321423899
+    coco_ap75: 0.48666589494504275
+    coco_ap_small: 0.29030049663836854
+    coco_ap_medium: 0.49114222115493106
+    coco_ap_large: 0.5715060631634007
+    coco_ar1: 0.35801231927784616
+    coco_ar10: 0.5876677067608254
+    coco_ar100: 0.6329890651649598
+    coco_ar_small: 0.4559694027986212
+    coco_ar_medium: 0.6876297424239243
+    coco_ar_large: 0.7607153940445174

@@ -92,7 +92,37 @@ def test_builds_author_wheel_and_vulcan_payload(tmp_path: Path) -> None:
         assert "model_registry/conversion.py" in names
         assert "model_registry/registry_http.py" in names
         assert "model_report/metrics.json" in names
-        for ci_module in ("report_publication", "registry", "candidates", "promotions", "neat_core"):
+        assert {"model_inputs/images.py", "model_inputs/frame.py"} <= names
+        assert {"model_report/accuracy.py", "model_report/performance.py"} <= names
+        assert {
+            "model_utils/__init__.py",
+            "model_utils/compile.py",
+            "model_utils/convert.py",
+            "model_utils/fidelity.py",
+            "model_utils/onnx_graph.py",
+        } <= names
+        assert "model_registry/compile_script.py" not in names
+        assert "model_registry/fidelity.py" not in names
+        assert {
+            "model_inputs/fleurs.py",
+            "model_inputs/librispeech.py",
+            "model_report/speech_accuracy.py",
+            "model_report/speech_error_rates.py",
+            "model_report/speech_performance.py",
+            "model_report/speech_timing.py",
+            "model_report/speech_transcript.py",
+        } <= names
+        ci_modules = (
+            "report_publication",
+            "registry",
+            "candidates",
+            "promotions",
+            "neat_core",
+            "catalog_selection",
+            "compiler_transfer",
+            "orchestrator_outputs",
+        )
+        for ci_module in ci_modules:
             assert f"model_registry/{ci_module}.py" not in names
         assert "author_main" in wheel.read("model_registry/__main__.py").decode()
         entry_points = next(name for name in names if name.endswith(".dist-info/entry_points.txt"))
@@ -100,11 +130,18 @@ def test_builds_author_wheel_and_vulcan_payload(tmp_path: Path) -> None:
         wheel.extractall(tmp_path / "installed-wheel")
 
     # Execute the shipped wheel, where CI publication modules do not exist.
-    subprocess.run([sys.executable, "-c", r"""
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            r"""
 import hashlib, io, json, sys, tarfile, tempfile
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 from model_registry import conversion, fetch
+import model_utils.compile, model_utils.convert, model_utils.fidelity, model_utils.onnx_graph
+for module in (model_utils.compile, model_utils.convert, model_utils.fidelity, model_utils.onnx_graph):
+    assert Path(module.__file__).resolve().is_relative_to(Path(sys.argv[1]).resolve()), module.__file__
 assert 'model_registry.registry' not in sys.modules
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
@@ -126,7 +163,18 @@ with tempfile.TemporaryDirectory() as tmp:
     path, hit, _, _ = conversion.fetch_conversion(source, root / 'cache')
     assert not hit and path.read_bytes() == content
     assert conversion.fetch_conversion(source, root / 'cache')[1]
-""", str(tmp_path / "installed-wheel")], cwd=tmp_path, check=True)
+# The author CLI loads without the removed modules and omits CI output options on authorize-runner-matrix.
+from model_registry import cli
+assert cli.AUTHOR_COMMANDS and 'model_registry.orchestrator_outputs' not in sys.modules
+subcommands = cli._parser(author_safe=True)._subparsers._group_actions[0].choices
+authorize_help = subcommands['authorize-runner-matrix'].format_help()
+assert '--github-output' not in authorize_help and '--github-summary' not in authorize_help
+""",
+            str(tmp_path / "installed-wheel"),
+        ],
+        cwd=tmp_path,
+        check=True,
+    )
 
     metadata = json.loads((output / "metadata.json").read_text(encoding="utf-8"))
     assert metadata == {"name": "gh:sima-neat/models/model-registry", "version": "0.1.0+unit"}

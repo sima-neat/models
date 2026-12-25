@@ -75,22 +75,19 @@ export async function prepareDownloads(downloads, api) {
   }));
 }
 
-export function startDownloads(downloads, document) {
-  if (downloads.some((item) => item.delivery && item.delivery !== "archive")) throw new Error("Folder deployments require the download instructions.");
-  // Separate browsing contexts prevent one file navigation from cancelling another.
-  // Stream directly to the browser download manager; never buffer model packs in memory.
-  downloads.forEach((item) => {
-    const frame = document.createElement("iframe");
-    frame.hidden = true;
-    frame.title = `Download ${item.component}`;
-    frame.src = item.url;
-    document.body.append(frame);
-  });
+// The portal blocks frames. Let the browser stream the archive directly from its signed URL.
+export function downloadLink(item, document) {
+  if (item.delivery && item.delivery !== "archive") throw new Error("Folder deployments require the download instructions.");
+  const link = document.createElement("a");
+  link.href = item.url;
+  link.download = item.filename;
+  return link;
 }
 
 // Quote catalog values as shell arguments; branch names can contain shell metacharacters.
+// Without a branch the command downloads from main, the sima-cli default.
 export function modelDownloadCommand(modelId, profile, branch, staging = false) {
   const quote = value => /^[a-zA-Z0-9_./-]+$/.test(String(value)) ? String(value)
     : "'" + String(value).replaceAll("'", "'\"'\"'") + "'";
-  return `sima-cli models download --id ${quote(modelId)} --variant ${quote(profile)} --branch ${quote(branch)}${staging ? " --stg" : ""}`;
+  return `sima-cli models download --id ${quote(modelId)} --variant ${quote(profile)}${branch ? ` --branch ${quote(branch)}` : ""}${staging ? " --stg" : ""}`;
 }
