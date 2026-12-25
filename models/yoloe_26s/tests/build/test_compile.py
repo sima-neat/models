@@ -164,11 +164,13 @@ def _source_visual(surgery, seed=2):
     hidden = conv("/savpe/cv6/cv6.0/conv/Conv", "/savpe/Concat_2_output_0", groups, 2 * groups, kernel=3)
     attention = conv("/savpe/cv6/cv6.1/Conv", hidden, groups, groups, kernel=3)
     assert attention == surgery.SAVPE_ATTENTION and features == surgery.SAVPE_FEATURES
-    # A stand-in for upstream's masked softmax pooling, which the rewrite replaces; only its normalization is read.
+    # A stand-in for upstream's masked softmax pooling of the one prompt, which the rewrite replaces; only its
+    # normalization is read.
     nodes += [
         helper.make_node("ReduceMean", [features], ["/mean"], axes=[2, 3], keepdims=0),
         helper.make_node("ReduceMean", [attention], ["/attention_mean"], axes=[1, 2, 3], keepdims=0),
-        helper.make_node("Add", ["/mean", "/attention_mean"], ["/pooled_features"]),
+        helper.make_node("Add", ["/mean", "/attention_mean"], ["/sum"]),
+        helper.make_node("Reshape", ["/sum", constant("prompts", [1, 1, surgery.EMBEDDING])], ["/pooled_features"]),
         helper.make_node("ReduceL2", ["/pooled_features"], ["/norm"], axes=[-1], keepdims=1, name="/savpe/ReduceL2"),
         helper.make_node("Clip", ["/norm", constant("eps", np.float32(1e-12)), ""], ["/clip"], name="/savpe/Clip"),
         helper.make_node("Div", ["/pooled_features", "/clip"], ["class_embedding"], name="/savpe/Div"),
@@ -369,8 +371,9 @@ def test_each_component_of_each_profile_has_its_quantization(load_script, afe_de
         "calibration_method": "skip",
     }
 
-    # Both encoders are BF16 in every profile: INT8 activations destroy MobileCLIP2's text features, and the masked
-    # softmax's finite scores outside an example region would set the visual prompt encoder's INT8 range.
+    # Both encoders are BF16 in every profile: INT8 activations destroy MobileCLIP2's text features, and an earlier INT8
+    # visual prompt encoder (Model Compiler 3.0.0) gave cosine 0 to the float embedding, likely because the finite
+    # score outside an example region sets its softmax's INT8 range.
     assert quantize.quantization_config(text) == quantize.quantization_config(visual) == bf16
     if profile_id == BF16:
         assert quantize.quantization_config(detector) == bf16

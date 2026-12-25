@@ -216,7 +216,8 @@ def prepared_model(model):
 
 def visual_prompt_encoder_module(model):
     """get_visual_pe on the prepared model for one example region: predict with the region's mask as the visual
-    prompt, which returns the L2-normalized SAVPE embedding [1, 1, 512] before the head runs."""
+    prompt, which returns the L2-normalized SAVPE embedding [1, 1, 512] of the one prompt before the head runs.
+    surgery.py drops the prompt axis."""
     import torch
 
     class VisualPromptEncoder(torch.nn.Module):
@@ -225,7 +226,7 @@ def visual_prompt_encoder_module(model):
             self.model = model
 
         def forward(self, images, region_mask):
-            return self.model.predict(images, vpe=region_mask, return_vpe=True)[:, 0]
+            return self.model.predict(images, vpe=region_mask, return_vpe=True)
 
     return VisualPromptEncoder().eval()
 
@@ -310,7 +311,7 @@ def compare_outputs(modules, graphs, token_table, directory):
     region_mask = np.zeros(SOURCE_VISUAL_INPUTS["region_mask"], np.float32)
     region_mask[(0, 0, *EXAMPLE_CELLS)] = 1
     with torch.inference_mode():
-        visual = visual_prompt_encoder(torch.from_numpy(images), torch.from_numpy(region_mask)).numpy()
+        visual = visual_prompt_encoder(torch.from_numpy(images), torch.from_numpy(region_mask)).numpy().reshape(1, -1)
     actual = open_session(visual_graph).run(None, {"images": images, "region_mask": region_mask})[0].reshape(1, -1)
     np.testing.assert_allclose(actual, visual, rtol=0, atol=EMBEDDING_ATOL, err_msg="visual class_embedding")
 

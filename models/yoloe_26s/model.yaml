@@ -101,7 +101,8 @@ build_profiles:
       text_encoder:
         parameters: {precision: w16a16, context_tokens: 77}
       visual_prompt_encoder:
-        # BF16 in every profile: the finite score outside an example region would set its softmax's INT8 range.
+        # BF16 in every profile: an earlier INT8 build (Model Compiler 3.0.0) gave cosine 0 to the float embedding,
+        # likely because the finite score outside an example region sets its softmax's INT8 range.
         parameters: {precision: w16a16}
       detector:
         # INT8, except per level the last box convolution, the class branch's last convolution, and the class logits

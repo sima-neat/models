@@ -41,7 +41,7 @@ ANCHORS = sum(grid * grid for grid in GRIDS)
 SOURCE_TEXT_INPUTS = {"token_ids": [1, CONTEXT_TOKENS]}
 SOURCE_TEXT_OUTPUTS = {"class_embedding": [1, EMBEDDING]}
 SOURCE_VISUAL_INPUTS = {"images": [1, 3, IMAGE_SIZE, IMAGE_SIZE], "region_mask": [1, 1, MASK_GRID, MASK_GRID]}
-SOURCE_VISUAL_OUTPUTS = {"class_embedding": [1, EMBEDDING]}
+SOURCE_VISUAL_OUTPUTS = {"class_embedding": [1, 1, EMBEDDING]}
 SOURCE_DETECTOR_INPUTS = {"images": [1, 3, IMAGE_SIZE, IMAGE_SIZE], "text_embeddings": [1, PROMPT_SLOTS, EMBEDDING]}
 SOURCE_DETECTOR_OUTPUTS = {
     "output0": [1, 4 + PROMPT_SLOTS + MASK_COEFFICIENTS, ANCHORS],
@@ -295,7 +295,8 @@ def four_d_visual_prompt_encoder(model: onnx.ModelProto) -> onnx.ModelProto:
     MatMul over a 5-D view. Here a cell outside the region scores REGION_MASK, the grid's rows are laid along the width
     of [1, C, 1, 6400] by Split and Concat, the softmax runs over that width, and each group's pooling is a multiply
     and a width sum. With one prompt, upstream's reshapes of the mask and the prompt features keep their shapes, so cv5
-    and cv6 read both directly. The pooled embedding is L2-normalized, as upstream's.
+    and cv6 read both directly. The pooled embedding is L2-normalized, as upstream's, and leaves out upstream's axis
+    of prompts: [1, 512, 1, 1], as the text encoder's.
     """
     graph.require_interface(model, SOURCE_VISUAL_INPUTS, SOURCE_VISUAL_OUTPUTS)
     weights = graph.Weights(model)
