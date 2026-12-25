@@ -237,7 +237,7 @@ def write_package(directory: Path, kind: str = "int8") -> list[Path]:
     directory.mkdir()
     mpks = []
     for role, (entry, outputs) in QUANTIZATION.items():
-        steps = [{"kernel": "preproc"}]
+        steps = []
         if kind == "int8":
             steps.append({"kernel": "quantization_transform", "params": {"channel_params": entry}})
             for channels, parameters in outputs.items():
@@ -248,7 +248,10 @@ def write_package(directory: Path, kind: str = "int8") -> list[Path]:
             for channels in outputs:
                 params = {"in_dtype": "bfloat16", "out_dtype": "float32", "output_shapes": [[1, 25, 12, channels]]}
                 steps.append({"kernel": "cast_transform", "params": params})
-        content = json.dumps({"plugins": [{"config_params": step} for step in steps]}).encode()
+        # The MLA pads the channels between its input and output steps, and a slice drops the padding.
+        plugins = [{"processor": "EV74", "config_params": step} for step in [*steps, {"kernel": "slice_transform"}]]
+        plugins.append({"processor": "MLA", "config_params": {}})
+        content = json.dumps({"plugins": plugins}).encode()
         path = directory / f"faster_rcnn_resnet50_fpn_v2_{kind}_{role}_mpk.tar.gz"
         with tarfile.open(path, "w:gz") as archive:
             member = tarfile.TarInfo("model_mpk.json")
@@ -330,6 +333,21 @@ def test_inference_joins_both_components_and_returns_boxes_in_frame_pixels(
     assert regions.dtype == np.float32 and regions.any()
     np.testing.assert_array_equal(quantize(regions, grid_raw)[0], runtime.grids[1])
     assert runtime.closed == ["box_head", "backbone"]
+
+
+def test_a_package_with_a_step_that_reorders_raw_values_is_rejected(
+    load_script: Callable[[str], ModuleType], tmp_path: Path
+) -> None:
+    detector = load_script("inference").FasterRcnnResnet50FpnV2
+    plugin = {"processor": "EV74", "config_params": {"kernel": "tessellation_transform"}}
+    content = json.dumps({"plugins": [plugin]}).encode()
+    with tarfile.open(tmp_path / "a_mpk.tar.gz", "w:gz") as archive:
+        member = tarfile.TarInfo("model_mpk.json")
+        member.size = len(content)
+        archive.addfile(member, io.BytesIO(content))
+
+    with pytest.raises(ValueError, match="unexpected tessellation_transform step"):
+        detector._raw_formats(tmp_path / "a_mpk.tar.gz")
 
 
 @needs_gcc

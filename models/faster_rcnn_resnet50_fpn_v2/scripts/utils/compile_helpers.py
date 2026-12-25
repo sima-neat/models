@@ -11,8 +11,14 @@ from surgery import BACKBONE_SHAPE, BOX_HEAD_OUTPUTS, GRID_SHAPE, IMAGE, INPUT_S
 COMPONENTS = ("backbone", "box_head")
 INPUTS = {"backbone": (IMAGE, INPUT_SHAPE), "box_head": (REGION_GRID, GRID_SHAPE)}
 # The EV74 steps that inference.py replaces with raw reads and writes. Any other, such as a tessellation, would reorder
-# the values it reads as rows.
-HOST_KERNELS = {"quantization_transform", "dequantization_transform", "cast_transform", "pass_through"}
+# the values it reads as rows. A slice only drops the channel padding, which RawFormat.rows steps over.
+HOST_KERNELS = {
+    "quantization_transform",
+    "dequantization_transform",
+    "cast_transform",
+    "slice_transform",
+    "pass_through",
+}
 OUTPUT_SHAPES = {"backbone": [BACKBONE_SHAPE], "box_head": list(BOX_HEAD_OUTPUTS.values())}
 
 
@@ -31,15 +37,29 @@ def audit_mpk(archive, component):
     if processors.count("MLA") != 1 or set(processors) != {"MLA", "EV74"} or len(elfs) != 1 or libraries:
         raise ValueError(f"Expected {component} in one MLA segment, got {processors}, {elfs} and {libraries}")
 
-    kernels = {plugin["config_params"]["kernel"] for plugin in plugins if plugin["processor"] == "EV74"}
-    if not kernels <= HOST_KERNELS:
-        raise ValueError(f"Unexpected {component} steps on the EV74: {sorted(kernels - HOST_KERNELS)}")
+    check_host_steps(plugins, component)
 
     name, shape = INPUTS[component]
     inputs = {node["name"]: node["size"] for node in manifest["input_nodes"]}
     outputs = [node["size"] for node in plugins[-1]["output_nodes"]]
     if inputs != {name: float32_bytes(shape)} or outputs != [float32_bytes(size) for size in OUTPUT_SHAPES[component]]:
         raise ValueError(f"Unexpected {component} interface: inputs {inputs}, outputs {outputs}")
+
+
+def check_host_steps(plugins, component):
+    """Accept only EV74 steps that keep the order of the raw values."""
+    for plugin in plugins:
+        if plugin["processor"] != "EV74":
+            continue
+
+        kernel, parameters = plugin["config_params"]["kernel"], plugin["config_params"].get("params", {})
+        if kernel not in HOST_KERNELS:
+            raise ValueError(f"Unexpected {component} step on the EV74: {kernel}")
+
+        if kernel == "slice_transform":
+            begin, end, shape = parameters["begin"], parameters["end"], parameters["input_shape"]
+            if any(begin) or end[:-1] != shape[:-1]:
+                raise ValueError(f"Expected {component}'s slice to drop only channels, got {begin} to {end} of {shape}")
 
 
 def float32_bytes(shape):

@@ -76,6 +76,25 @@ def test_audit_rejects_a_split_model_and_a_changed_interface(
         load_script("compile").audit_mpk(write_mpk(tmp_path / "a_mpk.tar.gz", manifest, *names), component)
 
 
+def test_audit_accepts_the_steps_of_a_compiled_mpk(load_script: Callable[[str], ModuleType]) -> None:
+    # MNIST FC's w16a16 build, whose 10 output channels the MLA pads to 16.
+    padded = {"begin": [0, 0, 0, 0], "end": [1, 1, 1, 10], "input_shape": [1, 1, 1, 16], "output_shape": [1, 1, 1, 10]}
+    steps = [("cast_transform", {}), None, ("slice_transform", padded), ("cast_transform", {})]
+    plugins = [
+        {"processor": "EV74", "config_params": {"kernel": step[0], "params": step[1]}}
+        if step
+        else {"processor": "MLA", "config_params": {}}
+        for step in steps
+    ]
+    helpers = load_script("compile").audit_mpk.__globals__
+
+    helpers["check_host_steps"](plugins, "backbone")
+    for change in ({"begin": [0, 0, 0, 6], "end": [1, 1, 1, 16]}, {"input_shape": [1, 1, 2, 16]}):
+        plugins[2]["config_params"]["params"] = padded | change
+        with pytest.raises(ValueError, match="drop only channels"):
+            helpers["check_host_steps"](plugins, "backbone")
+
+
 def test_audit_rejects_a_step_that_reorders_raw_values(
     tmp_path: Path, load_script: Callable[[str], ModuleType]
 ) -> None:

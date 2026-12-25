@@ -914,15 +914,21 @@ class FasterRcnnResnet50FpnV2:
 
         inputs, outputs = [], {}
         for plugin in plugins:
+            if plugin["processor"] != "EV74":
+                continue
+
             step = plugin["config_params"]
-            kernel, parameters = step.get("kernel"), step.get("params", {})
+            kernel, parameters = step["kernel"], step.get("params", {})
             if kernel in ("quantization_transform", "dequantization_transform"):
                 ((scale, zero_point),) = parameters["channel_params"]
                 raw_format = RawFormat(float(scale), int(zero_point))
             elif kernel == "cast_transform":
                 raw_format = RawFormat()
-            else:
+            elif kernel in ("slice_transform", "pass_through"):
+                # The slice drops the channel padding, which rows() steps over.
                 continue
+            else:
+                raise ValueError(f"unexpected {kernel} step in {mpk.name}, which could reorder the raw values")
 
             if kernel == "quantization_transform" or parameters.get("out_dtype") == "bfloat16":
                 inputs.append(raw_format)
