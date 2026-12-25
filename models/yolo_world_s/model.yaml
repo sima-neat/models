@@ -19,6 +19,7 @@ license:
 upstream:
   repository: https://huggingface.co/wondervictor/YOLO-World
   revision: 4340b03f4f59f46279a6581bbb818e0f77765d4d
+  paper_url: https://arxiv.org/abs/2401.17270
   derived_from: https://github.com/AILab-CVC/YOLO-World/tree/b1b09f2f0340ca7dede69e10b7e909c469677fd9
 resources:
   license:
@@ -101,7 +102,7 @@ pipeline:
 - component: text_encoder
 - cpu: Normalize prompts; resize RGB
 - component: detector
-- cpu: DFL decode and NMS
+- cpu: Restore original image coordinates
 accuracy:
   datasets:
   - id: coco-2017
@@ -112,24 +113,24 @@ performance:
   scope: components
 
 reference_metrics:
-- origin: fp32_baseline
-  script: scripts/fp32_baseline_accuracy.py
+- origin: baseline
+  script: scripts/baseline_accuracy.py
   dataset:
     id: coco-2017
     split: val
-  conditions: 640x640, all 80 COCO prompts, FP32 image detector with frozen BF16 CLIP vectors, score 0.001, class-aware NMS
-    IoU 0.7, max 300 detections; ONNX Runtime CUDA with TF32 disabled
-  note: Full official 5000-image validation; the same BF16 text encoder is used for the reference and mixed detector.
+  conditions: FP32 ONNX Runtime, 5000 samples, FP32 CLIP text encoder, all 80 COCO
+    prompts, 640x640 letterbox, best class per cell, threshold 0.001, class-wise NMS
+    IoU 0.7, top 300
   metrics:
-    coco_map: 0.3744921491569168
-    coco_ap50: 0.519668116578013
-    coco_ap75: 0.4068376583867868
-    coco_ap_small: 0.21483976002916758
-    coco_ap_medium: 0.41527586839295005
-    coco_ap_large: 0.4993419406167294
-    coco_ar1: 0.33545448195734834
-    coco_ar10: 0.5707760070198822
-    coco_ar100: 0.6234733407917757
-    coco_ar_small: 0.4318626174784126
-    coco_ar_medium: 0.6861633303504212
-    coco_ar_large: 0.7933298117086341
+    coco_map: 0.3696609984402311
+    coco_ap50: 0.5145798986467075
+    coco_ap75: 0.40081771331526184
+    coco_ap_small: 0.20637165075133454
+    coco_ap_medium: 0.4069769661885795
+    coco_ap_large: 0.48908946806474446
+    coco_ar1: 0.3169084567265137
+    coco_ar10: 0.5225204862292661
+    coco_ar100: 0.5690065000721949
+    coco_ar_small: 0.3716751629515975
+    coco_ar_medium: 0.6230244646560656
+    coco_ar_large: 0.7106633906392069

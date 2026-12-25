@@ -18,6 +18,7 @@ license:
 upstream:
   repository: https://huggingface.co/Ultralytics/YOLO26
   revision: 070ac3c51435984d992ba92eb3f234daf4e4500d
+  paper_url: https://arxiv.org/abs/2606.03748
   derived_from: https://github.com/ultralytics/ultralytics/tree/f2d3aed634a5b0e4828024718d4a61ab2f83fb19
 
 resources:
@@ -63,13 +64,33 @@ build_profiles:
         parameters: {precision: w8a16}
 
 accuracy:
-  # The reference uses padded rectangular batches; accuracy.py runs a square 640x640 input.
+  # The published score uses padded rectangular batches. Both benchmarks here use square 640x640 inputs.
   datasets:
   - {id: coco-2017, variant: val, sha256: a40de1caf42b47c5a8976eb97efe3c83f3a41337c4d16d318eb15d65c293f2da, size_bytes: 898368520}
 
 performance: {}
 
 reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: coco-2017
+    split: val
+  conditions: FP32 ONNX Runtime, 2346 samples, 640x640 letterbox, top 300, threshold
+    0.001, no NMS
+  metrics:
+    coco_keypoint_map: 0.7147980936439128
+    coco_keypoint_ap50: 0.9090694153999339
+    coco_keypoint_ap75: 0.7835459696263318
+    coco_keypoint_ap_medium: 0.6708862006642743
+    coco_keypoint_ap_large: 0.7953486493931241
+    coco_keypoint_ar: 0.7720875314861461
+    coco_keypoint_ar50: 0.9392317380352645
+    coco_keypoint_ar75: 0.8331234256926953
+    coco_keypoint_ar_medium: 0.7173723026495493
+    coco_keypoint_ar_large: 0.8505388331475288
+    coco_person_box_map: 0.5741443816991877
+    coco_person_box_ap50: 0.7235824181276111
 - source: https://huggingface.co/Ultralytics/YOLO26/blob/070ac3c51435984d992ba92eb3f234daf4e4500d/README.md
   dataset: {id: coco-2017, split: val}
   conditions: 640x640, NMS-free one-to-one head

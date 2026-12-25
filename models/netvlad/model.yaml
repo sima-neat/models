@@ -19,6 +19,7 @@ license:
 upstream:
   repository: https://huggingface.co/TobiasRobotics/Patch-NetVLAD
   revision: fdb01d151cb91509adcfc7020ab7fb2d492077b5
+  paper_url: https://arxiv.org/abs/1511.07247
   derived_from: https://github.com/QVPR/Patch-NetVLAD/tree/d7fc6e874e54f18a71e19eaa01f92313177060a3
 
 resources:
@@ -86,6 +87,17 @@ accuracy:
 performance: {}
 
 reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: pitts30k
+    split: test
+  conditions: FP32 ONNX Runtime, 6816 samples, 640x480 Pillow bilinear stretch, ImageNet
+    normalization, 10000 database images, 25 m tolerance
+  metrics:
+    recall_at_1: 0.8367077464788732
+    recall_at_5: 0.9182805164319249
+    recall_at_10: 0.9411678403755869
 - source: https://arxiv.org/html/2103.01486v1
   dataset: {id: pitts30k, split: test}
   conditions: 640x480, Pittsburgh 30k-trained NetVLAD global descriptor, 25 m tolerance

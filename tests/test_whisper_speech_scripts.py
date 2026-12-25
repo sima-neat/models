@@ -15,6 +15,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import yaml
 from model_inputs import genai_transcription
 from model_report.speech_transcript import Step
 
@@ -150,7 +151,7 @@ def test_a_refused_request_stops_with_the_reason_the_server_gave(model, served, 
 def test_every_script_of_a_model_matches_the_other_whisper_models(model):
     """The three models differ only in the name and the folder their docstrings give."""
     name = {"whisper_small": "Whisper Small", "whisper_medium": "Whisper Medium"}.get(model, "Whisper Large v3 Turbo")
-    for script in ("performance", "accuracy", "fp32_baseline_accuracy"):
+    for script in ("performance", "accuracy", "baseline_accuracy"):
         text = (ROOT / "models" / model / "scripts" / f"{script}.py").read_text(encoding="utf-8")
         reference = (ROOT / "models/whisper_small/scripts" / f"{script}.py").read_text(encoding="utf-8")
 
@@ -176,7 +177,7 @@ def test_performance_measures_each_window_clip_as_one_step_and_reports_no_stages
     monkeypatch.setattr(performance, "CLIP_COUNT", 2)
     # Two warm-up passes and two measured ones over the two clips, which hold 40 s.
     served.transcripts = ["First clip.", "Second clip."] * 4
-    arguments = ["--deployment", str(deployment), "--dataset", f"fleurs-en-us-test={tmp_path / 'dataset'}"]
+    arguments = ["--deployment", str(deployment), "--dataset", f"fleurs-ja-jp-test={tmp_path / 'dataset'}"]
     monkeypatch.setattr(sys, "argv", ["performance.py", *arguments, "--output", str(tmp_path / "results")])
 
     performance.main()
@@ -226,6 +227,37 @@ def test_accuracy_scores_each_recording_with_the_shared_scorer(
     served.transcripts = ["sentence"]
     assert accuracy.main([*arguments, "--output", str(tmp_path), "--limit", "1"]) == 0
     assert reported["fleurs-en-us-test"]["evaluated_samples"] == 1
+
+
+def test_accuracy_scores_the_japanese_set_by_character_error_rate_alone(
+    model, served, deployment, write_silent_fleurs, monkeypatch, tmp_path, capsys
+):
+    accuracy = load_script(model, "accuracy")
+    write_silent_fleurs(tmp_path / "dataset", {"b.wav": 1, "a.wav": 1})
+    # Replace the default English text with Japanese digits and kanji to exercise normalize_japanese.
+    rows = [
+        "5\ta.wav\t水の20%は\t水の20%は\tx\t16000\tMALE",
+        "6\tb.wav\t今日は晴れ。\t今日は晴れ。\tx\t16000\tMALE",
+    ]
+    (tmp_path / "dataset/test.tsv").write_text("\n".join(rows) + "\n", encoding="utf-8")
+    reported = {}
+
+    def from_accuracy(datasets):
+        reported.update(datasets)
+        return types.SimpleNamespace(save=lambda _: None, document={"datasets": datasets})
+
+    monkeypatch.setattr(accuracy.model_report, "from_accuracy", from_accuracy)
+    # a.wav matches after spelling "20%" as "二十パーセント" (10 chars, 0 edits). b.wav differs by 2 of 5 chars.
+    served.transcripts = ["水の二十パーセントは", "今日は雨"]
+    arguments = ["--deployment", str(deployment), "--dataset", f"fleurs-ja-jp-test={tmp_path / 'dataset'}"]
+
+    status = accuracy.main([*arguments, "--output", str(tmp_path)])
+
+    result = reported["fleurs-ja-jp-test"]
+    assert result["metrics"] == {"cer": pytest.approx(2 / 15)}
+    assert (result["split"], result["evaluated_samples"], result["available_samples"]) == ("test", 2, 2)
+    assert status == 0
+    assert json.loads(capsys.readouterr().out.splitlines()[-1])["fleurs-ja-jp-test"] == {"cer": round(2 / 15, 4)}
 
 
 def test_accuracy_scores_each_dataset_and_leaves_out_recordings_longer_than_the_window(
@@ -295,8 +327,16 @@ def test_accuracy_takes_each_declared_dataset_once(model, deployment, tmp_path, 
 
 def test_accuracy_refuses_a_cap_below_one_before_loading(model, deployment, tmp_path, capsys):
     accuracy = load_script(model, "accuracy")
-    arguments = ["--deployment", str(deployment), "--dataset", f"fleurs-en-us-test={tmp_path}",
-                 "--output", str(tmp_path), "--limit", "0"]
+    arguments = [
+        "--deployment",
+        str(deployment),
+        "--dataset",
+        f"fleurs-en-us-test={tmp_path}",
+        "--output",
+        str(tmp_path),
+        "--limit",
+        "0",
+    ]
 
     with pytest.raises(SystemExit):
         accuracy.main(arguments)
@@ -304,9 +344,23 @@ def test_accuracy_refuses_a_cap_below_one_before_loading(model, deployment, tmp_
     assert "--limit must be at least 1" in capsys.readouterr().err
 
 
-def test_fp32_baseline_uses_openai_decoding_options_and_enforces_the_window(load_script, monkeypatch, tmp_path):
-    baseline = load_script("fp32_baseline_accuracy")
-    calls = types.SimpleNamespace(threads=None, seeds=[], generate=[], decoded=[])
+class _Device:
+    """A stand-in tensor or model that records the device it moves to."""
+
+    def __init__(self, name, moves):
+        self.name, self.moves = name, moves
+
+    def to(self, device):
+        self.moves.append((self.name, device))
+        return self
+
+
+@pytest.mark.parametrize("cuda", [True, False], ids=["cuda", "cpu"])
+def test_baseline_uses_openai_decoding_options_in_fp32_and_enforces_the_window(
+    load_script, monkeypatch, tmp_path, cuda
+):
+    baseline = load_script("baseline_accuracy")
+    calls = types.SimpleNamespace(seeds=[], generate=[], decoded=[], moves=[])
 
     class InferenceMode:
         def __enter__(self):
@@ -325,7 +379,7 @@ def test_fp32_baseline_uses_openai_decoding_options_and_enforces_the_window(load
 
         def __call__(self, audio, sampling_rate, return_tensors):
             assert sampling_rate == 16000 and return_tensors == "pt"
-            return types.SimpleNamespace(input_features="features")
+            return types.SimpleNamespace(input_features=_Device("features", calls.moves))
 
     class Tokenizer:
         @classmethod
@@ -336,22 +390,27 @@ def test_fp32_baseline_uses_openai_decoding_options_and_enforces_the_window(load
             calls.decoded.append((tokens, skip_special_tokens))
             return "  Hello world.  "
 
-    class WhisperModel:
+    class WhisperModel(_Device):
         @classmethod
         def from_pretrained(cls, _checkpoint, dtype):
             assert dtype == "float32"
-            return cls()
+            return cls("model", calls.moves)
 
         def eval(self):
             return self
 
         def generate(self, features, **kwargs):
-            calls.generate.append((features, kwargs))
+            calls.generate.append((features.name, kwargs))
             return [[1, 2, 3]]
 
+    backends = types.SimpleNamespace(
+        cuda=types.SimpleNamespace(matmul=types.SimpleNamespace(allow_tf32=True)),
+        cudnn=types.SimpleNamespace(allow_tf32=True),
+    )
     torch_stub = types.SimpleNamespace(
         float32="float32",
-        set_num_threads=lambda threads: setattr(calls, "threads", threads),
+        backends=backends,
+        cuda=types.SimpleNamespace(is_available=lambda: cuda),
         inference_mode=InferenceMode,
         manual_seed=lambda seed: calls.seeds.append(seed),
     )
@@ -363,13 +422,165 @@ def test_fp32_baseline_uses_openai_decoding_options_and_enforces_the_window(load
     monkeypatch.setitem(sys.modules, "torch", torch_stub)
     monkeypatch.setitem(sys.modules, "transformers", transformers_stub)
 
-    with baseline.FP32Transcriber(tmp_path, threads=4) as transcriber:
+    with baseline.FP32Transcriber(tmp_path) as transcriber:
         [step] = transcriber.transcribe(np.zeros(1600, np.float32))
         with pytest.raises(ValueError, match="30.0 s is longer than the 30 s window"):
             list(transcriber.transcribe(np.zeros(480001, np.float32)))
 
-    assert calls.threads == 4
+    device = "cuda" if cuda else "cpu"
+    assert transcriber.device == device
+    # TF32 stays off on a GPU, so the FP32 checkpoint runs at full precision.
+    assert backends.cuda.matmul.allow_tf32 is not cuda and backends.cudnn.allow_tf32 is not cuda
+    assert calls.moves == [("model", device), ("features", device)]
     assert calls.seeds == [0]
     assert calls.generate == [("features", baseline.DECODE_OPTIONS)]
     assert calls.decoded == [([1, 2, 3], True)]
     assert step.text == "Hello world." and step.stage_seconds == {}
+
+
+def test_baseline_reproduces_the_published_reference_entries_apart_from_scores(model, load_script):
+    """model.yaml's entries are the ones the script writes for the published selection, gated: all 647 FLEURS English
+    recordings, LibriSpeech's seeded 650, which all fit the window, and all 650 FLEURS Japanese recordings. model.yaml
+    leaves out a dataset's entry where the DevKit scores past the gate's 8% from it, rather than showing it ungated."""
+    baseline = load_script("baseline_accuracy")
+    published = yaml.safe_load((ROOT / "models" / model / "model.yaml").read_text(encoding="utf-8"))
+    pins = {f"{pin['id']}-{pin['variant']}": pin for pin in published["accuracy"]["datasets"]}
+    names = {pin["id"]: name for name, pin in pins.items()}
+    selections = {
+        "fleurs-en-us-test": ("test", 647, 647, 0),
+        "librispeech-val": ("test-other", 2939, 650, 0),
+        "fleurs-ja-jp-test": ("test", 650, 650, 0),
+    }
+
+    assert published["reference_metrics"]
+    for reference in published["reference_metrics"]:
+        name = names[reference["dataset"]["id"]]
+        split, available, selected, left_out = selections[name]
+        entry = {
+            "split": split,
+            "metrics": reference["metrics"],
+            "available_samples": available,
+            "evaluated_samples": selected - left_out,
+            "details": {"longer_than_window": left_out},
+        }
+        written = baseline.reference_entry(name, pins[name], entry, selected, 30.0)
+        assert "accuracy_gate" not in reference
+        assert written == reference
+
+    japanese_entry = {
+        "split": "test",
+        "metrics": {"cer": 0.05},
+        "available_samples": 650,
+        "evaluated_samples": 650,
+        "details": {"longer_than_window": 0},
+    }
+    written_japanese = baseline.reference_entry(
+        "fleurs-ja-jp-test", {"id": "fleurs-ja-jp", "variant": "test"}, japanese_entry, 650, 30.0
+    )
+    assert "Japanese normalization" in written_japanese["conditions"]
+    assert "accuracy_gate" not in written_japanese
+
+
+@pytest.fixture
+def baseline_run(model, load_script, monkeypatch, write_silent_fleurs, write_librispeech, tmp_path):
+    """The baseline script with a stand-in checkpoint and transcriber over the model's declared datasets."""
+    baseline = load_script("baseline_accuracy")
+    published = yaml.safe_load((ROOT / "models" / model / "model.yaml").read_text(encoding="utf-8"))
+    declared = [f"{pin['id']}-{pin['variant']}" for pin in published["accuracy"]["datasets"]]
+    write_silent_fleurs(tmp_path / "fleurs", {"b.wav": 1, "a.wav": 1})
+    # The 31 s recording would lose its last second to the window, so it is left out.
+    seconds = {"1-2-0001.wav": 31, "1-2-0000.wav": 1, "3-4-0000.wav": 2}
+    write_librispeech(
+        tmp_path / "librispeech",
+        {name: ("SENTENCE", np.zeros(length * 16000, "<i2")) for name, length in seconds.items()},
+    )
+    paths = {
+        "fleurs-en-us-test": tmp_path / "fleurs",
+        "fleurs-ja-jp-test": tmp_path / "fleurs",
+        "librispeech-val": tmp_path / "librispeech",
+    }
+    state = types.SimpleNamespace(transcripts=[], heard=[], declared=declared)
+
+    class Transcriber:
+        window_seconds = 30.0
+        device = "cpu"
+
+        def __init__(self, checkpoint):
+            assert checkpoint == tmp_path / "checkpoint"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def transcribe(self, audio):
+            state.heard.append(len(audio))
+            yield Step(text=state.transcripts.pop(0), seconds=0.0, stage_seconds={})
+
+    monkeypatch.setattr(baseline, "FP32Transcriber", Transcriber)
+    source = {"identity": "set", "files": {"config.json": "0" * 64}}
+    monkeypatch.setattr(baseline, "fetch_checkpoint", lambda: (tmp_path / "checkpoint", source))
+    arguments = [arg for name in declared for arg in ("--dataset", f"{name}={paths[name]}")]
+    arguments.extend(["--output", str(tmp_path / "reference")])
+    return baseline, state, arguments, tmp_path / "reference"
+
+
+def test_baseline_writes_aggregate_reference_scores(baseline_run, capsys):
+    baseline, state, arguments, output = baseline_run
+    # Two recordings per declared dataset: exact match on FLEURS, one missed on LibriSpeech.
+    for name in state.declared:
+        state.transcripts.extend(["sentence", ""] if name == "librispeech-val" else ["sentence", "sentence"])
+
+    assert baseline.main(arguments) == 0
+
+    report = json.loads((output / "reference.json").read_text(encoding="utf-8"))
+    proposal = yaml.safe_load((output / "reference-metrics.yaml").read_text(encoding="utf-8"))
+    assert proposal == {"reference_metrics": report["reference_metrics"]}
+    by_dataset = {entry["dataset"]["id"]: entry for entry in report["reference_metrics"]}
+    for entry in report["reference_metrics"]:
+        assert (entry["origin"], entry["script"]) == ("baseline", "scripts/baseline_accuracy.py")
+        assert "accuracy_gate" not in entry
+    first = state.declared[0]
+    first_id = "fleurs-ja-jp" if first == "fleurs-ja-jp-test" else "fleurs"
+    assert by_dataset[first_id]["dataset"] == {"id": first_id, "split": "test"}
+    assert f"the 2 recordings of the {first} dataset;" in by_dataset[first_id]["conditions"]
+    if first_id == "fleurs-ja-jp":
+        assert by_dataset[first_id]["metrics"] == {"cer": 0}
+    else:
+        assert by_dataset[first_id]["metrics"]["wer"] == 0
+    if "librispeech-val" in state.declared:
+        librispeech = by_dataset["librispeech"]
+        assert librispeech["dataset"] == {"id": "librispeech", "split": "test-other"}
+        assert librispeech["metrics"]["wer"] == pytest.approx(0.5)
+        assert (
+            "the 2 recordings of the librispeech-val dataset's 3 that fit the window, leaving out the 1 longer one;"
+            in librispeech["conditions"]
+        )
+        details = report["datasets"]["librispeech-val"]
+        assert (details["available_samples"], details["selected_samples"], details["evaluated_samples"]) == (3, 3, 2)
+    assert report["checkpoint"]["identity"] == "set" and report["device"] == "cpu"
+    # Aggregate scores only: no transcript reaches the reference files.
+    assert "transcript" not in json.dumps(report)
+    assert yaml.safe_load(capsys.readouterr().out) == proposal
+
+
+def test_baseline_validation_transcribes_one_selected_recording_per_dataset_and_writes_nothing(baseline_run):
+    baseline, state, arguments, output = baseline_run
+    state.transcripts = ["sentence"] * len(state.declared)
+
+    assert baseline.main([*arguments, "--validate-only"]) == 0
+
+    # One 1 s recording per declared dataset (the 31 s 1-2-0001.wav is left out as accuracy.score leaves it out).
+    assert state.heard == [16000] * len(state.declared) and not output.exists()
+
+
+def test_baseline_refuses_to_overwrite_reference_scores(baseline_run, capsys):
+    baseline, _, arguments, output = baseline_run
+    output.mkdir()
+    (output / "reference.json").write_text("{}", encoding="utf-8")
+
+    with pytest.raises(SystemExit):
+        baseline.main(arguments)
+
+    assert "already exists" in capsys.readouterr().err

@@ -20,6 +20,7 @@ license:
 upstream:
   repository: https://huggingface.co/simaai/Gemma-4-E4B-it-GPTQ-Safetensors
   revision: 3f482772c4ca4a2ebfb83ea8455b12abc073bafd
+  paper_url: https://arxiv.org/abs/2607.02770
   derived_from: https://huggingface.co/google/gemma-4-E4B-it
 
 compilation:
@@ -45,4 +46,32 @@ build_profiles:
       model:
         parameters: {precision: a16w4, max_num_tokens: 4096, language_group_size: 128, input_height: 480, input_width: 480}
 
+accuracy:
+  datasets:
+  # At 95% confidence, RealWorldQA's seeded subset scores within 5 points of its full split, GSM8K's within 6
+  # points and IFEval's within 9 points at this model's scores. OCRBench and MMStar stay out: MoLE scores only
+  # each answer's text before its first blank line, which cuts the answers they need.
+  # Its IFEval answers take about 49 seconds each, so IFEval takes fewer prompts.
+  - {id: gsm8k, variant: val, sha256: 76827afa392693d4e0461d7cd8017492a7f6da91e84610ada5079d311e384729, size_bytes: 365032, samples: 200}
+  - {id: ifeval, variant: val, sha256: ef4b986f5628bd9c4927f642567e1f8f24941d8fe5778c2eb68e756a2e451b2b, size_bytes: 46327, samples: 100}
+  - {id: realworldqa, variant: val, sha256: fa0d4cd4f63fdcd19a512a3da0199485b1a0d8e6f1e6caddf031224f8b2b420b, size_bytes: 677419984, samples: 260}
+
 performance: {}
+
+reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset: {id: gsm8k, split: test}
+  conditions: BF16 Transformers, greedy decoding, 200 samples, seed 0
+  metrics: {gsm8k_exact_match: 0.745}
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset: {id: ifeval, split: train}
+  conditions: BF16 Transformers, greedy decoding, 100 samples, seed 0
+  # Paired with the corrected DevKit run on the same 100 prompts (GPU run 50547643773).
+  metrics: {ifeval_prompt_strict_accuracy: 0.86}
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset: {id: realworldqa, split: test}
+  conditions: BF16 Transformers, greedy decoding, 260 samples, seed 0, 480x480 images
+  metrics: {realworldqa_accuracy: 0.5115384615384615}

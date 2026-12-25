@@ -1,5 +1,18 @@
 # MLA Optimization Patterns
 
+Choose a rewrite by the computation it preserves.
+
+- **Attention** · [attention layout](#llima-nchw-attention), [head packing](#attention-head-pack-merge),
+  [RMSNorm](#rmsnorm-fusion-preservation), [cross-attention keys and values](#cross-attention-kv-hoisting).
+- **Projections** · [parallel branches](#parallel-projection-fusion), [flattened features](#flattened-feature-projection),
+  [constant affine layers](#constant-affine-fold).
+- **Layout** · [4D tensors](#rank4-nchw-canonicalization), [redundant transforms](#layout-noop-elimination),
+  [singleton reductions](#singleton-reduction-specialization), [DepthToSpace](#reshape-shuffle-to-depthtospace),
+  [shift stacks](#sequential-shift-stack).
+- **Other patterns** · [static controls](#static-control-fold-and-prune), [binary masks](#binary-mask-simplification),
+  [softmax readout](#centred-softmax-readout), [finite domains](#finite-domain-subgraph-externalization),
+  [static lookups](#large-static-lookup-offload).
+
 ## `llima-nchw-attention`
 
 - **Match:** Attention with Q `[B,D,H,Q]`, K/V `[B,D,H,L]`, scores
@@ -56,6 +69,23 @@
 - **Guards:** Apply before quantization unless QDQ contracts are compatible. Do
   not fuse different groups, strides, pads, dilations, precision requirements,
   or branch-specific activations.
+
+## `flattened-feature-projection`
+
+- **Match:** A speech encoder flattens the channels and frequency bins of each
+  frame and applies the same linear projection to every frame.
+- **Rewrite:** For input `[batch, C, time, F]` and flattened index `c * F + f`,
+  reshape the linear weights from `[out, C * F]` to `[out, C, 1, F]`. Apply a
+  convolution with the original bias, unit stride and no padding. Its kernel
+  spans the frequency axis. Remove the singleton frequency axis and transpose
+  the result to `[batch, time, out]`.
+- **Guards:** Check the flatten order with distinct values in each channel and
+  bin. If the index is `f * C + c`, reshape the weights to `[out, F, C]` and
+  transpose the last two axes before adding the singleton axis. Keep the
+  original operation if it mixes time steps. Compare the valid rows of
+  full and padded clips with the original model. Across all rewrites,
+  Cohere Transcribe 2.0 Nano's conversion measured a maximum absolute
+  difference of 0.00262 in the encoder's output keys and values.
 
 ## `constant-affine-fold`
 
@@ -167,6 +197,54 @@
   indivisible shapes, fan-out, or convolution folding that changes padding,
   grouping, dilation, or boundary behavior.
 
+## `sequential-shift-stack`
+
+- **Match:** Many shifted copies of one feature map, each used once, such as a stereo cost
+  volume that multiplies the left features with the right features moved by every disparity.
+  The shifts are constant and evenly spaced.
+- **Rewrite:** Make each copy from the one before it with a depthwise convolution whose
+  kernel is one-hot, so it moves the features by one step and fills with zeros:
+
+  ```text
+  shifted[0] = right
+  shifted[d] = Conv(shifted[d-1], kernel=[1,0,0], pads=[0,1,0,1], group=C)
+  ```
+
+  Do not slice every copy from one padded tensor. The Model Compiler runs all slices of a
+  tensor right after it, so all copies exist at once, and those that do not fit on chip go
+  through DRAM. A `DEBUG` compile log lists each tensor's `live_range` and whether it is in
+  `L1`, `L2` or `DRAM`. For 48 shifts of a `[1,24,136,240]` tensor in LightStereo-S
+  `w8a8_mixed`, a DevKit ran 72.4 FPS with two slices and a `Concat` per shift, 73.3 FPS with
+  one slice per shift, and 86.9 FPS with the convolutions. LightStereo-M rose from 66.4 to
+  78.6 FPS and LightStereo-L from 46.0 to 51.4 FPS.
+- **Guards:** The zero fill must match the original's border. In INT8 every step can round
+  again, so compare task accuracy. The `w8a8_mixed` loss against FP32 went from 4.5% to 5.2%
+  for LightStereo-S, 4.0% to 3.9% for M and 4.3% to 4.5% for L. The `w16a16` accuracy of S
+  and M did not change.
+
+## `centred-softmax-readout`
+
+- **Match:** A regression that averages positions by their softmax probabilities, such as a
+  stereo model's disparity, followed by a weighted upsampling of the result.
+- **Rewrite:** BF16 keeps 8 significant bits, so it rounds a value of 50 to a step of 0.25,
+  and a BF16 softmax sums to 1 only approximately. Compute the value once, compute what
+  rounding took from it, and upsample only small differences:
+
+  ```text
+  coarse     = sum(p[i] * position[i])
+  residual   = (sum(p[i] * position[i]) - coarse) - coarse * (sum(p[i]) - 1)
+  correction = sum(w[k] * (coarse[k] - coarse[centre] + residual[k]))
+  output     = nearest_upsample(coarse) + correction
+  ```
+
+  Compute each difference inside one convolution, `sum(p[i] * position[i]) - coarse`
+  included. Its inputs are then summed before the result is rounded to BF16. On a DevKit, the
+  `w16a16` loss against FP32 fell from 5.2% to 2.2% for LightStereo-S and from 5.9% to 2.0%
+  for LightStereo-M, and throughput fell by 2% to 3%.
+- **Guards:** The upsampling weights must sum to 1. Keep the weights of these convolutions
+  BF16: one kernel holds both the largest position and -1, which one INT8 scale cannot
+  represent. The correction is large at depth edges, so its gain is smaller there.
+
 ## `finite-domain-subgraph-externalization`
 
 - **Match:** Timestep, RoPE, schedule, or similar deterministic preprocessing
@@ -192,3 +270,23 @@
 - **Guards:** Reject trainable or mutable tables, device-state-dependent lookups,
   or cases where transfer cost outweighs the removed graph/storage. Include the
   runtime consumer because this changes the model contract.
+
+## `cross-attention-kv-hoisting`
+
+- **Match:** An encoder-decoder model whose compiled encoder feeds a decoder that runs
+  elsewhere, one token per call, such as a speech recognizer with a CPU decoder. Each
+  decoder layer projects the same encoder output to cross-attention keys and values,
+  optionally through a shared linear bridge and a per-head key norm.
+- **Rewrite:** End the compiled encoder with every layer's keys and values, concatenated
+  on the channel axis, and give the decoder step that tensor as an input. Fold a
+  bias-free bridge into each key and value weight with `constant-affine-fold`, and keep
+  the key norm after its projection, on the channel axis of a `[1, head size, heads,
+  rows]` tensor ([RMSNorm](composite_patterns.md#rmsnorm-onnx-opset-22-and-earlier)).
+- **Guards:** The decoder must read the keys and values unchanged for every token of the
+  clip. Sum the key and value projection widths across all layers to get the output
+  width. Check the transfer size per clip and mask padded encoder rows in the
+  decoder's cross-attention bias. Preserve the order when unpacking the
+  result. Cohere Transcribe 2.0 Nano returns `[1, 438, 8192]` with each
+  layer's keys followed by its values (4 layers × 2 projections × 1024).
+  Only the audio projections are shared across tokens. The query still
+  depends on the token being decoded.

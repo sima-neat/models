@@ -6,6 +6,7 @@ from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
 
+import numpy as np
 import pytest
 from model_registry.model import load_model as load_metadata
 
@@ -43,6 +44,42 @@ def test_unwrap_drops_the_data_parallel_prefix_from_every_tensor(load_script: Ca
         surgery.unwrap({})
 
 
+def test_normalize_joins_the_views_and_applies_the_imagenet_mean_and_std(converter: ModuleType) -> None:
+    left = np.zeros((540, 960, 3), np.float32)
+    right = np.full((540, 960, 3), 255, np.float32)
+
+    frame = converter.normalize(left, right, converter.MEAN, converter.STD)
+
+    assert frame.shape == (1, 3, 540, 1920) and frame.dtype == np.float32
+    np.testing.assert_allclose(frame[0, :, 0, 0], -converter.MEAN / converter.STD, rtol=1e-6)
+    np.testing.assert_allclose(frame[0, :, 0, 960], (1 - converter.MEAN) / converter.STD, rtol=1e-6)
+
+
+def test_disparity_comparison_rejects_shape_nan_and_excess_error(converter: ModuleType) -> None:
+    expected = np.random.RandomState(0).uniform(0, 192, (1, 1, 540, 960)).astype(np.float32)
+
+    assert converter.compare_disparity(expected, expected + 0.004, converter.TOLERANCE_PIXELS) == pytest.approx(
+        0.004, abs=1e-4
+    )
+    with pytest.raises(ValueError, match="differs from PyTorch by 0.02"):
+        converter.compare_disparity(expected, expected + 0.02, converter.TOLERANCE_PIXELS)
+    with pytest.raises(ValueError, match="non-finite"):
+        converter.compare_disparity(expected, np.full_like(expected, np.nan), converter.TOLERANCE_PIXELS)
+    with pytest.raises(ValueError, match="Unexpected"):
+        converter.compare_disparity(expected, expected[:, :, :-1], converter.TOLERANCE_PIXELS)
+
+
+def test_synthetic_pair_shifts_the_right_view_by_a_disparity_growing_down_the_image(converter: ModuleType) -> None:
+    pytest.importorskip("torch")
+    left, right = converter.stereo_pair(123, converter.HEIGHT, converter.WIDTH)
+
+    assert left.shape == right.shape == (540, 960, 3)
+    # Row r of the right view samples the left view's texture d = 8 + 40 r / 540 columns further right.
+    for row, disparity in ((0, 8), (270, 28)):
+        np.testing.assert_allclose(right[row, :100], left[row, disparity : disparity + 100], atol=1e-3)
+    assert np.array_equal(converter.stereo_pair(123, converter.HEIGHT, converter.WIDTH)[1], right)
+
+
 def test_converted_graph_is_the_static_stereo_export_with_mla_operators(
     converted: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
@@ -53,6 +90,8 @@ def test_converted_graph_is_the_static_stereo_export_with_mla_operators(
     surgery = load_script("surgery")
 
     # The network's 9.87 M weights, without BatchNorm's counters, and the constants the rewrites add.
-    surgery.validate_export(converted, max_constants=9_874_976 + surgery.EXTRA_CONSTANTS)
+    load_script("utils.surgery_helpers").validate_export(
+        converted, surgery.INTERFACE, surgery.FORBIDDEN_OPS, max_constants=9_874_976 + surgery.EXTRA_CONSTANTS
+    )
 
     assert converted.name == "model.onnx"

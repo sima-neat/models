@@ -4,7 +4,7 @@
 
 ## Overview
 
-LightGlue (SiMa) finds which keypoints of two images show the same point of the scene. SiMa.ai fine-tuned it for drones, on rendered images of one airfield seen from a drone camera tilted down. Use it on a drone for visual odometry and to stitch aerial images. It may match less accurately on other scenes, so test it on your images first. It returns the probability that each keypoint pair matches, and your application picks the matches on the CPU. It does not detect keypoints: run SuperPoint Open on each image first. For Magic Leap SuperPoint's keypoints, use the LightGlue model instead. It takes exactly 512 keypoints per image.
+LightGlue (SiMa) finds which keypoints of two images show the same point of the scene. SiMa.ai fine-tuned it for drones, on rendered images of one airfield seen from a drone camera tilted down. Use it on a drone for visual odometry and to stitch aerial images. It may match less accurately on other scenes, so test it on your images first. It returns the probability that each keypoint pair matches, and your application picks the matches on the CPU. Run SuperPoint Open first. Each image needs 512 keypoints. Use the LightGlue model for the original SuperPoint weights.
 
 ## Inputs
 
@@ -18,12 +18,12 @@ Four float tensors: a position encoding and the descriptors of 512 SuperPoint Op
 Preprocessing:
 
 1. Resize each image to 640×480 without keeping the aspect ratio, and run SuperPoint Open on it.
-2. Decode its keypoints with suppression within 4 pixels, a score threshold of 0.0005, and no keypoints within 4 pixels of an edge. The weights were tuned with suppression within 2 pixels and no threshold.
-3. Keep the 512 highest-scoring keypoints, best first. Skip a pair when an image yields fewer than 512.
-4. Scale each cell's descriptor to unit length, interpolate it bilinearly at cell coordinates ((x + 0.5) / 8 − 0.5, (y + 0.5) / 8 − 0.5), and scale the result to unit length.
+2. Use the `MagicLeapDemoV1` profile with `top_k=512` and `score_threshold=0.0005`. It suppresses nearby points within 4 pixels and excludes the outer 4 pixels.
+3. Keep the points in descending score order. Skip the pair if either image yields fewer than 512 points.
+4. Use the unit-length descriptors from the decoder in the same order as the keypoints. The profile interpolates them at (x/640×79, y/480×59), the coordinates the weights were tuned for.
 5. Normalize each position as ((x − 320) / 320, (y − 240) / 320).
 6. Multiply it by LightGlue's 32×2 keypoint projection, the checkpoint's `positional_encoder.projector.weight`, to get 32 phases.
-7. Build the encoding from the 32 cosines followed by the 32 sines, each value repeated twice.
+7. Build the 128-value encoding from the 32 cosines followed by the 32 sines, each value repeated in place: cos 1, cos 1, cos 2, cos 2, and so on.
 8. Pass the tensors in the order `encoding0`, `descriptors0`, `encoding1`, `descriptors1`.
 
 ## Outputs

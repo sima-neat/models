@@ -1,59 +1,58 @@
-"""Benchmark one compiled DINOv3 ConvNeXt Tiny MPK with Neat Core on an ImageNet image and save its report."""
+"""Benchmark one compiled DINOv3 ConvNeXt Tiny MPK with Neat Core on an ImageNet image and save its report.
 
-import argparse
-import random
-from pathlib import Path
+See docs/getting-started.md for DevKit setup and commands.
+"""
+
+# Copied from models/dinov3_vit_s_16/scripts/performance.py
+
+from __future__ import annotations
 
 import model_report
+import numpy as np
 import pyneat
-from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH, letterbox_to_720p, read_rgb
+from inference import Dinov3ConvnextTiny
+from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH, load_frame
+from model_inputs.package import model_package
+from model_report.performance import parse_performance_args
 
 VALIDATION_SPLIT = "val2012"
 
 
-def sample_image(dataset: Path) -> Path:
-    """One val2012 image, chosen with a fixed seed so every run measures the same input."""
-    images = sorted((dataset / VALIDATION_SPLIT).glob("*.JPEG"))
-    if not images:
-        raise SystemExit(f"{dataset} has no images under {VALIDATION_SPLIT}/")
-    return random.Random(0).choice(images)
+def benchmark(embedder: Dinov3ConvnextTiny, frame: np.ndarray, image_name: str) -> model_report.Report:
+    options = pyneat.BenchmarkOptions()
+    options.num_samples = 1_000
+    options.min_duration_ms = 60_000
+    options.include_mla_layer_stats = True
+    options.include_mla_stage_stats = True
+    options.inputs = [embedder.frame_tensor(frame)]
+
+    workload = (
+        f"{image_name} in a {FRAME_WIDTH}x{FRAME_HEIGHT} RGB frame, Neat preprocessing (bilinear stretch "
+        "to 224x224, ImageNet normalization), DINOv3 ConvNeXt Tiny returning its class and patch embeddings. "
+        "Not timed: CPU image decoding and 720p letterboxing, copying the embeddings to NumPy and validating them."
+    )
+
+    return model_report.from_performance(
+        embedder.model.benchmark(options),
+        {"model": embedder.model},
+        workload=workload,
+    )
 
 
-parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--mpk", required=True, help="compiled model archive")
-parser.add_argument("--dataset", required=True, help="imagenet-2012-val=<extracted directory>")
-parser.add_argument("--output", required=True, help="directory for model-report.json")
-# The benchmark runner passes the package's resources, here only the license. The benchmark reads none of them.
-parser.add_argument("--resources", help="directory holding the package's licenses folder (unused)")
-args = parser.parse_args()
-dataset_id, dataset_dir = args.dataset.split("=", 1)
-image = sample_image(Path(dataset_dir))
+def main(argv: list[str] | None = None) -> None:
+    args = parse_performance_args(__doc__, argv)
+    image, frame = load_frame(args.dataset_dir, VALIDATION_SPLIT, pattern="*.JPEG")
 
-options = pyneat.ModelOptions()
-# Neat resizes, normalizes, quantizes and tessellates the frame inside the measured pipeline.
-options.preprocess.kind = pyneat.InputKind.Image
-# Size Neat's input buffers for the benchmark frame, not the 1920x1080 default.
-options.preprocess.input_max_width = FRAME_WIDTH
-options.preprocess.input_max_height = FRAME_HEIGHT
-options.preprocess.resize.mode = pyneat.ResizeMode.Stretch
-options.preprocess.resize.enable = pyneat.AutoFlag.On
-# The model expects ImageNet mean and std, which the preset sets and turns on.
-options.preprocess.preset = pyneat.NormalizePreset.ImageNet
-model = pyneat.Model(args.mpk, options)
-# Request 1000 samples and a 60 s minimum measurement duration.
-benchmark_options = pyneat.BenchmarkOptions()
-benchmark_options.num_samples = 1000
-benchmark_options.min_duration_ms = 60000
-benchmark_options.include_mla_layer_stats = True
-benchmark_options.include_mla_stage_stats = True
-frame = letterbox_to_720p(read_rgb(image))
-benchmark_options.inputs = [pyneat.Tensor.from_numpy(frame, copy=True, image_format=pyneat.PixelFormat.RGB)]
-report = model_report.from_performance(
-    model.benchmark(benchmark_options),
-    {"model": model},
-    workload=(
-        f"{dataset_id} {image.parent.name}/{image.name} in a {FRAME_WIDTH}x{FRAME_HEIGHT} RGB frame, "
-        "Neat preprocessing stretched to the model input"
-    ),
-)
-report.save(args.output)
+    with model_package("dinov3_convnext_tiny", {"model": args.mpk}) as model_package_dir:
+        with Dinov3ConvnextTiny(model_package_dir) as embedder:
+            # The class's output checks stop the stage before timing if the runner fails.
+            embedder.infer(frame)
+
+        # The runner is closed. Core can benchmark the model while its package stays in place.
+        report = benchmark(embedder, frame, f"{args.dataset_id} {image.parent.name}/{image.name}")
+
+    report.save(args.output)
+
+
+if __name__ == "__main__":
+    main()

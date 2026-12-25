@@ -1,6 +1,6 @@
-# Depth Anything V2 Small
+# Depth Anything V2 Small 686×518
 
-![Depth Anything V2 Small model hero](hero.png)
+![Depth Anything V2 Small 686×518 model hero](hero.png)
 
 ## Overview
 
@@ -17,8 +17,8 @@ One 518×686×3 (height, width, channel) RGB image, normalized with the ImageNet
 
 Preprocessing:
 
-1. Divide by 255.
-2. Resize to 518×686 with bicubic resampling, without keeping the aspect ratio.
+1. Resize to 518×686 with bicubic resampling, without keeping the aspect ratio.
+2. Divide by 255.
 3. Subtract (0.485, 0.456, 0.406) and divide by (0.229, 0.224, 0.225).
 
 ## Outputs

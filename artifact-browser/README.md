@@ -256,8 +256,9 @@ It also writes `component-pipelines.<revision>.json` from the `pipeline` field
 of each `model.yaml`, which draws the component order on a multi-component
 model page, `reference-metrics.<revision>.json` from each
 `reference_metrics`, `dataset-names.<revision>.json` from the `name`
-of each `datasets/<id>.yaml`, and `example-apps.<revision>.json` from each
-`example_app`; `preview.py` serves the same data from the checkout.
+of each `datasets/<id>.yaml`, `example-apps.<revision>.json` from each
+`example_app`, and `paper-links.<revision>.json` from each
+`upstream.paper_url`; `preview.py` serves the same data from the checkout.
 It copies `licenses.json` to `licenses.<revision>.json`. That file names each
 license and decides whether a model page offers downloads, and it sits in this
 directory so that a static file server serves it with the page.

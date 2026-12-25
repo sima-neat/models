@@ -15,6 +15,11 @@ license:
   redistribution: allowed
   attribution: Derived from openai/whisper-large-v3-turbo under MIT.
 
+upstream:
+  repository: https://huggingface.co/openai/whisper-large-v3-turbo
+  revision: 41f01f3fe87f28c78e2fbf8b568835947dd65ed9
+  paper_url: https://arxiv.org/abs/2212.04356
+
 compilation:
   format: huggingface
   source:
@@ -43,29 +48,36 @@ build_profiles:
         parameters: {precision: a16w8, use_future_token_mask: true, enable_log_probe: true}
 
 accuracy:
-  # A seeded 2,000 of LibriSpeech test-other's 2,939 (Parakeet's sample) keeps the job in time; FLEURS's 647 stay whole.
-  # Greedy FP32 wer 0.0398 on both the split and the sample, so the sample stands for the split.
-  samples: 2000
+  # A seeded 650 of LibriSpeech test-other's 2,939 keeps the job within its 45 minutes, and FLEURS English's 647 stay
+  # whole. Greedy FP32 wer 0.0398 on the split and 0.0368 on the sample, so the sample stands for the split.
   datasets:
   - {id: fleurs, variant: en-us-test, sha256: c2b7984079a73f169b147f531699af5ffe0eb60bb071277ac9f4a455e786acb2, size_bytes: 289947446}
-  - {id: librispeech, variant: val, sha256: bec1a9a3e49cc1dfee1411dac6f024aa832943e4cf15c7410b74bb91fd9e3778, size_bytes: 490029591}
+  - {id: librispeech, variant: val, sha256: bec1a9a3e49cc1dfee1411dac6f024aa832943e4cf15c7410b74bb91fd9e3778, size_bytes: 490029591, samples: 650}
+  # Omitted until #1668 aligns decoding: DevKit greedy decoding scores 0.0596 cer vs 0.0487 FP32 beam (+22.4%, past 8%).
+  # - {id: fleurs-ja-jp, variant: test, sha256: 837a8554fe26e869460e1f914b9b6032b018fbc94303ee3f4bcacdb8a1eb5a0e, size_bytes: 448840977}
 
 performance: {}
 
 reference_metrics:
-- origin: fp32_baseline
-  script: scripts/fp32_baseline_accuracy.py
-  # Disabled: FP32 uses OpenAI beam decoding with fallback while Modalix uses greedy decoding.
-  accuracy_gate: false
+- origin: baseline
+  script: scripts/baseline_accuracy.py
   dataset: {id: fleurs, split: test}
   conditions: FP32 checkpoint on PyTorch through transformers; OpenAI standard decoding (beam size 5, timestamps, temperature fallback, automatic language detection); one 30-second window per recording; the 647 recordings of the fleurs-en-us-test dataset; wer and cer after Whisper's English text normalization
   note: The Modalix deployment uses greedy decoding without timestamps or temperature fallback, so the gap includes decoding differences as well as quantization.
   metrics: {wer: 0.0447, wer_as_written: 0.0500, cer: 0.0182}
-- origin: fp32_baseline
-  script: scripts/fp32_baseline_accuracy.py
-  # Disabled: FP32 uses OpenAI beam decoding with fallback while Modalix uses greedy decoding.
-  accuracy_gate: false
+- origin: baseline
+  script: scripts/baseline_accuracy.py
   dataset: {id: librispeech, split: test-other}
-  conditions: FP32 checkpoint on PyTorch through transformers; OpenAI standard decoding (beam size 5, timestamps, temperature fallback, automatic language detection); one 30-second window per recording; the 1,999 recordings of a seeded sample of 2,000 of the librispeech-val dataset's 2,939 that fit the window, leaving out the 1 longer one; wer and cer after Whisper's English text normalization
+  conditions: FP32 checkpoint on PyTorch through transformers; OpenAI standard decoding (beam size 5, timestamps, temperature fallback, automatic language detection); one 30-second window per recording; the 650 recordings of a seeded sample of 650 of the librispeech-val dataset's 2,939; wer and cer after Whisper's English text normalization
   note: The Modalix deployment uses greedy decoding without timestamps or temperature fallback, so the gap includes decoding differences as well as quantization.
-  metrics: {wer: 0.0387, wer_as_written: 0.0446, cer: 0.0160}
+  metrics: {wer: 0.0358, wer_as_written: 0.0412, cer: 0.0148}
+
+# FP32 rows where DevKit greedy decoding is more than 8% worse than OpenAI beam search are kept here for reference
+# and omitted from reference_metrics:
+# fleurs-ja-jp: DevKit greedy decoding scores +22.4% cer above this beam-search FP32 score:
+# - origin: baseline
+#   script: scripts/baseline_accuracy.py
+#   dataset: {id: fleurs-ja-jp, split: test}
+#   conditions: FP32 checkpoint on PyTorch through transformers; OpenAI standard decoding (beam size 5, timestamps, temperature fallback, automatic language detection); one 30-second window per recording; the 650 recordings of the fleurs-ja-jp-test dataset; cer alone after the shared Japanese normalization (digits and the percent sign written as spoken, NFKC, punctuation and whitespace removed)
+#   note: The Modalix deployment uses greedy decoding without timestamps or temperature fallback, so the gap includes decoding differences as well as quantization.
+#   metrics: {cer: 0.0487}
