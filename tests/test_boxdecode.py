@@ -76,3 +76,30 @@ def test_restore_rounds_the_origin_and_extent_separately() -> None:
 
     # y runs from 20.5 to 121.1: the origin rounds to 21 and the extent of 100.6 to 101.
     np.testing.assert_array_equal(boxes, [[20, 21, 200, 122, 0.5, 3]])
+
+
+@pytest.mark.parametrize(
+    ("softmax", "score"), [(False, 1 / (1 + np.exp(-2))), (True, np.exp(2) / (np.exp(2) + np.e + 2))]
+)
+def test_ssd_decodes_the_best_foreground_class_of_each_anchor(softmax: bool, score: float) -> None:
+    # One 2x2 grid with two anchors per cell and four classes, the first being background.
+    boxes, logits = np.zeros((1, 8, 2, 2), np.float32), np.zeros((1, 8, 2, 2), np.float32)
+    logits[0, 0::4] = 9
+    # The second anchor of the cell at row 1, column 0 scores class 2 above class 3.
+    logits[0, 4:, 1, 0] = [0, 0, 2, 1]
+    # In y, x, height, width order: the center moves right by 0.1 of the width, and the height doubles.
+    boxes[0, 4:, 1, 0] = [0, 1, np.log(2) / 0.2, 0]
+    priors = [np.array([[0.1, 0.1], [0.2, 0.1]])]
+
+    rows = boxdecode.decode_ssd(
+        [boxes], [logits], priors, 100, boxdecode.Selection(1, 0.001, 0.5), box_order=(1, 0, 3, 2), softmax=softmax
+    )
+
+    np.testing.assert_allclose(rows, [[17, 65, 37, 85, score, 2]], rtol=1e-6)
+
+
+def test_restore_stretched_scales_each_axis_and_clips_to_the_image() -> None:
+    boxes = boxdecode.restore_stretched(np.array([[-5, 10.2, 150, 301, 0.5, 3]]), 300, 1200, 600)
+
+    # y starts at 20.4 and ends at the image edge, so the extent is 579.6.
+    np.testing.assert_array_equal(boxes, [[0, 20, 600, 600, 0.5, 3]])
