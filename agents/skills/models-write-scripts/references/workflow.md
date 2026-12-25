@@ -80,8 +80,10 @@ Each file puts its entry functions first, then helpers, and an executable script
 
 The [shared interface test](../../../../tests/test_script_interfaces.py) checks names on existing
 ONNX scripts. It also requires `main` as the last function of an executable script, requires
-`performance.py` and `accuracy.py` to import `inference` (same PyNeat graph topology) and
-`convert.py` to import `surgery` whenever `surgery.py` exists, rejects
+`performance.py` and `accuracy.py` to import `inference` and rejects direct `pyneat.Model()` or
+`pyneat.ModelOptions()` construction in `performance.py`, `accuracy.py`, and their `utils/` helpers
+(so benchmarks reuse `inference.py`'s graph topology while `baseline_accuracy.py` stays exempt),
+requires `convert.py` to import `surgery` whenever `surgery.py` exists, rejects
 `afe` or `sima_utils` imports (and `.quantize()`, `.compile()`, or `.execute()` calls) outside
 `compile.py` and `quantize.py`, rejects module-level compiler imports in `quantize.py`, and rejects
 top-level `calibration`, `PIL`, `onnxsim`, and `onnxruntime` imports in `quantize.py` and

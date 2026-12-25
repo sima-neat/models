@@ -39,6 +39,13 @@ COMPILER_PACKAGES = {"afe", "sima_utils"}
 LEAN_CONVERSION_BLOCKED = {"calibration", "PIL", "onnxsim", "onnxruntime"}
 COMPILER_METHODS = {"quantize", "compile", "execute"}
 NON_COMPILER_COMPILE_OWNERS = {"re", "regex", "torch"}
+PYNEAT_GRAPH_CONSTRUCTORS = {"Model", "ModelOptions"}
+BENCHMARK_TOPOLOGY_FILES = {
+    "performance.py",
+    "accuracy.py",
+    "utils/performance_helpers.py",
+    "utils/accuracy_helpers.py",
+}
 
 
 def _imported_roots(nodes: list[ast.AST]) -> set[str]:
@@ -75,6 +82,25 @@ def compiler_method_calls(tree: ast.Module) -> list[str]:
         ):
             continue
         calls.append(f".{method}()")
+    return sorted(set(calls))
+
+
+def pyneat_graph_calls(tree: ast.Module) -> list[str]:
+    """Direct PyNeat graph construction calls (.Model, .ModelOptions, or imported from pyneat)."""
+    direct_names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "pyneat":
+            for alias in node.names:
+                if alias.name in PYNEAT_GRAPH_CONSTRUCTORS:
+                    direct_names.add(alias.asname or alias.name)
+    calls: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        if isinstance(node.func, ast.Attribute) and node.func.attr in PYNEAT_GRAPH_CONSTRUCTORS:
+            calls.append(f".{node.func.attr}()")
+        elif isinstance(node.func, ast.Name) and node.func.id in direct_names:
+            calls.append(f"{node.func.id}()")
     return sorted(set(calls))
 
 
@@ -151,6 +177,13 @@ def interface_violations(scripts_dir: Path) -> list[str]:
                 f"{relative}: must import inference so benchmarks reuse the exact same PyNeat graph topology "
                 "(see agents/skills/models-write-scripts/)"
             )
+        if relative in BENCHMARK_TOPOLOGY_FILES:
+            graph_calls = pyneat_graph_calls(tree)
+            if graph_calls:
+                violations.append(
+                    f"{relative}: keep PyNeat graph construction ({', '.join(graph_calls)}) in inference.py so "
+                    "benchmarks reuse its graph topology"
+                )
         if relative == "convert.py" and (scripts_dir / "surgery.py").is_file() and "surgery" not in all_imported:
             violations.append(
                 f"{relative}: must import surgery when surgery.py exists so convert.py stays the conversion entry "
@@ -251,6 +284,29 @@ def test_onnx_script_entry_points() -> None:
             {"accuracy.py": "def main():\n    pass\n"},
             "must import inference",
             id="accuracy-missing-inference-import",
+        ),
+        pytest.param(
+            {
+                "performance.py": (
+                    "import pyneat\nimport inference\n\ndef main():\n    return pyneat.Model('a.tar.gz')\n"
+                )
+            },
+            "keep PyNeat graph construction (.Model()) in inference.py",
+            id="performance-constructs-pyneat-model",
+        ),
+        pytest.param(
+            {
+                "accuracy.py": (
+                    "from pyneat import ModelOptions\nimport inference\n\ndef main():\n    return ModelOptions()\n"
+                )
+            },
+            "keep PyNeat graph construction (ModelOptions()) in inference.py",
+            id="accuracy-constructs-pyneat-options",
+        ),
+        pytest.param(
+            {"utils/performance_helpers.py": ("import pyneat\n\ndef build():\n    return pyneat.ModelOptions()\n")},
+            "keep PyNeat graph construction (.ModelOptions()) in inference.py",
+            id="performance-helper-constructs-pyneat-options",
         ),
         pytest.param(
             {
