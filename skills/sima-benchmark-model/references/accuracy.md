@@ -193,7 +193,9 @@ best 300 boxes:
 | 0.2 | 0.1952 | 0.2363 | 0.0056 | 35 |
 
 From 0.001 to 0.02, the mean falls 2.4 times, but the benchmark image's count falls from
-3,186 to 296, which is 10.8 times.
+3,186 to 296, which is 10.8 times. On a DevKit, the same compiled models ran that image at 918
+instead of 379 FPS in W8A8 and at 673 instead of 162 FPS in W16A16, with COCO mAP within 0.0001.
+Expect a smaller gain on an average image.
 
 ### Schedule predictions
 

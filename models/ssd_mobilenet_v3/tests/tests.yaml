@@ -4,13 +4,40 @@ compile:
   run_tests: true
 accuracy:
   run_tests: true
-  expected: {}
-  pending:
-    w16a16: "The score threshold changed from 0.001 to 0.02 after CI run 51722421333. See #416."
-    w8a8: "The score threshold changed from 0.001 to 0.02 after CI run 51722421333. See #416."
+  # All metrics use Neat's Ssd box decoder on 5,000 COCO val2017 images.
+  expected:
+    w16a16:
+      coco-2017-val:
+        coco_map: 0.2083
+        coco_ap50: 0.3358
+        coco_ap75: 0.2164
+        coco_ap_small: 0.0106
+        coco_ap_medium: 0.1984
+        coco_ap_large: 0.4316
+        coco_ar1: 0.197
+        coco_ar10: 0.2884
+        coco_ar100: 0.3142
+        coco_ar_small: 0.0377
+        coco_ar_medium: 0.3242
+        coco_ar_large: 0.6033
+    w8a8:
+      coco-2017-val:
+        coco_map: 0.1983
+        coco_ap50: 0.3223
+        coco_ap75: 0.204
+        coco_ap_small: 0.0103
+        coco_ap_medium: 0.1843
+        coco_ap_large: 0.4158
+        coco_ar1: 0.1893
+        coco_ar10: 0.2773
+        coco_ar100: 0.3032
+        coco_ar_small: 0.0329
+        coco_ar_medium: 0.3092
+        coco_ar_large: 0.586
 performance:
   run_tests: true
-  expected: {}
-  pending:
-    w16a16: "The score threshold changed from 0.001 to 0.02 after CI run 51722421333. See #416."
-    w8a8: "The score threshold changed from 0.001 to 0.02 after CI run 51722421333. See #416."
+  expected:
+    w16a16:
+      throughput_fps: 673.1
+    w8a8:
+      throughput_fps: 918.0
