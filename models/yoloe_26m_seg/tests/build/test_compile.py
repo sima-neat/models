@@ -26,6 +26,7 @@ from onnx.reference import ReferenceEvaluator
 OPSET = onnx_opset_version()
 FLOAT = onnx.TensorProto.FLOAT
 MIXED, BF16 = "w16a16_w8a8_mixed", "w16a16"
+ENCODERS = ("text_encoder", "visual_prompt_encoder")
 
 
 def _source_detector(surgery, seed=0):
@@ -147,6 +148,94 @@ def _source_detector(surgery, seed=0):
     return model
 
 
+def _source_visual(surgery, seed=2):
+    """A visual prompt encoder shaped like the exported get_visual_pe at SAVPE: the prompt features cv4 and the
+    embedding features cv3 on the pooled image, the reshape chains of upstream's batch of prompts, the mask
+    convolution cv5, cv6's attention maps, then a stand-in for upstream's pooling ending in its normalization."""
+    rng = np.random.default_rng(seed)
+    nodes, initializers = [], []
+
+    def constant(name, value):
+        initializers.append(numpy_helper.from_array(np.asarray(value), name))
+        return name
+
+    def conv(name, inputs, out_channels, in_channels, kernel=1):
+        weight = rng.normal(size=(out_channels, in_channels, kernel, kernel)).astype(np.float32) / in_channels
+        nodes.append(
+            helper.make_node(
+                "Conv",
+                [
+                    inputs,
+                    constant(f"{name}.weight", weight),
+                    constant(f"{name}.bias", np.zeros(out_channels, np.float32)),
+                ],
+                [f"{name}_output_0"],
+                name=name,
+                pads=[kernel // 2] * 4,
+            )
+        )
+        return f"{name}_output_0"
+
+    groups, grid = surgery.SAVPE_GROUPS, surgery.MASK_GRID
+    nodes.append(helper.make_node("AveragePool", ["images"], ["/pooled"], kernel_shape=[8, 8], strides=[8, 8]))
+    prompt = conv("/savpe/cv4/Conv", "/pooled", groups, 3)
+    features = conv("/savpe/cv3/Conv", "/pooled", surgery.EMBEDDING, 3)
+    nodes += [
+        helper.make_node(
+            "Reshape", [prompt, constant("q5", [1, 1, groups, grid, grid])], ["/q1"], name="/savpe/Reshape_1"
+        ),
+        helper.make_node("Expand", ["/q1", constant("q5e", [1, 1, groups, grid, grid])], ["/q2"], name="/savpe/Expand"),
+        helper.make_node("Reshape", ["/q2", constant("q4", [1, groups, grid, grid])], ["/q3"], name="/savpe/Reshape_2"),
+        helper.make_node(
+            "Reshape", ["region_mask", constant("m5", [1, 1, 1, grid, grid])], ["/m1"], name="/savpe/Reshape_3"
+        ),
+        helper.make_node("Reshape", ["/m1", constant("m4", [1, 1, grid, grid])], ["/m2"], name="/savpe/Reshape_4"),
+    ]
+    masked = conv("/savpe/cv5/Conv", "/m2", groups, 1, kernel=3)
+    nodes.append(
+        helper.make_node("Concat", ["/q3", masked], ["/savpe/Concat_2_output_0"], name="/savpe/Concat_2", axis=1)
+    )
+    hidden = conv("/savpe/cv6/cv6.0/conv/Conv", "/savpe/Concat_2_output_0", groups, 2 * groups, kernel=3)
+    attention = conv("/savpe/cv6/cv6.1/Conv", hidden, groups, groups, kernel=3)
+    assert attention == surgery.SAVPE_ATTENTION and features == surgery.SAVPE_FEATURES
+    # A stand-in for upstream's masked softmax pooling of the one prompt, which the rewrite replaces; only its
+    # normalization is read.
+    nodes += [
+        helper.make_node("ReduceMean", [features], ["/mean"], axes=[2, 3], keepdims=0),
+        helper.make_node("ReduceMean", [attention], ["/attention_mean"], axes=[1, 2, 3], keepdims=0),
+        helper.make_node("Add", ["/mean", "/attention_mean"], ["/sum"]),
+        helper.make_node("Reshape", ["/sum", constant("prompts", [1, 1, surgery.EMBEDDING])], ["/pooled_features"]),
+        helper.make_node("ReduceL2", ["/pooled_features"], ["/norm"], axes=[-1], keepdims=1, name="/savpe/ReduceL2"),
+        helper.make_node("Clip", ["/norm", constant("eps", np.float32(1e-12)), ""], ["/clip"], name="/savpe/Clip"),
+        helper.make_node("Div", ["/pooled_features", "/clip"], ["class_embedding"], name="/savpe/Div"),
+    ]
+    model = helper.make_model(
+        helper.make_graph(
+            nodes,
+            "visual_prompt_encoder",
+            [helper.make_tensor_value_info(n, FLOAT, shape) for n, shape in surgery.SOURCE_VISUAL_INPUTS.items()],
+            [helper.make_tensor_value_info(n, FLOAT, shape) for n, shape in surgery.SOURCE_VISUAL_OUTPUTS.items()],
+            initializers,
+        ),
+        opset_imports=[helper.make_opsetid("", OPSET)],
+        ir_version=10,
+    )
+    onnx.checker.check_model(model)
+    return model
+
+
+def _savpe(attention, features, mask, groups):
+    """Upstream SAVPE's pooling in NumPy: per group, a softmax over the region's cells of the group's attention map
+    weights the group's features; the pooled embedding is L2-normalized."""
+    cells = mask.reshape(-1) > 0
+    scores = attention.reshape(groups, -1)[:, cells]
+    weights = np.exp(scores - scores.max(axis=1, keepdims=True))
+    weights /= weights.sum(axis=1, keepdims=True)
+    grouped = features.reshape(groups, features.shape[1] // groups, -1)[:, :, cells]
+    pooled = np.einsum("gn,gcn->gc", weights, grouped).reshape(-1)
+    return pooled / np.linalg.norm(pooled)
+
+
 @pytest.fixture
 def surgery(load_script):
     return load_script("surgery")
@@ -193,6 +282,45 @@ def test_cut_keeps_the_heads_and_masks_every_unused_slot(surgery, prepared_detec
     np.testing.assert_array_equal(actual["mask_proto"], expected[surgery.PROTO_HEAD])
     # Upstream's decode is gone.
     assert "/decode" not in {node.name for node in prepared_detector.graph.node}
+
+
+def test_visual_prompt_encoder_pools_each_group_over_the_region_only(surgery):
+    """The 4-D rewrite computes SAVPE's masked softmax pooling with finite scores outside the region: cells there
+    get no weight, however their attention scores."""
+    source = _source_visual(surgery)
+    rng = np.random.default_rng(3)
+    images = rng.random(surgery.SOURCE_VISUAL_INPUTS["images"], dtype=np.float32)
+    mask = np.zeros(surgery.SOURCE_VISUAL_INPUTS["region_mask"], np.float32)
+    mask[0, 0, 30:41, 12:17] = 1
+    probe = onnx.ModelProto()
+    probe.CopyFrom(source)
+    del probe.graph.output[:]
+    probe.graph.output.extend(
+        helper.make_tensor_value_info(name, FLOAT, None) for name in (surgery.SAVPE_ATTENTION, surgery.SAVPE_FEATURES)
+    )
+    attention, features = ReferenceEvaluator(probe).run(None, {"images": images, "region_mask": mask})
+
+    prepared = surgery.four_d_visual_prompt_encoder(source)
+    (embedding,) = ReferenceEvaluator(prepared).run(None, {"images": images, "region_mask": mask})
+
+    assert [value.name for value in prepared.graph.input] == list(surgery.VISUAL_INPUTS)
+    assert [value.name for value in prepared.graph.output] == list(surgery.VISUAL_OUTPUTS)
+    assert list(embedding.shape) == surgery.VISUAL_OUTPUTS["class_embedding"]
+    expected = _savpe(attention, features, mask, surgery.SAVPE_GROUPS)
+    np.testing.assert_allclose(embedding.reshape(-1), expected, rtol=0, atol=1e-5)
+    # The rewrite reads the mask and the prompt features directly: one prompt keeps the upstream reshapes' shapes.
+    operations = {node.op_type for node in prepared.graph.node}
+    assert not operations & {"Reshape", "Expand", "Not", "Cast", "MatMul"} and surgery.REGION_MASK > -1e5
+
+
+def test_visual_prompt_encoder_rewrite_rejects_a_graph_without_savpe(surgery):
+    model = _source_visual(surgery)
+    for node in model.graph.node:
+        node.output[:] = [value + "_renamed" if value == surgery.SAVPE_FEATURES else value for value in node.output]
+        node.input[:] = [value + "_renamed" if value == surgery.SAVPE_FEATURES else value for value in node.input]
+
+    with pytest.raises(ValueError, match="Unsupported YOLOE-26 graph"):
+        surgery.four_d_visual_prompt_encoder(model)
 
 
 def test_masked_logit_is_exact_in_bf16(surgery):
@@ -281,6 +409,7 @@ def afe_defines(load_script, monkeypatch):
 def test_each_component_of_each_profile_has_its_quantization(load_script, afe_defines, profile_id):
     quantize = load_script("quantize")
     text = quantize.component_parameters(quantize.MODEL_DIR, profile_id, "text_encoder")
+    visual = quantize.component_parameters(quantize.MODEL_DIR, profile_id, "visual_prompt_encoder")
     detector = quantize.component_parameters(quantize.MODEL_DIR, profile_id, "detector")
     bf16 = {
         "activation_quantization_scheme": "bfloat16",
@@ -288,8 +417,10 @@ def test_each_component_of_each_profile_has_its_quantization(load_script, afe_de
         "calibration_method": "skip",
     }
 
-    # The text encoder is BF16 in every profile: INT8 activations destroy MobileCLIP2's text features.
-    assert quantize.quantization_config(text) == bf16
+    # Both encoders are BF16 in every profile: INT8 activations destroy MobileCLIP2's text features, and an earlier INT8
+    # visual prompt encoder (Model Compiler 3.0.0) gave cosine 0 to the float embedding, likely because the finite
+    # score outside an example region sets its softmax's INT8 range.
+    assert quantize.quantization_config(text) == quantize.quantization_config(visual) == bf16
     if profile_id == BF16:
         assert quantize.quantization_config(detector) == bf16
     else:
@@ -366,20 +497,25 @@ def test_a_profile_without_regions_compiles_the_unmarked_detector(load_script, p
 
 
 @pytest.mark.parametrize(
-    "profile,text,parameters",
+    "profile,encoder,parameters",
     [
         (MIXED, {}, {"precision": "w8a8", "bf16_regions": ["box_conv"] * 2}),
         (MIXED, {}, {"precision": "w16a16", "bf16_regions": ["box_conv"]}),
         (MIXED, {}, {"precision": "w8a8"}),
         ("w16a16_w8a8", {}, {"precision": "w8a8", "bf16_regions": ["box_conv"]}),
-        (MIXED, {"bf16_regions": ["box_conv"]}, {"precision": "w8a8", "bf16_regions": ["box_conv"]}),
+        (MIXED, {"text_encoder": ["box_conv"]}, {"precision": "w8a8", "bf16_regions": ["box_conv"]}),
+        (MIXED, {"visual_prompt_encoder": ["box_conv"]}, {"precision": "w8a8", "bf16_regions": ["box_conv"]}),
     ],
 )
 def test_bf16_regions_reject_incompatible_precision_or_profile(
-    load_script, monkeypatch, prepared_detector, profile, text, parameters
+    load_script, monkeypatch, prepared_detector, profile, encoder, parameters
 ):
+    """Only a W8A8 detector of a mixed profile declares BF16 regions, and no encoder does."""
     quantize = load_script("quantize")
-    declared = {"text_encoder": text, "detector": parameters}
+    declared = {
+        **{component: {"bf16_regions": encoder[component]} if component in encoder else {} for component in ENCODERS},
+        "detector": parameters,
+    }
     monkeypatch.setattr(quantize, "component_parameters", lambda model_dir, profile_id, component: declared[component])
 
     with pytest.raises(ValueError):
@@ -520,8 +656,9 @@ def _converted(tmp_path, compiler, surgery, prepared_detector, text_graph=None):
     converted = {
         name: directory / f"sha256_{index}" for index, name in enumerate(conversion_outputs(compiler.MODEL_DIR))
     }
-    text, detector, tokenizer, table = converted.values()
+    text, visual, detector, tokenizer, table = converted.values()
     onnx.save(text_graph or _text_graph(surgery), text)
+    onnx.save(surgery.four_d_visual_prompt_encoder(_source_visual(surgery)), visual)
     onnx.save(prepared_detector, detector)
     tokenizer.write_text("{}")
     with table.open("wb") as stream:
@@ -565,6 +702,8 @@ def test_interfaces_follow_the_prepared_float32_graphs(load_script):
     helpers = load_script("utils.compile_helpers")
     assert helpers.INTERFACES["text_encoder"]["input_bytes"] == {"token_embeddings": 157696, "eos_selector": 308}
     assert helpers.INTERFACES["text_encoder"]["output_bytes"] == [2048]
+    assert helpers.INTERFACES["visual_prompt_encoder"]["input_bytes"] == {"images": 4915200, "region_mask": 25600}
+    assert helpers.INTERFACES["visual_prompt_encoder"]["output_bytes"] == [2048]
     assert helpers.INTERFACES["detector"]["input_bytes"] == {
         "images": 4915200,
         "text_embeddings": 163840,
@@ -609,7 +748,7 @@ def test_compile_recipe_records_both_graphs_archives_and_prompt_assets(
         load_script("surgery"),
     )
     converted = _converted(tmp_path, compiler, surgery, prepared_detector)
-    text_graph, detector_graph, *_ = converted.values()
+    text_graph, visual_graph, detector_graph, *_ = converted.values()
     published = detector_graph.read_bytes()
     imported, quantized, calibrated, compiled = [], {}, [], {}
 
@@ -658,38 +797,47 @@ def test_compile_recipe_records_both_graphs_archives_and_prompt_assets(
         model_id=compiler.MODEL_ID,
         build_profile_id=MIXED,
         compile_invocation_id=MIXED,
-        component_ids=["text_encoder", "detector"],
+        component_ids=["text_encoder", "visual_prompt_encoder", "detector"],
     )
     marked = quantize.apply_mixed_precision(prepared_detector, MIXED)
     graph_hashes = {
         "text_encoder": hashlib.sha256(text_graph.read_bytes()).hexdigest(),
+        "visual_prompt_encoder": hashlib.sha256(visual_graph.read_bytes()).hexdigest(),
         "detector": hashlib.sha256(marked.SerializeToString()).hexdigest(),
     }
     assert result["derived_graphs"] == [
         {"component_id": component, "sha256": sha256} for component, sha256 in graph_hashes.items()
     ]
     # The detector compiles from its marked copy under its declared name; the converted detector stays as published.
-    assert imported == [("sha256_0", graph_hashes["text_encoder"]), ("detector.onnx", graph_hashes["detector"])]
+    assert imported == [
+        ("sha256_0", graph_hashes["text_encoder"]),
+        ("sha256_1", graph_hashes["visual_prompt_encoder"]),
+        ("detector.onnx", graph_hashes["detector"]),
+    ]
     assert detector_graph.read_bytes() == published
     ((checked_graph, checked_marks),) = checked
     assert checked_graph.name == "detector.onnx"
     assert checked_marks == helpers.annotated_precisions(marked)
     # Each MPK carries the model, profile and component; only the detector calibrates, with the encoded prompts.
-    text_name, detector_name = (
-        f"{compiler.MODEL_ID}_{MIXED}_{component}" for component in ("text_encoder", "detector")
+    text_name, visual_name, detector_name = (
+        f"{compiler.MODEL_ID}_{MIXED}_{component}"
+        for component in ("text_encoder", "visual_prompt_encoder", "detector")
     )
-    assert list(quantized) == [text_name, detector_name]
-    assert quantized[text_name]["calibration_data"] is None
+    assert list(quantized) == [text_name, visual_name, detector_name]
+    assert quantized[text_name]["calibration_data"] is None and quantized[visual_name]["calibration_data"] is None
+    assert quantized[visual_name]["quantization_config"]["activation_quantization_scheme"] == "bfloat16"
     assert quantized[detector_name]["calibration_data"] == [
         {("input", "images"): "first", ("input", "prompt_mask"): "mask"},
         {("input", "images"): "second", ("input", "prompt_mask"): "mask"},
     ]
     assert calibrated == [(tmp_path / "calibration.tgz", 20, "prompt vectors")]
     assert compiled["text_encoder"]["layer_norm_use_fp32_intermediates"] is True
+    assert "layer_norm_use_fp32_intermediates" not in compiled["visual_prompt_encoder"]
     assert "layer_norm_use_fp32_intermediates" not in compiled["detector"]
     recorded = json.loads(manifest.read_text())
     assert [item["mpk_path"] for item in recorded["outputs"]] == [
         f"text_encoder/{text_name}_mpk.tar.gz",
+        f"visual_prompt_encoder/{visual_name}_mpk.tar.gz",
         f"detector/{detector_name}_mpk.tar.gz",
     ]
     # The tokenizer and the token table ship beside the archives under their declared names.
@@ -699,7 +847,7 @@ def test_compile_recipe_records_both_graphs_archives_and_prompt_assets(
     ]
 
 
-def test_bf16_profile_compiles_both_components_unmarked_without_calibration(
+def test_bf16_profile_compiles_every_component_unmarked_without_calibration(
     tmp_path, load_script, monkeypatch, afe_defines, prepared_detector
 ):
     compiler, helpers, surgery = load_script("compile"), load_script("utils.compile_helpers"), load_script("surgery")
@@ -725,7 +873,11 @@ def test_bf16_profile_compiles_both_components_unmarked_without_calibration(
 
     compiler.compile_model(converted, tmp_path / "build", BF16)
 
-    assert quantized == [(converted["text_encoder.onnx"], None), (converted["detector.onnx"], None)]
+    assert quantized == [
+        (converted["text_encoder.onnx"], None),
+        (converted["visual_prompt_encoder.onnx"], None),
+        (converted["detector.onnx"], None),
+    ]
 
 
 def test_compile_rejects_parameters_that_do_not_describe_the_converted_graphs(tmp_path, load_script, prepared_detector):
@@ -733,6 +885,23 @@ def test_compile_rejects_parameters_that_do_not_describe_the_converted_graphs(tm
     converted = _converted(tmp_path, compiler, surgery, prepared_detector, _text_graph(surgery, tokens=16))
 
     with pytest.raises(ValueError, match="text_encoder context_tokens 77, graph 16"):
+        compiler.compile_model(converted, tmp_path / "build", BF16)
+    assert not (tmp_path / "build").exists()
+
+
+@pytest.mark.parametrize("encoder", ENCODERS)
+def test_compile_rejects_an_encoder_off_bf16(tmp_path, load_script, monkeypatch, prepared_detector, encoder):
+    compiler, helpers, surgery = load_script("compile"), load_script("utils.compile_helpers"), load_script("surgery")
+    converted = _converted(tmp_path, compiler, surgery, prepared_detector)
+    declared = helpers.component_parameters
+
+    def parameters(model_dir, profile_id, component):
+        found = declared(model_dir, profile_id, component)
+        return {**found, "precision": "w8a8"} if component == encoder else found
+
+    monkeypatch.setattr(helpers, "component_parameters", parameters)
+
+    with pytest.raises(ValueError, match=f"{encoder} compiles BF16"):
         compiler.compile_model(converted, tmp_path / "build", BF16)
     assert not (tmp_path / "build").exists()
 
@@ -800,6 +969,7 @@ def test_compiled_components_are_entirely_on_mla(compiled: Path, load_script):
         processors[component] = [str(plugin.get("processor", "")).upper() for plugin in manifest["plugins"]]
     assert names == {
         "text_encoder": ["token_embeddings", "eos_selector"],
+        "visual_prompt_encoder": ["images", "region_mask"],
         "detector": ["images", "text_embeddings", "prompt_mask"],
     }
     for component, stages in processors.items():

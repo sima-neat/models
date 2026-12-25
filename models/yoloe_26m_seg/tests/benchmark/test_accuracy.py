@@ -18,6 +18,8 @@ from model_registry.model_tests import measured_shortfalls
 
 # The input shapes PyNeat reports for the compiled components, batch included.
 TEXT_INPUTS = {"token_embeddings": (1, 1, 77, 512), "eos_selector": (1, 1, 77, 1)}
+# Listed out of calling order too.
+VISUAL_INPUTS = {"region_mask": (1, 80, 80, 1), "images": (1, 640, 640, 3)}
 # Listed out of alphabetical and calling order, so a test sees the MPK order decide the tensor order.
 DETECTOR_INPUTS = {"prompt_mask": (1, 80), "images": (1, 640, 640, 3), "text_embeddings": (1, 80, 512)}
 END_OF_TEXT = 49407
@@ -59,7 +61,7 @@ def _archive(path: Path, inputs: dict[str, tuple[int, ...]]) -> Path:
 
 @pytest.fixture
 def package(model_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
-    """An extracted download: both MPK archives under their package names, with prompt_assets beside them."""
+    """An extracted download: the three MPK archives under their package names, with prompt_assets beside them."""
     assets = tmp_path / "package/prompt_assets"
     assets.mkdir(parents=True)
     # Sparse on disk: the real loader reads a full-size table without 96 MiB of fixture values.
@@ -76,6 +78,7 @@ def package(model_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     return SimpleNamespace(
         root=tmp_path / "package",
         text_encoder=_archive(tmp_path / f"package/{build}_text_encoder_mpk.tar.gz", TEXT_INPUTS),
+        visual_prompt_encoder=_archive(tmp_path / f"package/{build}_visual_prompt_encoder_mpk.tar.gz", VISUAL_INPUTS),
         detector=_archive(tmp_path / f"package/{build}_detector_mpk.tar.gz", DETECTOR_INPUTS),
     )
 
@@ -98,12 +101,14 @@ def _masks(count: int) -> np.ndarray:
 
 @pytest.fixture
 def pyneat(monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]) -> MagicMock:
-    """PyNeat stand-in: the text encoder returns a one-hot vector per first word; the detector returns the boxes a test
-    sets in `detections` (with `masks`, or left-half masks), or, when it is None, one box per frame scored by the
-    frame's center pixel."""
+    """PyNeat stand-in: the text encoder returns a one-hot vector per first word, the visual prompt encoder one at
+    the number of marked cells; the detector returns the boxes a test sets in `detections` (with `masks`, or left-half
+    masks), or, when it is None, one box per frame scored by the frame's center pixel."""
     module = MagicMock()
     module.detections = None
     module.masks = None
+    # The latest model of each component, by component ID.
+    module.components = {}
     module.Tensor.from_numpy.side_effect = lambda value, **kwargs: value
 
     def encode_text(tensors: list[np.ndarray], timeout_ms: int) -> list[_Output]:
@@ -120,15 +125,24 @@ def pyneat(monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleT
         masks = _masks(len(boxes)) if module.masks is None else module.masks
         return [SimpleNamespace(boxes=_Output(boxes), masks=_Output(masks))]
 
+    def encode_region(tensors: list[np.ndarray], timeout_ms: int) -> list[_Output]:
+        vector = np.zeros(512, np.float32)
+        vector[int(tensors[list(VISUAL_INPUTS).index("region_mask")].sum()) % 512] = 1
+        return [_Output(vector)]
+
     module.decode_segmentation.side_effect = decode_segmentation
 
     def model(path: str, options: Any) -> MagicMock:
         component = MagicMock(options=options)
-        inputs = TEXT_INPUTS if "text_encoder" in path else DETECTOR_INPUTS
+        role = next(role for role in ("text_encoder", "visual_prompt_encoder", "detector") if role in path)
+        inputs = {"text_encoder": TEXT_INPUTS, "visual_prompt_encoder": VISUAL_INPUTS}.get(role, DETECTOR_INPUTS)
         component.input_specs.return_value = [SimpleNamespace(shape=shape) for shape in inputs.values()]
+        module.components[role] = component
         runner = component.build.return_value
-        if "text_encoder" in path:
+        if role == "text_encoder":
             runner.run.side_effect = encode_text
+        elif role == "visual_prompt_encoder":
+            runner.run.side_effect = encode_region
         else:
             runner.run.side_effect = lambda tensors, timeout_ms: tensors
             # A FIFO queue: pull returns the oldest pushed frame's outputs, or None like Core when none is left.
@@ -188,6 +202,46 @@ def test_encode_prompts_prepares_names_once_in_order(inference, package, model_d
     assert np.flatnonzero(selector).tolist() == [2]
 
 
+def test_encode_prompts_mixes_names_and_example_regions_in_slot_order(inference, package, model_dir) -> None:
+    """Each example region runs the visual prompt encoder on its image's letterbox and region mask, in MPK input
+    order, and its class embedding fills its slot as a name's does."""
+    pytest.importorskip("cv2")
+    model_class = _detector_class(inference, model_dir)
+    # A 1280x720 frame: 640x360 in the letterbox, 140 rows below its top. Columns 10 to 29 and rows 18 to 32.
+    example = inference.VisualPrompt("this dog", _frame(7, 720, 1280), (160, 0, 480, 240))
+
+    with model_class(package.root) as model:
+        prepared = model.encode_prompts(["person", example, "bus"])
+
+    assert prepared.names == ("person", "this dog", "bus")
+    np.testing.assert_array_equal(prepared.mask, [1, 1, 1] + [0] * 77)
+    assert prepared.vectors[1, (20 * 15) % 512] == 1 and prepared.vectors[1].sum() == 1
+    region, image = model.visual_prompt_encoder.build.return_value.run.call_args.args[0]
+    assert (region.shape, image.shape) == ((1, 80, 80, 1), (1, 640, 640, 3))
+    np.testing.assert_array_equal(region[0, :, :, 0], model_class.region_mask(np.array(example.box), (1280, 720))[0, 0])
+    np.testing.assert_array_equal(image[0], model_class.prepare_image(example.image)[0])
+    model.visual_prompt_encoder.build.return_value.close.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "example",
+    [
+        lambda inference, frame: inference.VisualPrompt("empty", frame, (10, 10, 10, 20)),
+        lambda inference, frame: inference.VisualPrompt("gray", frame[:, :, 0], (0, 0, 9, 9)),
+        lambda inference, frame: inference.VisualPrompt(" ", frame, (0, 0, 9, 9)),
+    ],
+    ids=["no-area", "not-rgb", "no-name"],
+)
+def test_invalid_example_regions_are_rejected_before_encoding(inference, package, model_dir, example) -> None:
+    pytest.importorskip("cv2")
+    with _detector_class(inference, model_dir)(package.root) as model:
+        with pytest.raises(ValueError):
+            model.encode_prompts(["dog", example(inference, _frame(3))])
+
+    model.text_encoder.build.assert_not_called()
+    model.visual_prompt_encoder.build.assert_not_called()
+
+
 def test_long_prompt_is_rejected_with_the_limit(inference, package, model_dir) -> None:
     """A prompt of 78 tokens, one more than the context, fails before the text encoder runs."""
     # The start and end-of-text tokens and 76 words.
@@ -228,6 +282,7 @@ def test_no_prompts_skip_the_detector(inference, package, model_dir) -> None:
     assert segmentations.boxes.shape == (0, 6) and segmentations.boxes.dtype == np.float32
     assert segmentations.masks == ()
     model.text_encoder.build.assert_not_called()
+    model.visual_prompt_encoder.build.assert_not_called()
     model.detector.build.assert_not_called()
 
 
@@ -347,6 +402,23 @@ def test_cli_prints_named_detections_with_default_settings(inference, package, t
     # The 640x480 frame's box covers columns 100-299 and rows 120-319 of it; its mask, the left half of the
     # letterbox, covers columns 100-299 there.
     assert line.split()[-1] == f"mask_pixels={200 * 200}"
+
+
+def test_cli_finds_named_example_regions_after_the_names(inference, package, pyneat, tmp_path, capsys) -> None:
+    cv2 = pytest.importorskip("cv2")
+    image = tmp_path / "a.png"
+    assert cv2.imwrite(str(image), _frame(20))
+    examples = '[{"name": "this cup", "box": [0, 0, 64, 64]}]'
+    args = ["--model-package-dir", str(package.root), "--prompts", '["cat"]', "--examples", examples]
+
+    assert inference.main([*args, "--input", str(image)]) == 0
+    # The example region of the input image is encoded once, after the name.
+    assert pyneat.components["visual_prompt_encoder"].build.return_value.run.call_count == 1
+    assert capsys.readouterr().out.startswith("class=0 name=cat")
+
+    with pytest.raises(SystemExit) as nothing_to_find:
+        inference.main(["--model-package-dir", str(package.root), "--input", str(image)])
+    assert nothing_to_find.value.code != 0
 
 
 @pytest.fixture
@@ -473,7 +545,11 @@ def test_accuracy_scores_masks_and_boxes_with_sparse_category_ids(
     pyneat.decode_segmentation.side_effect = decode_segmentation
     pyneat.__version__ = "test"
     output = tmp_path / "report"
-    args = ["--mpk", f"text_encoder={package.text_encoder}", "--mpk", f"detector={package.detector}"]
+    args = [
+        *("--mpk", f"text_encoder={package.text_encoder}"),
+        *("--mpk", f"visual_prompt_encoder={package.visual_prompt_encoder}"),
+        *("--mpk", f"detector={package.detector}"),
+    ]
 
     assert accuracy.main([*args, "--dataset", f"coco-2017-val={tmp_path / 'coco'}", "--output", str(output)]) == 0
 
