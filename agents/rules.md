@@ -88,7 +88,8 @@ a hashed file changes its fingerprint. A later run may have to rebuild the remai
 - A code owner in `.github/CODEOWNERS` approves a pull request that reruns models it is not
   about. Until then, cancel the branch's **Vulcan Model Orchestrator** run after each push with
   `gh run cancel <run-id>`, and start it with `gh run rerun <run-id>` after the approval.
-- The pull request description states the same on the `Reruns` line under `Risk`.
+- The pull request description states the same in the top `CAUTION` banner (or under `Impact and
+  infra` in `## Verification` when only the pull request's own model reruns).
 
 ## Rules no check catches
 

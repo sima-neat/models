@@ -1,11 +1,19 @@
 # Drawing a pull request flowgraph
 
-Every pull request draws a flowgraph in its `## Flow` section, as
+Every non-trivial pull request draws a flowgraph in its `## Flow` section, as
 [`models-write-pr-description`](../skills/models-write-pr-description/SKILL.md) says, and a review
 compares it with the changed files. A model pull request answers: "How does an input become a
 result in `<model_id>`?" at the altitude of `pipeline` in `model.yaml`, never the operators inside
 a component. A shared tooling, CI, or browser pull request answers: "How do the changed scripts,
 workflows, tests, and consumers connect?".
+
+## Contents
+
+- [Format](#format)
+- [Model flowgraphs](#model-flowgraphs)
+- [Shared tooling, CI, and browser flowgraphs](#shared-tooling-ci-and-browser-flowgraphs)
+- [Text layout (optional alternative)](#text-layout-optional-alternative)
+- [Examples](#examples)
 
 ## Format
 
@@ -22,6 +30,10 @@ Mermaid rules for pull requests:
 - Keep labels concise and avoid HTML tags inside labels.
 - Mark changed parts with `(new)`, `(changed)`, or `(removed)` on the node or edge label.
 
+Under any graph (Mermaid or text), write one line per part or path worth the reviewer's attention,
+using the graph's names. For a model graph, include a line stating which steps timing covers and
+which CPU steps it leaves out.
+
 ## Model flowgraphs
 
 - One box per model component, named by its ID in `compilation.components`, or `model` for a
@@ -36,9 +48,6 @@ Mermaid rules for pull requests:
   `proposals: 300×4` or `640×640×3 RGB, 0 to 1`. Names and shapes come from `model.yaml` and
   the README's Inputs, Between the components, and Outputs sections. Leave out a shape that
   neither states. Write a shape as `H×W×C` or `rows×values`, in the README's order.
-- Draw a boundary, `╭┄╮ ┆ ╰┄╯`, labelled `MLA`, around the compiled components. The input, host
-  steps, the Neat decoder, and the result sit outside it, so a host step between two
-  components splits the boundary in two.
 - A tensor that passes from one component to a later one without a host step gets its own line
   beside the host step, such as RF-DETR's `backbone_features`.
 - Put a change marker after a box name or an arrow label: `(new)`, `(changed)`, or `(removed)`.
@@ -61,14 +70,14 @@ folder, draw the end-to-end path the change introduces or rewires:
 
 - Put the graph in a fenced `text` code block, at most 100 columns wide, running top to bottom
   from the input.
+- Draw a boundary, `╭┄╮ ┆ ╰┄╯`, labelled `MLA`, around the compiled components. The input, host
+  steps, the Neat decoder, and the result sit outside it, so a host step between two
+  components splits the boundary in two.
 - Boxes use `┌ ┐ └ ┘ ─ │`, lines use `─ │`, joins use `┬ ┴ ├ ┤ ┼`, and arrowheads `► ◄ ▼ ▲`
   touch the box they point into. Use spaces only, no tabs, emoji, or ASCII `+-|` boxes.
 - Draw a graph of more than four boxes with a short script that places boxes by row and column.
   The graph is done when every line of each box has the same width and no line passes 100
   columns.
-
-Under the graph, write one line per part or path worth the reviewer's attention, using the
-graph's names.
 
 ## Examples
 
@@ -84,16 +93,17 @@ flowchart TD
   dec -->|"boxes, classes, scores"| out["Boxes and class scores"]
 ```
 
+- Timing runs from the 720p frame through `BoxDecode YoloV26`.
+
 A shared tooling and CI change in Mermaid:
 
 ```mermaid
 flowchart LR
-  pr["PR diff"] --> verify["scripts/verify.py browser (new)"]
-  verify --> portal["Portal build + preview"]
-  portal --> checks["portal-checks.mjs (new)"]
-  portal --> cli["test_sima_cli.py (new)"]
-  push["Branch push"] --> orch["Orchestrator jobs"]
-  orch --> gate["Build results job (new)"]
+  diff["PR diff"] -->|"changed paths"| verify["scripts/verify.py browser (new)"]
+  verify -->|"portal build"| checks["portal-checks.mjs (new)"]
+  preview["preview.py (changed)"] -->|"customer HTTP fixture"| cli["test_sima_cli.py (new)"]
+  push["Branch push"] -->|"plan, compile, benchmark"| orch["Orchestrator jobs"]
+  orch -->|"job results"| gate["Build results job (new)"]
 ```
 
 [`models/yolo26n`](../../models/yolo26n) in text format:

@@ -44,7 +44,7 @@ with `sima-`, because Claude Code lets a personal skill of the same name hide a 
 | start a change, or check whether it is ready for review | [agents/references/verification.md](agents/references/verification.md) |
 | write or review Python | [Coding style](agents/coding-style.md) and the applicable script or test guides in [Skills](#skills) |
 | decide which model script or helper owns a step, or which stage its edit reruns | [Model scripts](agents/references/architecture.md#model-scripts) |
-| draw or review a model's flowgraph | [agents/references/flowgraph.md](agents/references/flowgraph.md) |
+| draw or review a pull request's flowgraph | [agents/references/flowgraph.md](agents/references/flowgraph.md) |
 | write or review the text of a model README | [agents/references/writing-model-readmes.md](agents/references/writing-model-readmes.md) |
 | write or change a page under `docs/`, or check the wording of any text a person or agent reads | [agents/references/writing-docs.md](agents/references/writing-docs.md) |
 | change shared tooling under `tools/` | [agents/references/architecture.md](agents/references/architecture.md) |

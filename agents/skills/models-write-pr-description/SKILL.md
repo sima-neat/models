@@ -30,10 +30,10 @@ Read the guides that govern each part of the description before drafting:
   `Rule, skill, and knowledge updates:` line.
 - [`writing-docs.md` "Language"](../../references/writing-docs.md#language) for plain English.
 
-## Top banners (always first, always same color)
+## Top banners
 
 Open every pull request description with GitHub's native colored alert banners in this exact
-order:
+position and color order:
 
 1. **Red `> [!CAUTION]` (`**High risk**`):** include whenever the change touches infrastructure
    (`tools/`, `scripts/`, `.github/`, `schemas/`, `artifact-browser/`, `website/`, or `deps/`),
@@ -78,20 +78,20 @@ order:
 
 The description is done when:
 
-- The top banner accurately signals high risk (including any infrastructure edit, unrelated
-  rerun, or `develop` to `main` blocker), architecture review need, or routine no-risk status.
-- `## Executive summary` fits in 3 to 4 short bullets and `## Flow` shows the changed path.
+- The top banner follows [Top banners](#top-banners).
+- `## Executive summary` fits in 3 to 4 short bullets and `## Flow` shows the changed path with
+  its timing note on model pull requests.
 - Every declared build profile has its own status across venues (published CI, fresh local
   DevKit, saved-report replay, and host tests), with spot checks distinguished from full
   per-build qualification.
 - Model pull requests include the GPU `Reference Accuracy` CI run link (when an ONNX baseline
   was measured) and a concise **Optimization** evaluation of MLA placement and benchmark results.
 - Any changed methodology, timing, measured deltas, effects on `expected` values and gates, and
-  earlier failures or skips are recorded separately and accurately.
-- Every item in `## Verification` has a concrete observation or explicit `N/A` / pending venue,
-  every skipped stage (`run_tests: false`) and missing proof appears under `## Not verified`, and
-  the closing `Rule, skill, and knowledge updates:` line names each lesson or states `none` with
-  the reason.
+  unresolved stage failures or skips are recorded separately and accurately.
+- Every item in `## Verification` has a concrete observation (`[x]`) or an explicit `N/A` or
+  pending venue (`[ ]`), every skipped stage (`run_tests: false`) and missing proof appears
+  under `## Not verified`, and the closing `Rule, skill, and knowledge updates:` line names each
+  lesson or states `none` with the reason.
 
 ## Model changes
 
@@ -118,6 +118,8 @@ The description is done when:
 <flowgraph drawn with agents/references/flowgraph.md, with (new)/(changed)/(removed) markers>
 ```
 
+- <Timing boundary note: which steps timing covers and which CPU steps it leaves out.>
+
 | Build | Compile | Performance | Accuracy | Reference | Compile time | Benchmark time | Runner |
 |---|---|---|---|---|---|---|---|
 | <profile> | passed | passed, 32.1 fps (+0.4%) | passed, coco_map 0.442 (-0.001) | 0.451 published, 0.447 FP32 | 41 min | 12 min + 38 min | expensive, spot |
@@ -128,7 +130,7 @@ Results from commit <sha>.
 ## Verification
 - [x] **Impact and infra** - <reruns, infrastructure untouched or listed above, develop to main check>
 - [x] **Host and CI tests** - <ruff, format, pytest, model-registry validate, and any skipped tests>
-- [x] **UI and README** - <pages/widths/themes inspected and what was seen, minimal UI, human-readable README, or N/A>
+- [x] **UI and README** - <pages/widths/themes inspected and what was seen, minimal UI, human-readable README (leave unchecked `[ ]` with N/A when no visitor-facing file changed)>
 - [x] **Code and references** - <coding-style.md, script/test reference guides, repo structure, graph topology>
 - [x] **Compile and optimization** - <compiled, verify-artifact, compile tests, MLA placement checked>
 - [x] **Benchmarks and FP32 baseline** - <DevKit performance/accuracy, GPU CI FP32 run link, results evaluated>
@@ -191,11 +193,11 @@ evidence:
   metric passes.
 - **Per-build venues, skips, and evidence gaps:** keep published CI rows, fresh local DevKit
   runs, saved-report replays, and host tests separate for every declared build. Distinguish
-  representative spot checks from full per-build qualification, and preserve earlier failures
-  and skips as separate evidence. Under `Not verified`, list every build or stage still
-  needing a DevKit or CI run, every stage with `run_tests: false`, and any missing proof.
-  Under `Tested locally`, report host checks (explaining any skipped tests) and saved-report
-  checks separately from fresh DevKit runs.
+  representative spot checks from full per-build qualification, and preserve unresolved stage
+  failures and skips as separate evidence (omit resolved scratch-commit debugging). Under
+  `## Not verified`, list every build or stage still needing a DevKit or CI run, every stage
+  with `run_tests: false`, and any missing proof. Under `## Verification`, keep host checks
+  (explaining any skipped tests) and saved-report replays separate from fresh DevKit runs.
 - **Accuracy scheduling:** for a change to how `accuracy.py` prepares or submits samples, say
   per model what runs ahead on CPU workers and at what depth, and whether predictions use a
   local `push`/`pull` loop or keep synchronous `infer()`, with the reason. Give each build one
@@ -231,9 +233,9 @@ its line.
 | Performance | the published `throughput_fps` in the model browser's developer view with the branch selected, plus each component's `throughput_fps` measured alone for a model of several components, or one value per component for `scope: components`. For a speech recognition model, the published `rtfx` with the step latency: `passed, RTFx 8.2, 61.5 ms per step` |
 | Accuracy | the published value of the first metric `datasets/<id>.yaml` requires for the model's task, on its first accuracy dataset, with the digits `tools/model_report/metrics.json` gives |
 | Benchmark time | the durations of the `Measure performance on DevKit` and `Measure accuracy on DevKit` steps of the build's `Benchmark on DevKit` job, as `<performance> + <accuracy>`. No registry run records them. The job's own duration adds the DevKit setup: tooling, the build's download from the registry, the dataset unpacked for the job, Core, and MoLE for a model it measures ([benchmark workflow](../../references/ci-flow.md#benchmark-workflow)). |
-| Reruns, the first line under `Risk` | [`rules.md` "Stages and fingerprints"](../../rules.md#stages-and-fingerprints) and [what a change reruns](../../../docs/adding-a-model.md#9-know-what-a-change-reruns), per model and build profile, with the input that causes each. Distinguish invalidated stage fingerprints (such as zero conversion or compile reruns for an inference-only change) from dispatched CI jobs. When a shared file reruns models the pull request is not about, the line opens with that: the file, the stages, and all models or how many ([`rules.md` "Before a push"](../../rules.md#before-a-push)). Name the [models the push plans](../../references/branch-catalogs.md#which-models-a-push-plans) and any builds that need a separate request. |
-| `sima-cli`, a line under `Risk` | for a change to a catalog field, a published run or report, or a package's files: the code in `sima_cli/models/` of [`sima-cli`](https://github.com/sima-neat/sima-cli) the author read, what the installed release and an older catalog do with the change, and the `sima-cli` pull request when one is needed ([`rules.md` "Publication and approval"](../../rules.md#publication-and-approval)) |
-| Tested locally | the checks and stages run before the push, separated by venue: host checks ([Ruff lint and formatting](../../../docs/local-development.md#check-python-formatting), `python -m pytest` with any skipped tests explained, `model-registry validate`, and browser or docs checks), compile, `verify-artifact`, compile tests, saved-report replays, and fresh DevKit performance and accuracy runs per build |
+| Reruns (`CAUTION` banner, or `Impact and infra` when routine) | [`rules.md` "Stages and fingerprints"](../../rules.md#stages-and-fingerprints) and [what a change reruns](../../../docs/adding-a-model.md#9-know-what-a-change-reruns), per model and build profile, with the input that causes each. Distinguish invalidated stage fingerprints (such as zero conversion or compile reruns for an inference-only change) from dispatched CI jobs. When a shared file reruns models the pull request is not about, open `Reruns` in the `CAUTION` banner with the file, the stages, and all models or how many ([`rules.md` "Before a push"](../../rules.md#before-a-push)). Name the [models the push plans](../../references/branch-catalogs.md#which-models-a-push-plans) and any builds that need a separate request. |
+| `sima-cli` (`CAUTION` banner or `Details`) | for a change to a catalog field, a published run or report, or a package's files: the code in `sima_cli/models/` of [`sima-cli`](https://github.com/sima-neat/sima-cli) the author read, what the installed release and an older catalog do with the change, and the `sima-cli` pull request when one is needed ([`rules.md` "Publication and approval"](../../rules.md#publication-and-approval)) |
+| Verification checklist | the seven unified checkboxes in `## Verification`, separating host checks ([Ruff lint and formatting](../../../docs/local-development.md#check-python-formatting), `python -m pytest` with any skipped tests explained, `model-registry validate`, and browser or docs checks), UI and README inspection, code and reference review, compile (`verify-artifact` and compile tests), saved-report replays, fresh DevKit performance and accuracy runs, and self-review |
 | Links | the pull request that published the conversion when that was a separate one, and the Dataset Registry change when the change adds data |
 
 The existing description is a claim to check, never a source. A value taken from it is checked
@@ -302,7 +304,7 @@ graph showing how the changed components connect:
 ## Verification
 - [x] **Impact and infra** - <reruns, infrastructure untouched or listed above, develop to main check>
 - [x] **Host and CI tests** - <ruff, format, pytest, sima-cli / portal smoke, and any skipped tests>
-- [x] **UI and README** - <pages/widths/themes inspected and what was seen, minimal UI, human-readable docs, or N/A>
+- [x] **UI and README** - <pages/widths/themes inspected and what was seen, minimal UI, human-readable docs (leave unchecked `[ ]` with N/A when no visitor-facing file changed)>
 - [x] **Code and references** - <coding-style.md, verification.md, repo test guides, repo structure>
 - [ ] **Compile and optimization** - N/A (no model recipe changed)
 - [ ] **Benchmarks and FP32 baseline** - N/A (no model recipe changed)
@@ -353,6 +355,8 @@ flowchart TD
   dec -->|"boxes, classes, scores"| out["Boxes and class scores"]
 ```
 
+- Timing runs from the 720p frame through `BoxDecode YoloV26`. Accuracy maps frame corners to COCO boxes outside the timed path.
+
 | Build | Compile | Performance | Accuracy | Reference | Compile time | Benchmark time | Runner |
 |---|---|---|---|---|---|---|---|
 | w8a8 | passed | passed, 966.4 fps (+0.2%) | passed, coco_map 0.383 (+0.002) | 0.409 FP32 baseline | 19 min | 6 min + 24 min | default, spot |
@@ -369,7 +373,7 @@ Results from commit 0123abc.
 - [ ] **UI and README** - N/A (no name, text, reference score, or browser code changed).
 - [x] **Code and references** - Checked `coding-style.md` and `compile.md`. Only `calibration_samples` changed.
 - [x] **Compile and optimization** - `w8a8` compiled, `verify-artifact` and compile tests passed, compile log confirms full MLA placement.
-- [x] **Benchmarks and FP32 baseline** - Fresh DevKit `w8a8` performance and accuracy passed against the existing GPU CI FP32 baseline (0.409).
+- [x] **Benchmarks and FP32 baseline** - Fresh DevKit `w8a8` performance and accuracy passed against GPU CI FP32 baseline 0.409 ([Reference Accuracy run](https://github.com/sima-neat/models/actions/runs/123456789)).
 - [x] **Self-review and lessons** - Fresh `models-review-pr` cleared, no new skill lesson needed.
 
 ## Not verified
@@ -379,6 +383,7 @@ No second DevKit was tested.
 <summary>Details: yolo26n recipe change</summary>
 
 - **Compile:** `w8a8` now calibrates on 20 `coco-2017-cal` images (was 10). `w8a16` and `w16a16` are unchanged.
+- **Accuracy:** COCO 2017 val, judged against existing GPU CI FP32 baseline 0.409 ([Reference Accuracy run](https://github.com/sima-neat/models/actions/runs/123456789)).
 
 </details>
 
@@ -397,17 +402,11 @@ Refs #<issue>
 
 ## Writing
 
-- **Risk and architecture come first, always in the same place and color.** Put red `> [!CAUTION]`
-  and amber `> [!WARNING]` banners at line 1 whenever high risk or architecture review applies,
-  or blue `> [!NOTE]` when neither applies. A change to a shared file that reruns unrelated
-  models opens `Reruns` inside `CAUTION` with the file, the stages, and how many models.
-- **Lead with why.** `## Executive summary` fits in 3 to 4 short bullets: why the change is
-  needed, what changed, and the key outcome.
-- **Show the flow visually.** Draw `## Flow` for every non-trivial change so the reviewer does
-  not reconstruct architecture from prose. Put provenance, full recipes, and file inventories
-  inside `<details>` so the visible page fits on one screen.
-- **Keep `## Verification` concrete and scannable.** Check `[x]` only with a short observation of
-  what was verified, and keep `## Not verified` strictly for unrun proof and its venue.
+- **Start with the banners and 3 to 4 summary bullets.** Apply [Top banners](#top-banners), then
+  open `## Executive summary` with why the change is needed, what changed, and the key outcome.
+- **Show the flow visually and collapse reference detail.** Draw `## Flow` for every non-trivial
+  change, keep `## Verification` concrete, and move provenance, full recipes, and file
+  inventories inside `<details>` so the visible page fits on one screen.
 - **A `What changed` line says what is different and why.** A reader who has not opened the
   diff knows from it what was added, changed, or removed, what was there before, and the
   reason. Naming the file and its topic is not enough:

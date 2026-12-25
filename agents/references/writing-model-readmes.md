@@ -121,18 +121,19 @@ For a model overview, open with task, use, result, and limits instead of archite
   a DINOv2 ViT-S backbone trained with synthetic pseudo-labels. Smaller sizes are faster than
   larger sizes." (Restates architecture and training, makes a generic size comparison, and omits
   what surprises the application.)
-- **Good:** "Depth Anything V2 Small estimates relative depth for every pixel in a single RGB
-  image, for obstacle avoidance, background separation, and 3D scene cues. It returns a single-channel
-  depth map matching the input aspect ratio. Values are relative disparity rather than metric
-  distance in meters."
+- **Good:** "Depth Anything V2 Small estimates how far away every pixel of an image is, from a
+  single camera and without a depth sensor, for obstacle avoidance, background separation, or 3D
+  effects. It returns a 518×686 depth map where larger values are closer. Values are relative
+  disparity with an unknown scale and offset, so your application aligns them to real distances
+  when it needs metric depth."
 
 For postprocessing, state each step so an application developer can implement it without guessing:
 
 - **Bad:** "Apply standard NMS across windows with 0.3 and rescale back to original coordinates."
   (Hides the score threshold, box format, and padding removal.)
-- **Good:** "Keep detections with score above 0.25, convert `(cx, cy, w, h)` from 640×640 input
-  pixels by subtracting the bottom-right letterbox pad and dividing by the resize scale, then run
-  class-aware NMS with IoU threshold 0.45."
+- **Good:** "Keep detections with score above 0.25, subtract the left and top letterbox pad from
+  `(cx, cy)`, divide coordinates and box size by the resize scale, clip to the image bounds, then
+  run class-aware NMS with IoU threshold 0.45."
 
 | Kind | README |
 |---|---|

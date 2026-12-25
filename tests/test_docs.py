@@ -417,15 +417,44 @@ def _missing_pull_request_fields(text: str) -> list[str]:
 def test_pull_request_guides_require_the_same_fields() -> None:
     skill = (ROOT / "agents/skills/models-write-pr-description/SKILL.md").read_text(encoding="utf-8")
     contributing = (ROOT / "docs/contributing.md").read_text(encoding="utf-8")
-    guides = {
+    templates = {
         "the model template": skill.partition("## Model changes")[2].partition("\n````\n")[0],
         "the shared tooling template": skill.partition("## Shared tooling or docs")[2].partition("\n````\n")[0],
         "the GitHub template": (ROOT / ".github/PULL_REQUEST_TEMPLATE.md").read_text(encoding="utf-8"),
+    }
+    guides = {
+        **templates,
         "docs/contributing.md": contributing.partition("## Pull request description")[2].partition("\n## ")[0],
     }
     missing = {guide: fields for guide, text in guides.items() if (fields := _missing_pull_request_fields(text))}
-
     assert not missing, f"every guide to a pull request description needs the same fields: {missing}"
+
+    # The templates keep GitHub alert banners, unified checkboxes, and collapsed details.
+    structural = []
+    for name, text in templates.items():
+        for marker in ("[!CAUTION]", "[!WARNING]", "[!NOTE]", "<details>"):
+            if marker not in text:
+                structural.append(f"{name}: missing {marker}")
+        if not re.search(r"^- \[[ x]\] \*\*Impact and infra\*\*", text, re.MULTILINE):
+            structural.append(f"{name}: missing unified Verification checkboxes")
+    if "**Optimization:**" not in templates["the model template"]:
+        structural.append("the model template: missing **Optimization:**")
+    # The GitHub template must never pre-claim safety before anyone checks.
+    github_uncommented = re.sub(r"<!--.*?-->", "", templates["the GitHub template"], flags=re.DOTALL)
+    if "No high risk" in github_uncommented:
+        structural.append("the GitHub template: must not pre-fill a 'No high risk' claim outside comments")
+    assert not structural, "\n".join(structural)
+
+
+def test_agent_guides_do_not_point_to_retired_pull_request_sections() -> None:
+    retired = re.compile(r"under `Risk`|`Tested locally`")
+    hits = [
+        f"{path.relative_to(ROOT)}:{index}: {line.strip()}"
+        for path in sorted((ROOT / "agents").rglob("*.md"))
+        for index, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+        if retired.search(line)
+    ]
+    assert not hits, "retired PR description section references:\n" + "\n".join(hits)
 
 
 def _agent_file_references(text: str) -> list[str]:

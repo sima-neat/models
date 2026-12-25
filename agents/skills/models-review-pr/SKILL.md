@@ -453,8 +453,8 @@ the introduction says, and check the change against every requirement they state
   difference. Report as a blocker each failed criterion, each checked `Verification` item without
   an observation behind it, an unflagged high risk or architecture review need, and each check
   the author could have run but left out. The bar is fixed: a failed criterion stays a blocker
-  however small the change is, unless the top risk banner records it as one of the two fails the
-  bar lets remain.
+  however small the change is, unless the top `CAUTION` banner or `## Not verified` records it as
+  one of the two fails the bar lets remain.
 - **Local compile.** Each changed build compiled with its runner script in the pinned Model
   Compiler, `verify-artifact` passed, and the compile tests passed on the output. Pull request
   checks compile nothing

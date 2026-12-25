@@ -2,17 +2,24 @@
      No CI check restricts pull request body wording. Human contributors may keep this short.
      For a model change, place the results table and Optimization line under Flow, and move provenance into Details. -->
 
+> [!WARNING]
+> **Risk and architecture not assessed yet.** Replace this block with the applicable banner(s) from the comment below before requesting review.
+
+<!-- Choose the banner(s) that match this pull request:
+
+Option A (only when neither high risk nor architecture review applies):
 > [!NOTE]
 > **No high risk.** Infrastructure untouched. No `develop` to `main` blocker. Routine review.
 
-<!-- Replace the NOTE banner above with CAUTION and/or WARNING whenever high risk or architecture review applies:
+Option B (high risk - include whenever infrastructure, unrelated reruns, breaking changes, or develop-to-main blockers apply):
 > [!CAUTION]
 > **High risk** (approval required)
-> - **Infrastructure:** <paths touched under tools/, scripts/, .github/, schemas/, artifact-browser/, website/, deps/ and why>
-> - **Reruns:** <which stages rerun for which models, and the input that causes each>
-> - **Develop to main:** <concrete blocker, or none>
+> - **Infrastructure:** <paths touched under tools/, scripts/, .github/, schemas/, artifact-browser/, website/, deps/ and why, or untouched>
+> - **Reruns:** <which stages rerun for which models, and the input that causes each, or none>
+> - **Develop to main:** <concrete blocker, or no blocker>
 > - **Approval needed:** <exact decision or breaking change to approve>
 
+Option C (architecture review - include whenever the design is new, non-standard, or uncertain; may follow CAUTION):
 > [!WARNING]
 > **Architecture review needed**
 > - <What is new, non-standard, or uncertain, with file/line links and the decision to settle.>
@@ -28,10 +35,10 @@
 
 ```mermaid
 flowchart LR
-  a["Input or trigger"] --> b["Changed step (changed)"] --> c["Output or gate"]
+  a["Input or trigger"] -->|"data or event"| b["Changed step (changed)"] -->|"output or gate"| c["Consumer"]
 ```
 
-<!-- For a model change, put the per-build results table and Optimization line right here. -->
+<!-- For a model change, put the per-build results table, timing note, and Optimization line right here. -->
 
 ## Verification
 
@@ -45,7 +52,7 @@ flowchart LR
 
 ## Not verified
 
-<!-- What did not run, by build and venue, and why. Omit or write "None." when everything ran. -->
+<!-- What did not run, by build and venue, and why. Also note any pre-existing target-branch fault when no CAUTION banner applies. -->
 
 <details>
 <summary>Details: changed files, provenance, and tests</summary>

@@ -27,9 +27,11 @@ skill, in each step's "done when" and in the tables below.
 - Fix a fail and repeat the check. Neither the author nor the reviewer can waive it. Only two
   fails may remain:
   - **On the target branch too.** You ran the same check on the unchanged target branch and saw
-    the same fault. Name the fault, its cause, and that run under `Risk`.
+    the same fault. Name the fault, its cause, and that run in the top `CAUTION` banner (or
+    under `## Not verified` when no high risk applies).
   - **Accepted by the user.** The change cannot fix it, so you stopped and asked, and the user
-    accepted it. Record the fault and that decision under `Risk`.
+    accepted it. Record the fault and that decision in the top `CAUTION` banner (or under
+    `## Not verified` when no high risk applies).
 - A check you can run here is never left as not verified. Evidence that only CI, a DevKit, or
   the release can supply goes under `Not verified` with the venue that supplies it.
 - When a criterion looks wrong, apply it as written and propose the correction with evidence.
@@ -63,11 +65,14 @@ Do this before the first edit, and repeat it on the final diff.
    ([the merge check for main](ci-flow.md#the-merge-check-for-main)):
    - removing, renaming, or changing `build-on-demand` on a profile currently promoted on `develop`
      or `main` ([when a promoted profile leaves `model.yaml`](promotion-operations.md#when-a-promoted-profile-leaves-modelyaml))
-   - leaving a stage test disabled (`run_tests: false`) or `pending` in `tests/tests.yaml`
-   - invalidating models outside `representative-models.yaml`, which stay pending on `develop`
-     until a commit runs with `scope: all`
-   - declaring an ONNX accuracy dataset without a measured FP32 `baseline` in `reference_metrics`,
-     or leaving a build more than 8% worse or more than 2% better than its FP32 baseline
+   - invalidating builds that the push does not plan (such as unchanged models outside
+     `representative-models.yaml` invalidated by a shared file edit), which stay pending on
+     `develop` until a commit runs with `scope: all` (a directly changed model is planned by
+     its own push)
+   - for any active automatic Modalix ONNX profile: leaving a stage test disabled
+     (`run_tests: false`) or `pending` in `tests/tests.yaml`, declaring an accuracy dataset
+     without a measured FP32 `baseline` in `reference_metrics`, or leaving a build more than 8%
+     worse or more than 2% better than its FP32 baseline
 
 Separate a problem the change introduces from one the base already has. Name both, and
 charge only the first to the change. A feature branch cannot run the live `main-merge` job
@@ -103,7 +108,7 @@ portal ships, or a package's layout.
 2. Run each affected reader's tests against the published form and the new form. For example,
    the browser reads `fp32_baseline` from older catalogs and `baseline` from newer ones.
 3. When a published release, the deployed browser, or an installed `sima-cli` would break,
-   add a `High risk` line under `Risk`: what breaks, for whom, and the migration.
+   add a top `CAUTION` banner naming what breaks, for whom, and the migration.
 
 ## 4. Inspect what the browser shows
 

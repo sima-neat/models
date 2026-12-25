@@ -33,7 +33,7 @@ It builds the portal for each audience and serves it with `preview.py`. It reads
 |---|---|
 | `FAIL` | Fix the cause, or show that [the target branch has it too](#a-fault-the-target-branch-has-too). When the check itself is wrong, correct it with a test that shows why. |
 | `NOTE` | Report what it names under `Not verified`. |
-| `REMOVED` | A measured baseline is gone. Give the reason under `Risk` in the description, or restore it. |
+| `REMOVED` | A measured baseline is gone. Give the reason in the top `CAUTION` banner (and `Details`), or restore it. |
 
 ## What to look at
 
@@ -66,5 +66,6 @@ the captures, take them again.
 
 Check out the target branch in a separate worktree, open the same page in
 [its preview](../../../../artifact-browser/README.md#run-the-browser-locally) at the same width
-and theme, and look for the same fault. When it is there, report it under `Risk` with what you
-saw there. When it is not, the change caused it, so fix it.
+and theme, and look for the same fault. When it is there, report it in the top `CAUTION` banner
+(or under `## Not verified` when no high risk applies) with what you saw on the target branch.
+When it is not, the change caused it, so fix it.

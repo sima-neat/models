@@ -97,16 +97,17 @@ Placing a warning:
 
 - **Bad:** "Run `sima-cli models download --id lightstereo_s --variant w16a16`. Note that models
   with academic licenses cannot be downloaded." (Reader hits the failure first.)
-- **Good:** "Check `downloadable` in the License section first. Academic-only models such as
-  `lightstereo_s` compile in CI but refuse downloads. For downloadable models, run
-  `sima-cli models download --id rf_detr_nano --variant w8a16_w16a16`."
+- **Good:** "Check the License section on the model page first. Academic-only models such as
+  `lightstereo_s` show **Download restricted by license** and refuse `sima-cli` downloads. For
+  downloadable models, run `sima-cli models download --id rf_detr_nano --variant w8a16_w16a16`."
 
 Writing a step:
 
 - **Bad:** "Validate the model folder to ensure everything is properly configured before opening
   your pull request." (Reader has to guess the command and what success looks like.)
-- **Good:** "Run `model-registry validate models/yolo26n`. It prints `OK` and exits 0 when
-  `model.yaml`, the README, and the hero image pass."
+- **Good:** "Run `model-registry validate models/yolo26n`. It prints `Valid model: yolo26n` and
+  exits 0 when `model.yaml` passes. To check the README and hero image too, run
+  `model-registry validate-models --repository .`."
 
 Avoiding duplicated facts:
 

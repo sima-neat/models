@@ -86,10 +86,15 @@ def compiler_method_calls(tree: ast.Module) -> list[str]:
 
 
 def pyneat_graph_calls(tree: ast.Module) -> list[str]:
-    """Direct PyNeat graph construction calls (.Model, .ModelOptions, or imported from pyneat)."""
+    """Direct PyNeat graph construction calls via pyneat or imported Model/ModelOptions constructors."""
+    pyneat_modules: set[str] = set()
     direct_names: set[str] = set()
     for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module == "pyneat":
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "pyneat":
+                    pyneat_modules.add(alias.asname or alias.name)
+        elif isinstance(node, ast.ImportFrom) and node.module in {"pyneat", "inference"}:
             for alias in node.names:
                 if alias.name in PYNEAT_GRAPH_CONSTRUCTORS:
                     direct_names.add(alias.asname or alias.name)
@@ -97,7 +102,12 @@ def pyneat_graph_calls(tree: ast.Module) -> list[str]:
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
-        if isinstance(node.func, ast.Attribute) and node.func.attr in PYNEAT_GRAPH_CONSTRUCTORS:
+        if (
+            isinstance(node.func, ast.Attribute)
+            and node.func.attr in PYNEAT_GRAPH_CONSTRUCTORS
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id in pyneat_modules
+        ):
             calls.append(f".{node.func.attr}()")
         elif isinstance(node.func, ast.Name) and node.func.id in direct_names:
             calls.append(f"{node.func.id}()")
@@ -288,11 +298,11 @@ def test_onnx_script_entry_points() -> None:
         pytest.param(
             {
                 "performance.py": (
-                    "import pyneat\nimport inference\n\ndef main():\n    return pyneat.Model('a.tar.gz')\n"
+                    "import pyneat as pn\nimport inference\n\ndef main():\n    return pn.Model('a.tar.gz')\n"
                 )
             },
             "keep PyNeat graph construction (.Model()) in inference.py",
-            id="performance-constructs-pyneat-model",
+            id="performance-constructs-pyneat-model-alias",
         ),
         pytest.param(
             {
@@ -304,9 +314,19 @@ def test_onnx_script_entry_points() -> None:
             id="accuracy-constructs-pyneat-options",
         ),
         pytest.param(
+            {"accuracy.py": ("from inference import ModelOptions\n\ndef main():\n    return ModelOptions()\n")},
+            "keep PyNeat graph construction (ModelOptions()) in inference.py",
+            id="accuracy-constructs-reexported-options",
+        ),
+        pytest.param(
             {"utils/performance_helpers.py": ("import pyneat\n\ndef build():\n    return pyneat.ModelOptions()\n")},
             "keep PyNeat graph construction (.ModelOptions()) in inference.py",
             id="performance-helper-constructs-pyneat-options",
+        ),
+        pytest.param(
+            {"utils/accuracy_helpers.py": ("import pyneat\n\ndef build():\n    return pyneat.Model('a.tar.gz')\n")},
+            "keep PyNeat graph construction (.Model()) in inference.py",
+            id="accuracy-helper-constructs-pyneat-model",
         ),
         pytest.param(
             {
@@ -347,8 +367,12 @@ def test_interface_checks_allow_regex_compile_and_deferred_quantize_imports(tmp_
             "    from afe.core.configs import QuantizationConfigs\n"
             "    return QuantizationConfigs()\n"
         ),
-        "performance.py": "from inference import main as _run\n\ndef main():\n    return _run()\n",
+        "performance.py": (
+            "import unrelated\nfrom inference import main as _run\n\n"
+            "def main():\n    unrelated.Model()\n    return _run()\n"
+        ),
         "accuracy.py": "import inference\n\ndef main():\n    return inference.main()\n",
+        "baseline_accuracy.py": "import unrelated\n\ndef main():\n    return unrelated.Model()\n",
         "surgery.py": "def prepare_model():\n    pass\n",
         "convert.py": (
             "from surgery import prepare_model\n\n"
