@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import random
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -80,6 +81,31 @@ def test_int8_build_requires_a_calibration_dataset_before_writing(
         recipe.compile_model(tmp_path / "model.onnx", tmp_path / "out", "w8a8", None)
 
     assert not (tmp_path / "out").exists()
+
+
+def test_w8a8_quantizes_the_calibration_digits_at_the_model_input(
+    tmp_path: Path, load_script: Callable[[str], ModuleType]
+) -> None:
+    recipe = load_script("compile")
+    # Every pixel differs from its neighbours, so a transposed batch does not compare equal.
+    digits = np.random.default_rng(0).integers(0, 256, (30, 28, 28), np.uint8)
+    (tmp_path / "train-images-idx3-ubyte").write_bytes(bytes(16) + digits.tobytes())
+    (tmp_path / "train-labels-idx1-ubyte").write_bytes(bytes(8 + len(digits)))
+    # The compiler's data wrappers pass the {input name: batch} mapping through; the build stops at quantize.
+    sys.modules["afe.apis.defines"].InputName.side_effect = str
+    sys.modules["sima_utils.data.data_generator"].DataGenerator.side_effect = dict
+    sys.modules["afe.core.utils"].convert_data_generator_to_iterable.side_effect = dict
+    quantize = recipe.load_model.return_value.quantize
+    quantize.side_effect = RuntimeError("stop after quantize")
+
+    with pytest.raises(RuntimeError, match="stop after quantize"):
+        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "out", "w8a8", tmp_path)
+
+    batches = quantize.call_args.kwargs["calibration_data"]
+    assert list(batches) == ["image"]
+    # The seed-0 draw of 20, channels last, scaled to 0-1.
+    drawn = digits[random.Random(0).sample(range(30), 20)]
+    np.testing.assert_array_equal(batches["image"], drawn[..., None].astype(np.float32) / 255, strict=True)
 
 
 def test_a_failed_audit_publishes_no_mpk(

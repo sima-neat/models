@@ -53,7 +53,8 @@ build_profiles:
   #         input_name: Input3
   #         input_shape: [1, 1, 28, 28]
 
-  # INT8 scores 0.9888 on the 10,000 test digits on a DevKit, calibrated with 500 digits.
+  # An earlier INT8 build, calibrated with 500 digits, scored 0.9888 on the 10,000 test digits on a DevKit. This
+  # 20-digit recipe has no score yet.
   w8a8:
     calibration_dataset: mnist-default
     components:

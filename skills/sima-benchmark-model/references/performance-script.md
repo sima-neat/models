@@ -218,6 +218,9 @@ Ask for each step with the settings that describe it:
   normalize the frame.
 - Color conversion turns on from `color_convert.input_format` or
   `output_format`.
+- For a grayscale model, convert RGB to grayscale on the CPU, pass a GRAY8 tensor and set
+  `color_convert.input_format` to `GRAY8`. Core 0.6.2 [does not convert RGB to
+  grayscale](https://github.com/sima-neat/core/blob/v0.6.2/docs/develop-apps/advanced-concepts/data-model-contracts/image-transforms.md).
 - Set `resize.enable = AutoFlag.On` beside `resize.mode` or
   `resize.pad_value`, so the resize runs with that mode. Leave `resize.width` and `height` unset, so Neat takes the size from the MPK.
 - Leave `preprocess.enable` unset, and `color_convert.enable` and

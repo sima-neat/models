@@ -76,7 +76,7 @@ class MnistFc:
         if image.dtype != np.uint8 or not image.size or image.ndim not in (2, 3) or image.shape[2:] not in ((), (3,)):
             raise ValueError(f"expected a nonempty uint8 HWC RGB or HW grayscale crop, got {image.dtype} {image.shape}")
 
-        # Neat's RGB to GRAY8 conversion keeps only the red channel.
+        # Neat takes GRAY8 only from a GRAY8 input. It does not support converting RGB to grayscale.
         gray = cv2.cvtColor(image, cv2.COLOR_RGB2GRAY) if image.ndim == 3 else image
 
         # The crop's border is background, so a bright border means dark ink on paper.

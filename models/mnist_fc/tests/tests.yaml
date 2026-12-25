@@ -8,9 +8,8 @@ accuracy:
     w16a16:
       mnist-default:
         top1_accuracy: 0.9658
-    w8a8:
-      mnist-default:
-        top1_accuracy: 0.9656
+  pending:
+    w8a8: 0.9656 was measured with 500 calibration digits and the profile now takes 20 (#547); set the value from its first CI run
 performance:
   run_tests: true
   expected: {}

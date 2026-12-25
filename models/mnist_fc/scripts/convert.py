@@ -11,7 +11,7 @@ import numpy as np
 from model_registry.dependencies import onnx_opset_version
 from model_utils.convert import fetch_source, parse_arguments
 from model_utils.onnx_graph import open_session, validate_export
-from surgery import INPUT, INPUT_SHAPE, MEAN, OUTPUT, OUTPUT_SHAPE, PIXELS, STD, prepare_model
+from surgery import INPUT, INPUT_SHAPE, OUTPUT, OUTPUT_SHAPE, PIXELS, prepare_model
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 CLASSES = 10
@@ -90,8 +90,10 @@ def compare_outputs(model, graph):
     largest_difference = 0.0
     for seed in SEEDS:
         image = np.random.default_rng(seed).random(INPUT_SHAPE, dtype=np.float32)
+        # The model card's mean and standard deviation, written out so a wrong constant in surgery.py fails here.
+        pixels = (image - np.float32(0.1307)) / np.float32(0.3081)
         with torch.inference_mode():
-            probabilities = model(torch.from_numpy((image - MEAN) / STD).flatten(1))
+            probabilities = model(torch.from_numpy(pixels).flatten(1))
             expected = probabilities.log().numpy()
         logits = session.run([OUTPUT], {INPUT: image})[0]
         actual = torch.from_numpy(logits).flatten(1).log_softmax(dim=-1).numpy()
