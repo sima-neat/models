@@ -95,3 +95,39 @@ accuracy:
   - {id: coco-2017, variant: val, sha256: a40de1caf42b47c5a8976eb97efe3c83f3a41337c4d16d318eb15d65c293f2da, size_bytes: 898368520, samples: 100}
 
 performance: {scope: components}
+# The baseline runs the reduced grid, so the accuracy check cannot see what the grid costs. surgery.py records it.
+reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: coco-2017
+    split: val
+  conditions: FP32 ONNX Runtime, 100 samples, all 80 COCO prompts, 1008x1008 bilinear
+    stretch, top 100 name and query pairs per image; SAM 3's text encoder in place
+    of the fine-tuned release's MobileCLIP-S0, and a 48x48 image grid in place of
+    its 72x72
+  metrics:
+    coco_map: 0.16239142642330154
+    coco_ap50: 0.2158459342046692
+    coco_ap75: 0.17288953202243365
+    coco_ap_small: 0.05757697044910998
+    coco_ap_medium: 0.22112667435238118
+    coco_ap_large: 0.35734979051572363
+    coco_ar1: 0.23122335195347937
+    coco_ar10: 0.37040664233468273
+    coco_ar100: 0.378204419955955
+    coco_ar_small: 0.09478760929115539
+    coco_ar_medium: 0.375745781995782
+    coco_ar_large: 0.7319593898165326
+    coco_mask_map: 0.14035738197882125
+    coco_mask_ap50: 0.21391280804702006
+    coco_mask_ap75: 0.15518219219317148
+    coco_mask_ap_small: 0.06564789746623476
+    coco_mask_ap_medium: 0.19776664961742116
+    coco_mask_ap_large: 0.313929380805921
+    coco_mask_ar1: 0.20651629692762746
+    coco_mask_ar10: 0.32807874094969375
+    coco_mask_ar100: 0.3347485559540401
+    coco_mask_ar_small: 0.097910240534354
+    coco_mask_ar_medium: 0.35755348817848814
+    coco_mask_ar_large: 0.6120495774067203
