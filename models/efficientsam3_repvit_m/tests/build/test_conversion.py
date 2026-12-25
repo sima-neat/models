@@ -1,26 +1,41 @@
-"""Checks of the conversion's checkpoint handling and of the weights bundle it publishes."""
+"""The conversion joins two checkpoints, checks the rewritten network against upstream and publishes its graphs."""
+
+from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
 
+import numpy as np
+import onnx
 import pytest
-from model_registry.model import load_model as load_metadata
+from model_registry.conversion import conversion_outputs
+from model_registry.model import load_model
 
 MODEL_DIR = Path(__file__).resolve().parents[2]
+TRUNK = "backbone.vision_backbone.trunk.model.backbone.model."
 
 
 @pytest.fixture
-def converter(load_script: Callable[[str], ModuleType]) -> ModuleType:
-    return load_script("convert")
+def helpers(load_script: Callable[[str], ModuleType]) -> ModuleType:
+    return load_script("utils.convert_helpers")
 
 
-def test_source_must_be_the_pinned_file_set(converter):
-    source = load_metadata(MODEL_DIR)["conversion"]["default"]["source"]
-    converter.validate_source(source)
-    with pytest.raises(ValueError, match="checkpoints and CLIP tokenizer"):
-        converter.validate_source({**source, "files": source["files"][:1]})
+def test_source_must_be_the_pinned_file_set(load_script: Callable[[str], ModuleType]) -> None:
+    recipe = load_script("convert")
+    source = load_model(MODEL_DIR)["conversion"]["default"]["source"]
+    recipe.validate_source(source)
+
+    for changed in ({**source, "files": source["files"][:2]}, {**source, "entrypoint": recipe.STUDENT}):
+        with pytest.raises(ValueError, match="the source must be"):
+            recipe.validate_source(changed)
+
+
+def test_declared_outputs_are_the_file_names_surgery_defines(load_script: Callable[[str], ModuleType]) -> None:
+    surgery = load_script("surgery")
+
+    assert conversion_outputs(MODEL_DIR) == [*surgery.GRAPHS.values(), surgery.TOKENIZER_FILE]
 
 
 @pytest.mark.parametrize(
@@ -38,72 +53,104 @@ def test_source_must_be_the_pinned_file_set(converter):
         ("features.24.token_mixer.0.conv.c.weight", "stages.3.blocks.1.token_mixer.conv.c.weight"),
     ],
 )
-def test_trunk_keys_map_onto_timm_repvit(key, expected, converter):
-    assert converter.trunk_key(f"trunk.model.backbone.model.{key}") == expected
+def test_trunk_keys_map_onto_timm_repvit(key: str, expected: str, helpers: ModuleType) -> None:
+    assert helpers.trunk_key(TRUNK + key) == TRUNK + expected
 
 
-def test_fine_tuned_checkpoint_supplies_only_the_trunk_and_neck(tmp_path, converter):
+def test_trunk_key_rejects_unknown_layers(helpers: ModuleType) -> None:
+    with pytest.raises(KeyError, match="unmapped"):
+        helpers.trunk_key("trunk.features.1.unknown.weight")
+
+
+def _checkpoints(torch: ModuleType) -> tuple[dict, dict]:
+    stage1 = {
+        f"detector.{TRUNK}features.0.0.c.weight": torch.zeros(1),
+        "detector.backbone.vision_backbone.convs.0.conv_1x1.weight": torch.zeros(2),
+        "detector.backbone.vision_backbone.sam2_convs.0.conv_1x1.weight": torch.zeros(2),
+        "detector.backbone.language_backbone.resizer.weight": torch.zeros(3),
+        "detector.transformer.encoder.layers.0.linear1.weight": torch.zeros(4),
+        "tracker.maskmem_tpos_enc": torch.zeros(5),
+    }
+    student = {
+        f"{TRUNK}features.0.0.c.weight": torch.ones(1),
+        "backbone.vision_backbone.convs.0.conv_1x1.weight": torch.ones(2),
+        "backbone.language_backbone.projector.weight": torch.ones(3),
+        "transformer.encoder.layers.0.linear1.weight": torch.zeros(4),
+    }
+    return stage1, student
+
+
+def test_the_student_supplies_only_the_image_encoder(helpers: ModuleType) -> None:
     torch = pytest.importorskip("torch")
-    state = {
-        "backbone.vision_backbone.trunk.model.backbone.model.features.0.0.c.weight": torch.ones(1),
-        "backbone.vision_backbone.trunk.model.head.0.weight": torch.ones(2),
-        "backbone.vision_backbone.convs.0.conv_1x1.weight": torch.ones(3),
-        "backbone.language_backbone.encoder.embedding_layer.weight": torch.ones(4),
-        "transformer.encoder.layers.0.linear1.weight": torch.ones(5),
+
+    weights = helpers.detector_weights(*_checkpoints(torch))
+
+    assert {name: value.tolist() for name, value in weights.items()} == {
+        f"{TRUNK}stem.conv1.c.weight": [1],
+        "backbone.vision_backbone.convs.0.conv_1x1.weight": [1, 1],
+        "backbone.language_backbone.resizer.weight": [0, 0, 0],
+        "transformer.encoder.layers.0.linear1.weight": [0, 0, 0, 0],
     }
-    path = tmp_path / "efficientsam3_repvit.pt"
-    torch.save({"model": state, "steps": 1}, path)
-
-    assert sorted(converter.backbone_weights(path)) == [
-        "backbone.vision_backbone.convs.0.conv_1x1.weight",
-        "backbone.vision_backbone.trunk.model.backbone.model.stem.conv1.c.weight",
-        "backbone.vision_backbone.trunk.model.head.0.weight",
-    ]
 
 
-def test_trunk_key_rejects_unknown_layers(converter):
-    with pytest.raises(KeyError, match="Unmapped"):
-        converter.trunk_key("trunk.features.1.unknown.weight")
-
-
-def test_bundle_holds_the_weights_settings_and_upstream_cases(converted: Path, converter):
+def test_the_checkpoints_must_share_their_detector_weights(helpers: ModuleType) -> None:
     torch = pytest.importorskip("torch")
-    bundle = torch.load(converted, map_location="cpu", weights_only=True)
+    stage1, student = _checkpoints(torch)
+    student["transformer.encoder.layers.0.linear1.weight"][0] = 1
 
-    assert sorted(bundle) == ["assets", "cases", "position_encoding", "settings", "state_dict"]
-    assert sorted(bundle["assets"]) == ["merges.txt", "vocab.json"]
-    source = load_metadata(MODEL_DIR)["conversion"]["default"]["source"]
-    pins = {item["path"]: item["sha256"] for item in source["files"]}
-    for name, content in bundle["assets"].items():
-        assert hashlib.sha256(content).hexdigest() == pins[name]
-    assert bundle["settings"] == {
-        "grid": 72,
-        "text_heads": 16,
-        "heads": 8,
-        "norm_eps": 1e-5,
-        "groups": 8,
-        "score_scale": 0.0625,
-        "score_limit": 12.0,
-    }
-    assert bundle["position_encoding"].shape == (1, 256, 72, 72)
-    weights = bundle["state_dict"]
-    assert weights["backbone.language_backbone.encoder.token_embedding.weight"].shape == (49408, 1024)
-    assert weights["backbone.vision_backbone.trunk.model.backbone.model.stem.conv1.c.weight"].shape == (32, 3, 3, 3)
-    assert weights["backbone.vision_backbone.trunk.model.head.3.weight"].shape == (1024, 1024, 3, 3)
-    assert weights["transformer.decoder.query_embed.weight"].shape == (200, 256)
-    assert weights["segmentation_head.instance_seg_head.weight"].shape == (256, 256, 1, 1)
-    for name, value in weights.items():
-        assert torch.isfinite(value).all(), name
-    # surgery.py must reproduce the upstream model's outputs on these cases.
-    assert [case["prompt"] for case in bundle["cases"]] == [prompt for _, prompt in converter.CASES]
-    shapes = {
-        "pixel_values": (1, 3, 1008, 1008),
-        "text_features": (16, 256),
-        "scores": (200,),
-        "boxes_px": (200, 4),
-        "mask_logits": (200, 288, 288),
-    }
-    for case in bundle["cases"]:
-        assert {name: tuple(case[name].shape) for name in shapes} == shapes
-        assert all(case[name].dtype == torch.float32 and torch.isfinite(case[name]).all() for name in shapes)
-        assert 0 <= case["scores"].min() and case["scores"].max() <= 1
+    with pytest.raises(ValueError, match="different weights for transformer.encoder"):
+        helpers.detector_weights(stage1, student)
+
+
+@pytest.mark.parametrize("case", ["valid", "padding", "confident_box", "score", "mask", "shape", "nan"])
+def test_a_wrong_rewrite_exceeds_a_tolerance(case: str, load_script: Callable[[str], ModuleType]) -> None:
+    recipe = load_script("convert")
+    rng = np.random.default_rng(0)
+    detections = np.zeros((1, 200, 6), np.float32)
+    detections[..., :4] = rng.uniform(0, 1008, (1, 200, 4))
+    detections[0, 0, 4] = 0.9
+    expected = (rng.standard_normal((1, 16, 256)), detections, rng.standard_normal((1, 200, 8, 8)))
+    actual = tuple(value.copy() for value in expected)
+    if case == "valid":
+        actual[1][0, 0, 0] += 0.05
+    elif case == "padding":
+        actual[0][0, 3:] += 1
+    elif case == "confident_box":
+        actual[1][0, 0, 0] += 0.5
+    elif case == "score":
+        actual[1][0, 3, 4] += 0.01
+    elif case == "mask":
+        actual[2][0, 7] += 0.1
+    elif case == "shape":
+        actual = (*actual[:2], actual[2][:, :-1])
+    else:
+        actual[2][0, 0, 0, 0] = np.nan
+    recipe.CASES = ((0, "person"),)
+    recipe.random_pixels = lambda seed: None
+    recipe.tokenize = lambda prompt, tokenizer: [49406, 2533, 49407]
+
+    def compare() -> dict[str, float]:
+        return recipe.compare_outputs(lambda *_: expected, lambda *_: actual, tokenizer=None)
+
+    if case in {"valid", "padding"}:
+        assert compare()["scores"] == 0
+    else:
+        with pytest.raises(ValueError):
+            compare()
+
+
+def test_converted_graphs_hold_no_operator_that_calibrates(
+    converted: Path, load_script: Callable[[str], ModuleType]
+) -> None:
+    surgery = load_script("surgery")
+
+    for component, name in surgery.GRAPHS.items():
+        graph = onnx.load(converted.with_name(name)).graph
+        shapes = {value.name: tuple(d.dim_value for d in value.type.tensor_type.shape.dim) for value in graph.input}
+        assert shapes == surgery.INPUTS[component]
+        assert [value.name for value in graph.output] == list(surgery.OUTPUTS[component])
+        assert not {node.op_type for node in graph.node} & {"Sin", "Cos", "Log", "Sqrt", "Pow"}
+
+    source = load_model(MODEL_DIR)["conversion"]["default"]["source"]
+    (pin,) = [item["sha256"] for item in source["files"] if item["path"] == surgery.TOKENIZER_FILE]
+    assert hashlib.sha256(converted.with_name(surgery.TOKENIZER_FILE).read_bytes()).hexdigest() == pin

@@ -2,6 +2,11 @@ torch==2.8.0
 torchvision==0.23.0
 timm==1.0.30
 numpy==1.26.4
+onnx==1.17.0
+onnxruntime==1.21.1
+onnxsim==0.7.3
+tokenizers==0.22.2
+# What sam3 imports. requirements-convert-nodeps.txt installs sam3 without its dependencies.
 einops==0.8.2
 ftfy==6.3.1
 huggingface_hub==1.33.0

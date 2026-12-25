@@ -383,15 +383,6 @@ runs on each recording, such as Parakeet's 14 s windows of 10 s past, 2 s new,
 and 2 s lookahead audio, or Nemotron's 320 ms cached chunks. The workload holds
 that sentence with the number of recordings or clips and the audio they hold.
 
-Neat builds the image route only in front of an MPK with one input. A model
-whose image component also takes a tensor, such as EfficientSAM3's image model
-with its packed text, therefore runs that component on the tensor route. Its
-script still letterboxes the dataset image into the 1280x720 frame, then
-stretches and normalizes the frame on the CPU for every timed frame, as its
-`accuracy.py` prepares each image, and names that step in `workload`. The
-shared frame test checks only the frame for such a script, so its own
-`tests/benchmark/test_performance.py` checks the CPU step.
-
 A model without an accuracy dataset builds a fixed, realistic input in its
 own script and takes no `--dataset`. An image model passes one 1280x720 RGB
 frame on the image route, as above, and the shared fixed-frame test in
@@ -590,6 +581,9 @@ YOLO-World also uses `scope: components`. Its text encoder runs on one prompt's
 token vectors, and its detector runs on a prepared image with 80 encoded COCO
 prompts. Tokenization, prompt lookup, CPU letterboxing and box mapping stay
 outside timing, with no combined rate.
+EfficientSAM3 times its text encoder on one prompt and its image model on a prepared
+image with that encoded prompt. An application that searches an image for several prompts
+runs the image model once for each.
 
 ## MLA profiling
 
