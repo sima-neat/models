@@ -25,13 +25,18 @@ permit its own exception. Judge each rule edit itself in step 7 on its evidence.
 
 ## Steps
 
-1. Read the linked issue and the pull request description. List every claim: each changed
-   model and declared build profile, each rewrite and quantization choice, any changed
-   interface or methodology, the reruns, each measured value by build and venue, each local
-   run, and each observation on the `Verification:` line.
-   Check the description against
-   [`models-write-pr-description`](../models-write-pr-description/SKILL.md) and report each
-   block, graph, table row, venue distinction, verification line, or closing line it lacks.
+1. Read the linked issue and the pull request description. List every claim: the top risk and
+   architecture banners (infrastructure touched or untouched, reruns, `develop` to `main`
+   blockers, and whether code-owner architecture review is flagged), each changed model and
+   declared build profile, each rewrite, quantization, and optimization claim, any changed
+   interface or methodology, each measured value by build and venue, and every checked box in
+   `## Verification`.
+   Check substance against [`models-write-pr-description`](../models-write-pr-description/SKILL.md):
+   report an unflagged high risk, an unflagged infrastructure edit, an unflagged architecture or
+   design change, a missing `Flow` graph, an unverified or missing `Verification` claim, a
+   missing `Not verified` gap, or a missing closing `Rule, skill, and knowledge updates:` line.
+   Do not nitpick formatting or reject a concise human-written description that states these facts
+   clearly.
 2. Before judging the diff, read [`AGENTS.md`](../../../AGENTS.md),
    [`rules.md`](../../rules.md), [`coding-style.md`](../../coding-style.md), the
    [`change-map.md`](../../change-map.md) rows of every changed file, and every applicable
@@ -58,9 +63,11 @@ permit its own exception. Judge each rule edit itself in step 7 on its evidence.
 5. Work out which stages the change reruns with
    [`rules.md` "Stages and fingerprints"](../../rules.md#stages-and-fingerprints) and
    [what a change reruns](../../../docs/adding-a-model.md#9-know-what-a-change-reruns), and
-   compare the result with the description's `Reruns` line. Report a stage that reruns without
-   a stated reason, and report a change meant to move a result that reruns nothing. A push
-   reruns a stage only for the models it plans
+   check whether the change touches infrastructure or introduces a `develop` to `main` blocker
+   ([check the impact](../../references/verification.md#1-check-the-impact)). Compare the result
+   with the description's top risk banner. Report a stage that reruns without a stated reason, a
+   change meant to move a result that reruns nothing, an unflagged infrastructure edit, or an
+   unflagged `develop` to `main` blocker. A push reruns a stage only for the models it plans
    ([which models a push plans](../../references/branch-catalogs.md#which-models-a-push-plans)).
 6. **Review coding style separately, even when lint passes.** Open
    [Coding style](../../coding-style.md) and work through its applicable sections for
@@ -443,10 +450,11 @@ the introduction says, and check the change against every requirement they state
 - **Verification.** Judge the change yourself against each criterion of the
   [acceptance bar](../../references/verification.md#the-acceptance-bar). Reproduce at least the
   checks its main claim rests on, and open the affected pages when a visitor could see a
-  difference. Report as a blocker each failed criterion, each `Verification:` claim without an
-  observation behind it, and each check the author could have run but left out. The bar is
-  fixed: a failed criterion stays a blocker however small the change is, unless `Risk` records
-  it as one of the two fails the bar lets remain.
+  difference. Report as a blocker each failed criterion, each checked `Verification` item without
+  an observation behind it, an unflagged high risk or architecture review need, and each check
+  the author could have run but left out. The bar is fixed: a failed criterion stays a blocker
+  however small the change is, unless the top risk banner records it as one of the two fails the
+  bar lets remain.
 - **Local compile.** Each changed build compiled with its runner script in the pinned Model
   Compiler, `verify-artifact` passed, and the compile tests passed on the output. Pull request
   checks compile nothing

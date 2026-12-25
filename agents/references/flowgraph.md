@@ -1,13 +1,28 @@
-# Drawing a model's flowgraph
+# Drawing a pull request flowgraph
 
-A pull request description draws the flowgraph of each model it changes, as
-[`models-write-pr-description`](../skills/models-write-pr-description/SKILL.md) says, and a review compares
-it with the model's files. Every model gets one. The graph answers one question, written as its
-first line: "How does an input become a result in `<model_id>`?". It shows the path one input
-takes through the package, at the altitude of `pipeline` in `model.yaml`, never the operators
-inside a component.
+Every pull request draws a flowgraph in its `## Flow` section, as
+[`models-write-pr-description`](../skills/models-write-pr-description/SKILL.md) says, and a review
+compares it with the changed files. A model pull request answers: "How does an input become a
+result in `<model_id>`?" at the altitude of `pipeline` in `model.yaml`, never the operators inside
+a component. A shared tooling, CI, or browser pull request answers: "How do the changed scripts,
+workflows, tests, and consumers connect?".
 
-## Parts
+## Format
+
+Use a `mermaid` flowchart (`flowchart TD` or `flowchart LR`) in GitHub pull request descriptions so
+reviewers read the flow visually in one glance. A fenced `text` box-drawing block (at most 100
+columns wide) is also acceptable when a terminal-friendly graph is preferred.
+
+Mermaid rules for pull requests:
+
+- Quote any node label that contains parentheses, brackets, or colons, such as
+  `model["model (changed)"]`.
+- Group compiled MLA components inside `subgraph MLA ... end`, and leave inputs, host steps, Neat
+  decoders, and outputs outside it.
+- Keep labels concise and avoid HTML tags inside labels.
+- Mark changed parts with `(new)`, `(changed)`, or `(removed)` on the node or edge label.
+
+## Model flowgraphs
 
 - One box per model component, named by its ID in `compilation.components`, or `model` for a
   single-component model.
@@ -30,7 +45,19 @@ inside a component.
   A changed shape, name, or format marks its arrow. A changed recipe, surgery, or precision marks
   its component.
 
-## Characters and layout
+## Shared tooling, CI, and browser flowgraphs
+
+When a pull request changes shared tooling, workflows, tests, or browser code instead of a model
+folder, draw the end-to-end path the change introduces or rewires:
+
+- One node per workflow job, CLI command, script, test suite, or external consumer (`sima-cli`,
+  Model Browser, Vulcan registry) that the change touches.
+- Label each arrow with the artifact, data, or gate that moves across it (for example,
+  `catalog JSON`, `portal build`, `exit 1 on failed build`).
+- Put `(new)`, `(changed)`, or `(removed)` on every node or arrow the diff alters so a reviewer
+  sees the blast radius without reading a wall of prose.
+
+## Text layout (optional alternative)
 
 - Put the graph in a fenced `text` code block, at most 100 columns wide, running top to bottom
   from the input.
@@ -45,7 +72,31 @@ graph's names.
 
 ## Examples
 
-[`models/yolo26n`](../../models/yolo26n) has one component and Neat's box decoder:
+A single-component model in Mermaid ([`models/yolo26n`](../../models/yolo26n)):
+
+```mermaid
+flowchart TD
+  in["RGB image"] -->|"letterboxed 640x640x3 RGB, 0 to 1"| model
+  subgraph MLA
+    model["model (changed)"]
+  end
+  model -->|"bbox_0..2, class_logit_0..2"| dec["BoxDecode YoloV26"]
+  dec -->|"boxes, classes, scores"| out["Boxes and class scores"]
+```
+
+A shared tooling and CI change in Mermaid:
+
+```mermaid
+flowchart LR
+  pr["PR diff"] --> verify["scripts/verify.py browser (new)"]
+  verify --> portal["Portal build + preview"]
+  portal --> checks["portal-checks.mjs (new)"]
+  portal --> cli["test_sima_cli.py (new)"]
+  push["Branch push"] --> orch["Orchestrator jobs"]
+  orch --> gate["Build results job (new)"]
+```
+
+[`models/yolo26n`](../../models/yolo26n) in text format:
 
 ```text
 How does an input become a result in yolo26n?

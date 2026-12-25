@@ -109,11 +109,30 @@ A sibling can use a different decoder, a different threshold or a different inpu
 
 ## Examples
 
-For YOLO26n, make it clear which values an application receives.
+For YOLO26n, make it clear which values an application receives:
 
-- Bad. “YOLO26n returns boxes and class logits.” This mixes decoded boxes with raw scores.
-- Good. “The network returns distances and class logits. The decoder turns them into a
-  box, a class and a score for each detection.”
+- **Bad:** "YOLO26n returns boxes and class logits." (Mixes decoded boxes with raw scores.)
+- **Good:** "The network returns distances and class logits. The decoder turns them into a box,
+  a class, and a score for each detection."
+
+For a model overview, open with task, use, result, and limits instead of architecture hype:
+
+- **Bad:** "Depth Anything V2 Small is a state-of-the-art Vision Transformer depth model built on
+  a DINOv2 ViT-S backbone trained with synthetic pseudo-labels. Smaller sizes are faster than
+  larger sizes." (Restates architecture and training, makes a generic size comparison, and omits
+  what surprises the application.)
+- **Good:** "Depth Anything V2 Small estimates relative depth for every pixel in a single RGB
+  image, for obstacle avoidance, background separation, and 3D scene cues. It returns a single-channel
+  depth map matching the input aspect ratio. Values are relative disparity rather than metric
+  distance in meters."
+
+For postprocessing, state each step so an application developer can implement it without guessing:
+
+- **Bad:** "Apply standard NMS across windows with 0.3 and rescale back to original coordinates."
+  (Hides the score threshold, box format, and padding removal.)
+- **Good:** "Keep detections with score above 0.25, convert `(cx, cy, w, h)` from 640×640 input
+  pixels by subtracting the bottom-right letterbox pad and dividing by the resize scale, then run
+  class-aware NMS with IoU threshold 0.45."
 
 | Kind | README |
 |---|---|

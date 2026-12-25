@@ -37,11 +37,12 @@ skill, in each step's "done when" and in the tables below.
 
 | Area | Passes only when |
 |---|---|
-| Impact | every changed file maps to the stages, models, and pages it affects, and the user approved each rerun of a model the change is not about |
+| Impact | every changed file maps to the stages, models, and pages it affects, infrastructure edits and `develop` to `main` blockers are identified, and the user approved each rerun of a model the change is not about |
 | Host checks | every command in step 2 that applies exited 0. Each skipped or deselected test the change relies on is named |
+| Code and tests | changed scripts match `coding-style.md` and their `models-write-scripts/references/` guide, benchmarks reuse `inference.py`'s graph topology, and tests exercise real behavior including `inference.main()` |
 | Published data | every reader of a changed field, endpoint, or file accepts both the new form and the form already published |
 | Browser | every criterion in step 4 passes on every affected page |
-| Report | every claim in the description names its evidence, and nothing unobserved reads as passed |
+| Report | the pull request description's banners, flowgraph, optimization evaluation (for models), and verification checklist match observed evidence, and nothing unobserved reads as passed |
 
 ## 1. Check the impact
 
@@ -55,13 +56,23 @@ Do this before the first edit, and repeat it on the final diff.
 3. Keep three things apart: the fingerprints the change invalidates, the builds
    [this push plans](branch-catalogs.md#which-models-a-push-plans), and the builds that stay
    pending until `develop` runs with `scope: all`.
-4. When the change removes, renames, or stops building an on-demand profile, check
-   [whether it is promoted](promotion-operations.md#when-a-promoted-profile-leaves-modelyaml).
+4. Check whether the diff touches infrastructure (`tools/`, `scripts/`, `.github/`, `schemas/`,
+   `artifact-browser/`, `website/`, or `deps/`). If untouched, record `Infrastructure untouched`.
+   If touched, list the exact paths and why under the top risk banner.
+5. Check whether the change would block the next `develop` to `main` merge
+   ([the merge check for main](ci-flow.md#the-merge-check-for-main)):
+   - removing, renaming, or changing `build-on-demand` on a profile currently promoted on `develop`
+     or `main` ([when a promoted profile leaves `model.yaml`](promotion-operations.md#when-a-promoted-profile-leaves-modelyaml))
+   - leaving a stage test disabled (`run_tests: false`) or `pending` in `tests/tests.yaml`
+   - invalidating models outside `representative-models.yaml`, which stay pending on `develop`
+     until a commit runs with `scope: all`
+   - declaring an ONNX accuracy dataset without a measured FP32 `baseline` in `reference_metrics`,
+     or leaving a build more than 8% worse or more than 2% better than its FP32 baseline
 
 Separate a problem the change introduces from one the base already has. Name both, and
-charge only the first to the change. A feature branch cannot prove that `develop` is ready
-for `main`. [The merge check for main](ci-flow.md#the-merge-check-for-main) decides that on
-the real merge result, so report it as not verified.
+charge only the first to the change. A feature branch cannot run the live `main-merge` job
+against `develop`'s future head, so report the live merge run as not verified while still
+flagging any concrete blocker found in step 5 above.
 
 ## 2. Run the host checks
 
@@ -114,7 +125,7 @@ reads most of these, so a change that reruns nothing can still break a page.
 | `values` | every score has its unit, direction, and samples, and its difference when the model has a measured baseline for that dataset and metric. A value nobody measured reads `—` or says so in words | a score without its baseline difference, or an empty cell |
 | `meaning` | a reader who sees only this page draws no wrong conclusion about what was measured, on what, or against what | a sampled score that reads as full coverage |
 | `layout` | no text is cut off, overlapped, or split inside a number, and the page does not scroll sideways, at every width and in both themes | a table that fits at 1440 and overflows at 768 |
-| `design` | the page follows [DESIGN.md](../../artifact-browser/DESIGN.md) and looks like its unchanged siblings | a second kind of expand control |
+| `design` | the page follows [DESIGN.md](../../artifact-browser/DESIGN.md), looks like its unchanged siblings, and keeps UI components minimal (no extra controls, banners, or columns beyond what the task needs) | a second kind of expand control or an extra status badge nobody acts on |
 | `audience` | the customer view shows nothing [the developer view reserves](model-browser.md#customer-view-and-developer-view) | a rail reading in the customer view |
 
 The preview generates its measurements, so it proves how a page renders and nothing about a
@@ -123,16 +134,20 @@ a published score correctly has no difference.
 
 ## 5. Report the result
 
-Write these parts of the description with
+Fill these parts of the pull request description with
 [`models-write-pr-description`](../skills/models-write-pr-description/SKILL.md):
 
-- **`Verification:`** what you inspected and what you saw. State the pages, widths, themes, and
-  audiences, or why no page changed.
-- **`Not verified`:** each criterion without evidence, the reason, and the venue that can
-  supply it.
-- **`High risk`:** only when step 3 found a break.
+- **Top risk and architecture banners:** red `> [!CAUTION]` for high risk (infrastructure edits,
+  unrelated reruns, customer or `sima-cli` breaks, permissions, or `develop` to `main` blockers),
+  amber `> [!WARNING]` when architecture or design needs code-owner review, or blue `> [!NOTE]`
+  when neither applies.
+- **`## Verification` checklist:** check (`[x]`) each completed step with a brief observation of
+  what was inspected and seen, and leave pending or non-applicable steps unchecked (`[ ]`) with
+  their reason or venue (`N/A` or `CI / DevKit pending`). Never write a bare `[x]` or a vague
+  phrase like "UI checked and confirmed consistent".
+- **`Not verified`:** each criterion or stage still lacking evidence, with its reason and venue.
 
-| Verdict | `Verification:` line |
+| Verdict | `UI and README` checklist item |
 |---|---|
-| Rejected | UI checked and confirmed consistent. |
-| Accepted | Inspected the Nemotron 320 ms accuracy table at 390, 768, and 1440 pixels in both themes. The English and Japanese FLEURS rows are named alike, Japanese shows CER with its baseline difference and `—` for WER, and nothing is clipped. |
+| Rejected | `- [x] **UI and README** - UI checked and confirmed consistent.` |
+| Accepted | `- [x] **UI and README** - Inspected Nemotron 320 ms accuracy table at 390, 768, and 1440 px in both themes. English and Japanese FLEURS rows match, Japanese shows CER with baseline delta and \`—\` for WER, nothing clipped.` |

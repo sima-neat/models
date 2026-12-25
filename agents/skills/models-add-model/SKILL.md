@@ -167,10 +167,16 @@ Read the [acceptance bar](../../references/verification.md#the-acceptance-bar) a
     declares accuracy ([benchmark
     locally](../../../docs/local-development.md#benchmark-locally-on-a-modalix-devkit)). A
     direct `performance.py` run sets no clocks and runs no `check-report`, and it needs
-    `--output`, and `--dataset` for a model with an accuracy dataset, beside `--mpk`. The
-    step is done when any standalone example worked, every declared build and stage wrote
-    `model-report.json` and passed its stage test (or its failure or skip is recorded for the
-    description), and each precision step 4 left out has the measurement that rules it out.
+    `--output`, and `--dataset` for a model with an accuracy dataset, beside `--mpk`.
+    After compilation and DevKit runs finish, evaluate the compile log and benchmark numbers:
+    confirm whether every operator lands on the MLA, check surgery and quantization choices
+    against [`sima-compile-model`](../../../skills/sima-compile-model/SKILL.md), compare DevKit
+    accuracy against the GPU CI FP32 baseline, and judge whether throughput, latency, and
+    accuracy make sense or leave room for further optimization. The step is done when any
+    standalone example worked, every declared build and stage wrote `model-report.json` and
+    passed its stage test (or its failure or skip is recorded for the description), each
+    precision step 4 left out has the measurement that rules it out, and the optimization
+    evaluation is ready for the description.
     For an accuracy scheduling change, also record per build the stage wall time and the
     prediction parity with the synchronous path.
 11. Before a push, list the stages the change reruns, per model and build profile, with
@@ -195,13 +201,16 @@ Read the [acceptance bar](../../references/verification.md#the-acceptance-bar) a
     or the description records `Rule, skill, and knowledge updates: none` with the reason.
 13. Judge the finished change against every criterion of the
     [acceptance bar](../../references/verification.md#the-acceptance-bar), using the evidence
-    from steps 8 to 11. A new model always changes its model page and the catalog, so inspect
-    both. Then write the description with
-    [`models-write-pr-description`](../models-write-pr-description/SKILL.md). It reports which
-    stages ran and where. CI publishes the results. The step is done when every criterion
-    passes, has a reason it does not apply, or needs evidence that only CI or a release can
-    supply and is under `Not verified` with that venue, every local run appears in the description
-    labelled local, and every stage not run is under `Not verified`.
+    from steps 8 to 11, and run [`models-verify`](../models-verify/SKILL.md) whenever a visitor
+    could see a difference (a new model always changes its model page and the catalog, so
+    inspect both). Then write the description with
+    [`models-write-pr-description`](../models-write-pr-description/SKILL.md), filling the top
+    risk and architecture banners, the `Flow` graph, the `Optimization` note, and every item of
+    the `Verification` checklist. It reports which stages ran and where. CI publishes the
+    results. The step is done when every criterion passes, has a reason it does not apply, or
+    needs evidence that only CI or a release can supply and is under `Not verified` with that
+    venue, every local run appears in the description labelled local, and every stage not run
+    is under `Not verified`.
 14. Run [`models-review-pr`](../models-review-pr/SKILL.md) in a fresh session or subagent, and give
     it the issue, the target branch, and the description. The step is done when each blocker is
     fixed, and each other finding is fixed or reported to the user.

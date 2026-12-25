@@ -135,33 +135,40 @@ Model authors do not invoke those publication steps themselves.
 
 ## Pull request description
 
-The pull request template holds the sections of a change to shared files. A model change
-replaces `What changed` and `Tests` with one block per model. Fill each section so a reviewer
-can judge the change without running it:
+The pull request template puts risk, summary, flow, and verification on the first screen so a
+reviewer can judge the change quickly. No CI check restricts pull request body wording, so keep
+human descriptions concise while covering every applicable item:
 
-- **Summary:** two or three plain sentences that say why the change is needed and how it meets
-  that need.
-- **Risk:** first which stages the change reruns for which models, following [what a change
-  reruns](adding-a-model.md#9-know-what-a-change-reruns), then each other thing that can break.
-- **High risk:** only when the change breaks a published release, the deployed model browser,
-  or an installed `sima-cli`. Say what breaks, for whom, and how they migrate.
-- **What changed:** for each change to a shared file, what was added, changed, or removed, what
-  was there before, and why.
-- **One block per changed model:** the upstream source and revision, the research paper or
-  technical report or where you looked for one, the license and its redistribution terms,
-  the components in run order with a text diagram of the pipeline, each graph rewrite with
-  its reason, the quantization and compiler options of each build profile, the variants, the accuracy dataset, and a table with each variant's performance and accuracy. Give the reference used for
-  each dataset, if any, and its source. Use the measured baseline when available.
-  Only non-ONNX models can fall back to a published score for the evaluated split.
-- **Not verified:** each stage or check that did not run, and why.
-- **Tested locally:** which stages you ran for each build and whether each passed:
-  compilation, MPK verification, the compile tests, performance, and accuracy.
-- **Verification:** what you inspected and what you saw. A change to a name, a dataset, a
-  README, a reference score, or browser code changes a page, so open that page in the
+- **High risk:** replace the opening blue note with a red `> [!CAUTION]` banner whenever the
+  change touches infrastructure (`tools/`, `scripts/`, `.github/`, `schemas/`,
+  `artifact-browser/`, `website/`, or `deps/`), reruns unrelated models (following [what a change
+  reruns](adding-a-model.md#9-know-what-a-change-reruns)), breaks a published release, the deployed
+  browser, or an installed `sima-cli`, or introduces a `develop` to `main` merge blocker. List
+  the exact items that need review and approval.
+- **Architecture review needed:** add an amber `> [!WARNING]` banner at the top whenever the
+  design is new, differs from existing patterns, or has an open trade-off that needs code-owner
+  attention, naming the files and the decision to settle. When neither high risk nor architecture
+  review applies, keep the opening blue `> [!NOTE]` stating `No high risk` and
+  `Infrastructure untouched`.
+- **Executive summary:** three or four short bullets stating why the change is needed, what
+  changed, and the key outcome.
+- **Flow:** a Mermaid flowchart (or text diagram) showing the model pipeline (inputs, MLA
+  components, CPU steps, decoder, outputs, and timing span) or how changed scripts, workflows,
+  tests, and consumers connect, with `(new)` and `(changed)` markers. On a model change, put the
+  per-build performance and accuracy table and a one-line optimization and benchmark evaluation
+  directly below the flowgraph.
+- **Verification:** unified checkboxes covering impact and infrastructure, host and CI tests, UI
+  and README inspection (open affected pages in the
   [local preview](https://github.com/sima-neat/models/blob/develop/artifact-browser/README.md#run-the-browser-locally)
-  at phone, tablet, and desktop width in both themes. For example: "Inspected the accuracy
-  table at 390, 768, and 1440 pixels in both themes. Both FLEURS rows are named alike and
-  nothing is clipped." If no page changed, say why. "UI checked" is not enough.
+  at phone, tablet, and desktop width in both themes, confirm minimal UI and human-readable docs,
+  and state what you saw rather than "UI checked"), code readability and reference adherence,
+  compile and optimization, DevKit benchmarks and GPU CI FP32 baseline comparison, and self-review.
+  Check `[x]` only with a short observation of what was verified, and leave pending or
+  non-applicable items unchecked `[ ]` with the reason.
+- **Not verified:** each stage or check that did not run, by build and venue, and why.
+- **Details (collapsed):** place provenance (upstream source and revision, paper or where you
+  looked, license and redistribution terms), full surgery and compile parameters, and the test
+  inventory inside a collapsed `<details>` block so the top of the description stays scannable.
 - **Rule, skill, and knowledge updates:** each guide or skill the change corrects or extends,
   or `none` with the reason.
 

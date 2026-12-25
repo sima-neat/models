@@ -395,22 +395,22 @@ def test_skills_have_the_required_shape() -> None:
 
 
 PULL_REQUEST_FIELDS = (
-    "Summary",
-    "Risk",
     "High risk",
-    "Not verified",
-    "Tested locally",
+    "Architecture review needed",
+    "Executive summary",
+    "Flow",
     "Verification",
+    "Not verified",
     "Rule, skill, and knowledge updates",
 )
 
 
 def _missing_pull_request_fields(text: str) -> list[str]:
-    """The required fields the text does not introduce as a heading, a bold label, or a line label."""
+    """The required fields the text does not introduce as a heading, a bold label, a banner, or a line label."""
     return [
         field
         for field in PULL_REQUEST_FIELDS
-        if not re.search(rf"^(?:## {field}$|{field}:|(?:<!-- )?- \*\*{field}:\*\*)", text, re.MULTILINE)
+        if not re.search(rf"^(?:## {field}$|{field}:|(?:<!-- )?(?:> )?(?:- )?\*\*{field}\b)", text, re.MULTILINE)
     ]
 
 
@@ -419,7 +419,7 @@ def test_pull_request_guides_require_the_same_fields() -> None:
     contributing = (ROOT / "docs/contributing.md").read_text(encoding="utf-8")
     guides = {
         "the model template": skill.partition("## Model changes")[2].partition("\n````\n")[0],
-        "the shared tooling template": skill.partition("## Shared tooling or docs")[2].partition("\n```\n")[0],
+        "the shared tooling template": skill.partition("## Shared tooling or docs")[2].partition("\n````\n")[0],
         "the GitHub template": (ROOT / ".github/PULL_REQUEST_TEMPLATE.md").read_text(encoding="utf-8"),
         "docs/contributing.md": contributing.partition("## Pull request description")[2].partition("\n## ")[0],
     }

@@ -1,32 +1,58 @@
 <!-- agents/skills/models-write-pr-description/SKILL.md owns these sections and their rules.
-     For a model change, replace `What changed` and `Tests` with one block per model, as that file shows. -->
+     No CI check restricts pull request body wording. Human contributors may keep this short.
+     For a model change, place the results table and Optimization line under Flow, and move provenance into Details. -->
 
-## Summary
+> [!NOTE]
+> **No high risk.** Infrastructure untouched. No `develop` to `main` blocker. Routine review.
 
-<!-- Two or three plain sentences. Open with why the change is needed, then say how it meets that need. -->
+<!-- Replace the NOTE banner above with CAUTION and/or WARNING whenever high risk or architecture review applies:
+> [!CAUTION]
+> **High risk** (approval required)
+> - **Infrastructure:** <paths touched under tools/, scripts/, .github/, schemas/, artifact-browser/, website/, deps/ and why>
+> - **Reruns:** <which stages rerun for which models, and the input that causes each>
+> - **Develop to main:** <concrete blocker, or none>
+> - **Approval needed:** <exact decision or breaking change to approve>
 
-## Risk
+> [!WARNING]
+> **Architecture review needed**
+> - <What is new, non-standard, or uncertain, with file/line links and the decision to settle.>
+-->
 
-- **Reruns:** <!-- Which stages rerun for which models, and the input that causes each, or none. A shared file that reruns unrelated models comes first. -->
-<!-- - **High risk:** what breaks in a published release, the deployed browser, or an installed sima-cli, for whom, and the migration. Leave the line out when nothing does. -->
-<!-- One line for each other thing that can break, and for whom. -->
+## Executive summary
 
-## What changed
+- <!-- Why this change is needed. -->
+- <!-- What changed at a high level. -->
+- <!-- Key result, delta, or decision needed. -->
 
-<!-- One line per change: **Added**, **Changed**, or **Removed**, what the file, command, or workflow says or does now and what it said or did before, and why. Files that get the same change share one line. -->
+## Flow
 
-## Tests
+```mermaid
+flowchart LR
+  a["Input or trigger"] --> b["Changed step (changed)"] --> c["Output or gate"]
+```
 
-| Test | Checks |
-|---|---|
+<!-- For a model change, put the per-build results table and Optimization line right here. -->
+
+## Verification
+
+- [ ] **Impact and infra** - <!-- reruns, infrastructure untouched or listed above, develop to main check -->
+- [ ] **Host and CI tests** - <!-- ruff, format, pytest, model-registry validate, sima-cli / portal smoke -->
+- [ ] **UI and README** - <!-- pages/widths/themes inspected, minimal UI, human-readable README/docs, or N/A -->
+- [ ] **Code and references** - <!-- coding-style.md, script/test reference guides, repo structure, graph topology -->
+- [ ] **Compile and optimization** - <!-- compiled, verify-artifact, MLA placement and recipe checked, or N/A -->
+- [ ] **Benchmarks and FP32 baseline** - <!-- DevKit performance/accuracy, GPU CI FP32 link, results evaluated, or N/A -->
+- [ ] **Self-review and lessons** - <!-- fresh models-review-pr cleared, lessons recorded -->
 
 ## Not verified
 
-<!-- What did not run, and why. -->
+<!-- What did not run, by build and venue, and why. Omit or write "None." when everything ran. -->
 
-Tested locally: <!-- The checks and stages that passed, and any that failed or did not run. -->
+<details>
+<summary>Details: changed files, provenance, and tests</summary>
 
-Verification: <!-- What you inspected and what you saw: the pages, widths, themes, and audiences, or why no page changed. -->
+<!-- What changed, Tests table, or model provenance (Source, Paper, License, Surgery, Compile, Variants). -->
+
+</details>
 
 Rule, skill, and knowledge updates: <!-- The file and the lesson, or none with the reason. -->
 Refs #

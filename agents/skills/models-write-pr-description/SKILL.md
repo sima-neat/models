@@ -5,9 +5,11 @@ description: Write or update the description of a sima-neat/models pull request 
 
 # Write a Models pull request description
 
-A person reads the description top to bottom in a minute and knows what changed, what it
-measured by build and venue, what reran, and what nobody checked. Write it as
-[Writing](#writing) says so that reader finds each point without reading the rest.
+A code owner reads the top screen in 30 seconds and knows three things: whether high risk or
+architecture review needs their attention, what changed visually in the flowgraph and results,
+and whether verification ran with real proof. Heavy provenance and file lists stay one click away
+in a collapsed `<details>` block. No CI check restricts pull request body wording, so keep the
+prose direct and never pad a section.
 
 ## Before writing
 
@@ -16,109 +18,149 @@ Read the guides that govern each part of the description before drafting:
 - [`rules.md` "Stages and fingerprints"](../../rules.md#stages-and-fingerprints),
   [`rules.md` "Before a push"](../../rules.md#before-a-push), and
   [what a change reruns](../../../docs/adding-a-model.md#9-know-what-a-change-reruns) to
-  write the `Reruns` line accurately.
-- [`flowgraph.md`](../../references/flowgraph.md) before drawing any model graph.
+  state reruns accurately.
+- [`flowgraph.md`](../../references/flowgraph.md) before drawing the `## Flow` graph (required
+  for both model pull requests and shared tooling, CI, or browser pull requests).
 - [`ci-flow.md`](../../references/ci-flow.md) and
   [`publication.md`](../../references/publication.md) when reading CI job durations, runner
   summaries, or published results.
-- [`verification.md`](../../references/verification.md) for the acceptance bar and
-  [what the `Verification:` line must hold](../../references/verification.md#5-report-the-result).
+- [`verification.md`](../../references/verification.md) for the acceptance bar, infrastructure and
+  `develop` to `main` checks, and the unified `## Verification` checklist.
 - [`rules.md` "Where a lesson goes"](../../rules.md#where-a-lesson-goes) for the closing
   `Rule, skill, and knowledge updates:` line.
 - [`writing-docs.md` "Language"](../../references/writing-docs.md#language) for plain English.
+
+## Top banners (always first, always same color)
+
+Open every pull request description with GitHub's native colored alert banners in this exact
+order:
+
+1. **Red `> [!CAUTION]` (`**High risk**`):** include whenever the change touches infrastructure
+   (`tools/`, `scripts/`, `.github/`, `schemas/`, `artifact-browser/`, `website/`, or `deps/`),
+   reruns models the pull request is not about, breaks a published release, the deployed browser,
+   or an installed `sima-cli`, changes permissions or runners, or introduces a `develop` to
+   `main` blocker. Name each risk and the exact item that needs approval.
+2. **Amber `> [!WARNING]` (`**Architecture review needed**`):** include whenever the change adds
+   a new pattern, deviates from existing conventions, changes repository architecture, or leaves
+   the agent uncertain about a design choice. State what is new or uncertain, the file and line
+   range, and the decision to settle.
+3. **Blue `> [!NOTE]` (`**No high risk.**`):** include only when neither red nor amber applies.
+   Write: `**No high risk.** Infrastructure untouched. No develop to main blocker. Routine review.`
 
 ## Steps
 
 1. Read the linked issue, every commit, and the full diff. List each changed model, each
    declared build profile, and each changed file outside `models/`. A family that shares one
    recipe is one block.
-2. Write the Summary, then `Risk` (starting with `Reruns`), then each model's block from the
-   sources under [Fields](#fields), and draw its graph with
-   [`flowgraph.md`](../../references/flowgraph.md), with change markers.
-3. First pass, when the pull request opens: write each stage cell as `running`, `not run`, or
-   `reused`, and leave out published values. Put any local measurements under the table
-   labelled `Local:`.
-4. Second pass, after CI publishes: fill each cell from the published results and name the
+2. Decide the top banners (red `CAUTION`, amber `WARNING`, or blue `NOTE`).
+3. Write `## Executive summary` (3 or 4 short bullets), then `## Flow` using
+   [`flowgraph.md`](../../references/flowgraph.md) with `(new)`, `(changed)`, and `(removed)`
+   markers.
+4. For a model change, put the per-build results table and a one-line **Optimization** evaluation
+   immediately under `## Flow`, and put provenance, license, surgery, and compile details inside
+   the collapsed `<details>` block. For shared tooling or docs, put `What changed` and `Tests`
+   inside `<details>`.
+5. First pass, when the pull request opens: write each stage cell as `running`, `not run`, or
+   `reused`, and leave out published values. Put any local measurements under the table labelled
+   `Local:`.
+6. Second pass, after CI publishes: fill each cell from the published results and name the
    commit they came from. Repeat after each push that changes a result.
-5. Check every claim against a file or a run. Remove what you cannot check, or move it under
-   `Not verified`, naming each affected build and venue.
-6. Read the draft as the reviewer: cut each line that tells them nothing they would act on.
-7. For a draft, return the text for review. When publication is authorized, use
+7. Fill every item in the unified `## Verification` checklist. Check `[x]` only with a short
+   observation of what was inspected and seen, never a bare `[x]`. Leave unrun or non-applicable
+   items unchecked `[ ]` with `N/A` or the venue that supplies the proof, and list unrun required
+   proof under `## Not verified`.
+8. Check every claim against a file or a run, then read the draft top to bottom and cut any line
+   the reviewer would not act on.
+9. For a draft, return the text for review. When publication is authorized, use
    `gh pr edit <number> --body-file <file>` and read the published body back.
 
 ## Completion checks
 
 The description is done when:
 
-- Each changed model has its block and flowgraph (with the timed steps
-  noted under the graph), or a tooling/docs pull request uses the shared tooling template.
+- The top banner accurately signals high risk (including any infrastructure edit, unrelated
+  rerun, or `develop` to `main` blocker), architecture review need, or routine no-risk status.
+- `## Executive summary` fits in 3 to 4 short bullets and `## Flow` shows the changed path.
 - Every declared build profile has its own status across venues (published CI, fresh local
   DevKit, saved-report replay, and host tests), with spot checks distinguished from full
   per-build qualification.
-- Any changed methodology, timing, measured deltas, effects on `expected` values
-  and gates, and earlier failures or skips are recorded separately and accurately.
-- Every skipped stage (`run_tests: false`), unrun build or stage, fidelity-only output, and
-  missing proof appears under `Not verified`, broken down by build and venue.
-- List pending profiles, explain each disabled test and link the tracking issues. For changed
-  baselines or expectations, give the old and new values, explain the change,
-  link the source run and report the replay result.
-- `Reruns` names invalidated fingerprints and dispatched CI jobs, `Verification:` states
-  what was inspected and what was seen, never only that a check happened, and the closing
-  `Rule, skill, and knowledge updates:` line names each lesson or states `none` with the
-  reason.
+- Model pull requests include the GPU `Reference Accuracy` CI run link (when an ONNX baseline
+  was measured) and a concise **Optimization** evaluation of MLA placement and benchmark results.
+- Any changed methodology, timing, measured deltas, effects on `expected` values and gates, and
+  earlier failures or skips are recorded separately and accurately.
+- Every item in `## Verification` has a concrete observation or explicit `N/A` / pending venue,
+  every skipped stage (`run_tests: false`) and missing proof appears under `## Not verified`, and
+  the closing `Rule, skill, and knowledge updates:` line names each lesson or states `none` with
+  the reason.
 
 ## Model changes
 
 ````markdown
-## Summary
-<Two or three plain sentences, without labels. Open with why the change is needed, then say
-how it meets that need. Say what changed only where the reason does not already show it.>
+> [!CAUTION]
+> **High risk** (omit when no high risk applies, and use `> [!NOTE]` when neither CAUTION nor WARNING applies)
+> - **Infrastructure:** untouched | <paths under tools/, scripts/, .github/, schemas/, artifact-browser/, website/, deps/ and why>
+> - **Reruns:** <which stages rerun for which models, and the input that causes each, or none>
+> - **Develop to main:** no blocker | <concrete blocker and action needed before main>
+> - **Approval needed:** <what breaks or needs code-owner approval>
 
-## Risk
-- **Reruns:** <which stages rerun for which models, and the input that causes each, or none>
-- **High risk:** <what breaks in a published release, the deployed browser, or an installed `sima-cli`, for whom, and the migration. Leave the line out when nothing does.>
-- <Each other thing that can break, and for whom. Leave the line out when nothing can.>
+> [!WARNING]
+> **Architecture review needed** (omit when routine)
+> - <What is new, non-standard, or uncertain, with file/line links and the decision to settle.>
 
-## <model_id>
-- **Source:** [<repository>@<short revision>](<repository>/tree/<revision>)
-- **Paper:** [<title>](<`upstream.paper_url`>) | none. <Where you looked, and why nothing there counts.>
-- **License:** <spdx>, redistribution <allowed, restricted, prohibited, or unknown>, <downloadable or not available for download>. <Which license file ships in the package and where it is pinned, or why none ships. For weights SiMa.ai fine-tuned, also the `NOTICE` and `CREDITS.md` files.>
-- **Components:** <each component in run order, where it runs, and the host step between them>
-- **Conversion:** <the run or pull request that published it, or unchanged>
-- **Surgery:** <each rewrite and why the compiler or the MLA needs it, or none>
-- **Numerical fidelity:** <each build's worst output: its metric, value, and limit, or none declared>
-- **Compile:** <weights, activations, and calibration per build profile, and each compiler option away from its default with its reason>
-- **Variants:** <each build profile and what sets it apart. A commented-out profile with its reason.>
-- **Accuracy:** <dataset and split scored>, judged against <the baseline | the published score (not ONNX) | no reference>. <For a baseline, its command and reviewed `reference-metrics.yaml`.> Published score, as a diagnostic, from [<page>](<pinned source URL>), measured at <its conditions>. <Whether the source model reports its score on this dataset.>
-- **Builds:** every push | when it changes | on demand
+## Executive summary
+- <Why the change is needed, in one plain sentence.>
+- <What changed at a high level.>
+- <Key measured outcome or decision needed.>
 
-```text
-<flowgraph drawn with agents/references/flowgraph.md, with change markers>
+## Flow
+
+```mermaid
+<flowgraph drawn with agents/references/flowgraph.md, with (new)/(changed)/(removed) markers>
 ```
 
 | Build | Compile | Performance | Accuracy | Reference | Compile time | Benchmark time | Runner |
 |---|---|---|---|---|---|---|---|
 | <profile> | passed | passed, 32.1 fps (+0.4%) | passed, coco_map 0.442 (-0.001) | 0.451 published, 0.447 FP32 | 41 min | 12 min + 38 min | expensive, spot |
 
+**Optimization:** <MLA placement from compile log, surgery/quantization confirmed against `sima-compile-model`, and whether speed and accuracy make sense or leave room for optimization.>
 Results from commit <sha>.
 
-## Other changes
-- <One line per changed file outside the model folders: the file and why it changes.>
+## Verification
+- [x] **Impact and infra** - <reruns, infrastructure untouched or listed above, develop to main check>
+- [x] **Host and CI tests** - <ruff, format, pytest, model-registry validate, and any skipped tests>
+- [x] **UI and README** - <pages/widths/themes inspected and what was seen, minimal UI, human-readable README, or N/A>
+- [x] **Code and references** - <coding-style.md, script/test reference guides, repo structure, graph topology>
+- [x] **Compile and optimization** - <compiled, verify-artifact, compile tests, MLA placement checked>
+- [x] **Benchmarks and FP32 baseline** - <DevKit performance/accuracy, GPU CI FP32 run link, results evaluated>
+- [x] **Self-review and lessons** - <fresh models-review-pr cleared, lessons recorded>
 
 ## Not verified
-<What did not run, by build and venue, and why.>
+<What did not run, by build and venue, and why. Write "None." when everything ran.>
 
-Tested locally: <the stages that passed, and any that failed or did not run>
+<details>
+<summary>Details: &lt;model_id&gt; provenance, recipe, and other changes</summary>
 
-Verification: <what you inspected and what you saw: the pages, widths, themes, and audiences, or why no page changed>
+- **Source:** [<repository>@<short revision>](<repository>/tree/<revision>)
+- **Paper:** [<title>](<`upstream.paper_url`>) | none. <Where you looked, and why nothing there counts.>
+- **License:** <spdx>, redistribution <allowed, restricted, prohibited, or unknown>, <downloadable or not available for download>. <License files pinned, plus `NOTICE` and `CREDITS.md` for SiMa.ai fine-tuned weights.>
+- **Components:** <each component in run order, where it runs, and the host step between them>
+- **Conversion:** <the run or pull request that published it, or unchanged>
+- **Surgery:** <each rewrite and why the compiler or the MLA needs it, or none>
+- **Numerical fidelity:** <each build's worst output: its metric, value, and limit, or none declared>
+- **Compile:** <weights, activations, calibration per profile, and non-default options with reasons>
+- **Variants:** <each build profile and what sets it apart, plus any commented-out profile with its reason>
+- **Accuracy:** <dataset and split scored>, judged against <baseline (GPU CI run link + reviewed `reference-metrics.yaml`) | published score (not ONNX) | no reference>.
+- **Builds:** every push | when it changes | on demand
+- **Other changes:** <changed files outside `models/` and why, or none>
+
+</details>
 
 Rule, skill, and knowledge updates: <file and lesson, or none with the reason>
 Refs #<issue>
 ````
 
-Leave out `Other changes` when the pull request touches only model folders. Add a `Links:`
-line above `Refs` only when the change has a conversion pull request or a Dataset Registry
-change. Omit input hashes, pinned tool versions, and routine commands. `model.yaml` and
+Add a `Links:` line above `Refs` only when the change has a conversion pull request or a Dataset
+Registry change. Omit input hashes, pinned tool versions, and routine commands. `model.yaml` and
 `deps/manifest.json` pin the first two, and the runner scripts fix the third.
 
 `Results from commit` names one commit per group of builds when the builds came from different
@@ -175,7 +217,8 @@ its line.
 | License | `license.spdx` and `license.redistribution` in `model.yaml`, and the `downloadable` value of that ID in `artifact-browser/licenses.json`. How it is handled: each `license` resource under `resources`, with the repository and commit that its `uri`, or its `repository` and `revision`, pin, and where its files install. Say so when the weights carry a second license, when the text is pinned from another repository, when the change adds the license to `licenses.json`, when no file ships because the license forbids redistribution, and, for weights SiMa.ai fine-tuned, which `NOTICE` and `CREDITS.md` ship or why no `CREDITS.md` is needed ([license](../../../docs/metadata-schema.md#license), [license files in the package](../../../docs/metadata-schema.md#license-files-in-the-package), [models SiMa.ai fine-tuned](../../../docs/metadata-schema.md#models-simaai-fine-tuned)) |
 | Reference | the `reference_metrics` values for the metric and dataset the Accuracy cell reports: the `published` score of the source model's authors and the `baseline` score on the package's own inputs, each labelled ([reference metrics](../../../docs/metadata-schema.md#reference-metrics)). Give both when the model declares both. Write `none` when it declares neither, and say so under `Not verified`, because the accuracy then has nothing to be judged against |
 | Variants | `build_profiles` in `model.yaml`, each with the parameters that differ from the others, and each commented-out profile with the reason in its comment |
-| Accuracy | the model's first `accuracy` dataset and its split. The published score's page and conditions are the `source` and `conditions` of its `reference_metrics` entry ([reference metrics](../../../docs/metadata-schema.md#reference-metrics)). The reference is the baseline when `reference_metrics` declares one for that dataset; otherwise an ONNX model has none and another format uses the published score ([comment out a variant far below its reference score](../../../docs/adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)). Compare the dataset with the one the source's paper or model card reports its score on, and say so when they differ |
+| Accuracy | the model's first `accuracy` dataset and its split. The published score's page and conditions are the `source` and `conditions` of its `reference_metrics` entry ([reference metrics](../../../docs/metadata-schema.md#reference-metrics)). The reference is the baseline when `reference_metrics` declares one for that dataset (include the GPU **Reference Accuracy** CI run link when produced or updated). Otherwise an ONNX model has none and another format uses the published score ([comment out a variant far below its reference score](../../../docs/adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)). Compare the dataset with the one the source's paper or model card reports its score on, and say so when they differ |
+| Optimization | compile log MLA placement (confirming no unintended CPU fallback), surgery and quantization confirmation against [`sima-compile-model`](../../../skills/sima-compile-model/SKILL.md), and a short judgment of whether measured throughput, latency, and accuracy make sense or leave room for further optimization |
 | Other changes | each changed file outside `models/`, from the diff |
 | Conversion | the **Vulcan Model Convert** run or the pull request that published the files `conversion.outputs` lists ([publish a conversion](../../../docs/conversion-artifacts.md#publish-a-conversion)). `unchanged` when the conversion fingerprint is the target branch's |
 | Numerical fidelity | the compile's comparison of the build's outputs with ONNX, from its `numerical-fidelity.json`, against the limits `numerical_fidelity` in `model.yaml` declares |
@@ -230,93 +273,114 @@ for what no source gives. `Not verified` also names each model output that only
 
 ## Shared tooling or docs
 
-A pull request that changes no model folder draws no graph:
+A pull request that changes shared tooling, CI, browser code, or docs also draws a `## Flow`
+graph showing how the changed components connect:
 
-```markdown
-## Summary
-<Two or three plain sentences, without labels. Open with why the change is needed, then say
-how it meets that need. Say what changed only where the reason does not already show it.>
+````markdown
+> [!CAUTION]
+> **High risk** (omit when no high risk applies, and use `> [!NOTE]` when neither CAUTION nor WARNING applies)
+> - **Infrastructure:** <paths under tools/, scripts/, .github/, schemas/, artifact-browser/, website/, deps/ and why, or untouched>
+> - **Reruns:** <which stages rerun for which models, and the input that causes each, or none>
+> - **Develop to main:** no blocker | <concrete blocker and action needed before main>
+> - **Approval needed:** <what breaks or needs code-owner approval>
 
-## Risk
-- **Reruns:** <which stages rerun for which models, and the input that causes each, or none>
-- **High risk:** <what breaks in a published release, the deployed browser, or an installed `sima-cli`, for whom, and the migration. Leave the line out when nothing does.>
-- <Each other thing that can break, and for whom. Leave the line out when nothing can.>
+> [!WARNING]
+> **Architecture review needed** (omit when routine)
+> - <What is new, non-standard, or uncertain, with file/line links and the decision to settle.>
 
-## What changed
+## Executive summary
+- <Why the change is needed, in one plain sentence.>
+- <What changed at a high level.>
+- <Key outcome or decision needed.>
+
+## Flow
+
+```mermaid
+<flowgraph drawn with agents/references/flowgraph.md, with (new)/(changed)/(removed) markers>
+```
+
+## Verification
+- [x] **Impact and infra** - <reruns, infrastructure untouched or listed above, develop to main check>
+- [x] **Host and CI tests** - <ruff, format, pytest, sima-cli / portal smoke, and any skipped tests>
+- [x] **UI and README** - <pages/widths/themes inspected and what was seen, minimal UI, human-readable docs, or N/A>
+- [x] **Code and references** - <coding-style.md, verification.md, repo test guides, repo structure>
+- [ ] **Compile and optimization** - N/A (no model recipe changed)
+- [ ] **Benchmarks and FP32 baseline** - N/A (no model recipe changed)
+- [x] **Self-review and lessons** - <fresh models-review-pr cleared, lessons recorded>
+
+## Not verified
+<What did not run, and why. Write "None." when everything ran.>
+
+<details>
+<summary>Details: what changed and tests</summary>
+
+### What changed
 - <One line per change: **Added**, **Changed**, or **Removed**, what the file, command, or workflow says or does now and what it said or did before, and why. Files that get the same change share one line.>
 
-## Tests
+### Tests
 | Test | Checks |
 |---|---|
 | `<file>` | <the behaviors it covers, in one short sentence> |
 
-## Not verified
-<What did not run, and why.>
-
-Tested locally: <the checks that passed, and any that failed or did not run>
-
-Verification: <what you inspected and what you saw: the pages, widths, themes, and audiences, or why no page changed>
+</details>
 
 Rule, skill, and knowledge updates: <file and lesson, or none with the reason>
 Refs #<issue>
-```
+````
 
 ## Example
 
-A change that raises `calibration_samples` of the `w8a8` profile. Only the changed field line
-appears, because the model already exists. The numbers are illustrative.
+A change that raises `calibration_samples` of the `w8a8` profile. The numbers are illustrative.
 
 ````markdown
-## Summary
-The yolo26n `w8a8` build lost more COCO mAP to quantization than `w8a16` did. It now calibrates on 20 images in place of 10, which raises its COCO mAP by 0.002.
+> [!NOTE]
+> **No high risk.** Infrastructure untouched. No `develop` to `main` blocker. Routine review.
 
-## Risk
-- **Reruns:** yolo26n `w8a8` compile, performance, and accuracy, because `calibration_samples` is a compile input. No other build or model reruns.
+## Executive summary
+- The yolo26n `w8a8` build lost more COCO mAP to quantization than `w8a16` did.
+- `w8a8` now calibrates on 20 `coco-2017-cal` images instead of 10 (`w8a16` and `w16a16` unchanged).
+- Raises `w8a8` COCO mAP by +0.002 to 0.383 while throughput stays at 966.4 fps (+0.2%).
 
-## yolo26n
-- **Compile:** `w8a8` now calibrates on 20 coco-2017-cal images (was 10). `w8a16` and `w16a16` are unchanged.
+## Flow
 
-```text
-How does an input become a result in yolo26n?
-
-   ┌───────────────────────────┐
-   │ RGB image                 │
-   └───────────────────────────┘
-                 │ letterboxed to 640×640×3 RGB, 0 to 1
-╭┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄│┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄╮
-┆ MLA            ▼                                            ┆
-┆  ┌───────────────────────────┐                              ┆
-┆  │ model (changed)           │                              ┆
-┆  └───────────────────────────┘                              ┆
-╰┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄│┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄╯
-                 │ bbox_0 to bbox_2: 80×80, 40×40, 20×20 cells × 4 distances
-                 │ class_logit_0 to class_logit_2: the same cells × 80 logits
-                 ▼
-   ┌───────────────────────────┐
-   │ BoxDecode YoloV26         │
-   └───────────────────────────┘
-                 │ boxes, classes, scores
-                 ▼
-   ┌───────────────────────────┐
-   │ Boxes and class scores    │
-   └───────────────────────────┘
+```mermaid
+flowchart TD
+  in["RGB image"] -->|"letterboxed 640x640x3 RGB, 0 to 1"| model
+  subgraph MLA
+    model["model (changed: 20 calibration images)"]
+  end
+  model -->|"bbox_0..2, class_logit_0..2"| dec["BoxDecode YoloV26"]
+  dec -->|"boxes, classes, scores"| out["Boxes and class scores"]
 ```
 
 | Build | Compile | Performance | Accuracy | Reference | Compile time | Benchmark time | Runner |
 |---|---|---|---|---|---|---|---|
-| w8a8 | passed | skipped, 966.4 fps (+0.2%) | passed, coco_map 0.383 (+0.002) | 0.409 FP32 baseline | 19 min | 6 min + 24 min | default, spot |
+| w8a8 | passed | passed, 966.4 fps (+0.2%) | passed, coco_map 0.383 (+0.002) | 0.409 FP32 baseline | 19 min | 6 min + 24 min | default, spot |
 | w8a16 | reused | reused, 610.2 fps | reused, coco_map 0.386 | 0.409 FP32 baseline | reused | reused | default, spot |
 | w16a16 | reused | reused, 315.5 fps | reused, coco_map 0.403 | 0.409 FP32 baseline | reused | reused | default, spot |
 
+**Optimization:** all model layers run on MLA, surgery and `w8a8` calibration match `sima-compile-model`, and 966.4 fps / 0.383 mAP (within 6.4% of 0.409 FP32 baseline) is expected for INT8 with no further cheap gain.
 Local: w8a8 on a Modalix DevKit (fresh run, MLA 1 GHz, CPU 1.4 GHz, commit 0123abc): 964.9 fps, coco_map 0.383
 Results from commit 0123abc.
 
+## Verification
+- [x] **Impact and infra** - Only yolo26n `w8a8` compile, performance, and accuracy rerun. Infrastructure untouched. No `develop` to `main` blocker.
+- [x] **Host and CI tests** - Ruff lint and format, `python -m pytest`, and `model-registry validate models/yolo26n` passed.
+- [ ] **UI and README** - N/A (no name, text, reference score, or browser code changed).
+- [x] **Code and references** - Checked `coding-style.md` and `compile.md`. Only `calibration_samples` changed.
+- [x] **Compile and optimization** - `w8a8` compiled, `verify-artifact` and compile tests passed, compile log confirms full MLA placement.
+- [x] **Benchmarks and FP32 baseline** - Fresh DevKit `w8a8` performance and accuracy passed against the existing GPU CI FP32 baseline (0.409).
+- [x] **Self-review and lessons** - Fresh `models-review-pr` cleared, no new skill lesson needed.
+
 ## Not verified
-The performance tests were disabled while the first reports were pending. The published `w8a8` report passed replay after the tests were enabled. #<follow-up> tracks replay of the two reused reports. No second DevKit was tested.
+No second DevKit was tested.
 
-Tested locally: host (Ruff lint and formatting, `python -m pytest`, `model-registry validate models/yolo26n`), compile, `verify-artifact`, compile tests, and fresh DevKit accuracy passed for `w8a8`. Performance ran with its stage test skipped.
+<details>
+<summary>Details: yolo26n recipe change</summary>
 
-Verification: compared every fingerprint with `develop`: only the three `w8a8` stages changed. No page was inspected, because the change edits no text, name, or reference score the model page shows.
+- **Compile:** `w8a8` now calibrates on 20 `coco-2017-cal` images (was 10). `w8a16` and `w16a16` are unchanged.
+
+</details>
 
 Rule, skill, and knowledge updates: none, because the change applies the existing calibration guidance.
 Refs #<issue>
@@ -333,15 +397,17 @@ Refs #<issue>
 
 ## Writing
 
-- **Lead with why.** The Summary opens with the reason for the change, in plain sentences a
-  reader new to it understands: a problem, a request, or a model the catalog lacks. Then it
-  says how the change meets that reason, so the reviewer knows what to look for in the diff.
-  Each field line gives its reason beside its fact in the same way.
-- **Risk comes second and is never left out.** A change to a shared file that reruns models
-  the pull request is not about opens the `Reruns` line: the file, the stages, and how many
-  models.
-- **One line per field, and no line a reviewer would not act on.** A model block fits on one
-  screen.
+- **Risk and architecture come first, always in the same place and color.** Put red `> [!CAUTION]`
+  and amber `> [!WARNING]` banners at line 1 whenever high risk or architecture review applies,
+  or blue `> [!NOTE]` when neither applies. A change to a shared file that reruns unrelated
+  models opens `Reruns` inside `CAUTION` with the file, the stages, and how many models.
+- **Lead with why.** `## Executive summary` fits in 3 to 4 short bullets: why the change is
+  needed, what changed, and the key outcome.
+- **Show the flow visually.** Draw `## Flow` for every non-trivial change so the reviewer does
+  not reconstruct architecture from prose. Put provenance, full recipes, and file inventories
+  inside `<details>` so the visible page fits on one screen.
+- **Keep `## Verification` concrete and scannable.** Check `[x]` only with a short observation of
+  what was verified, and keep `## Not verified` strictly for unrun proof and its venue.
 - **A `What changed` line says what is different and why.** A reader who has not opened the
   diff knows from it what was added, changed, or removed, what was there before, and the
   reason. Naming the file and its topic is not enough:
@@ -354,7 +420,7 @@ Refs #<issue>
   value never stands for several variants.
 - **Keep only what the reviewer needs to judge the change:** what changed, what it measured,
   what reran, and what can break. For a change to an existing model, a field line that did not
-  change is left out. A new model gets every line.
+  change is left out of `Details`. A new model gets every line.
 - **Leave out the rest.** How the work went, what was tried, failures on earlier commits,
   investigations of other issues, and anything the diff already shows stay in commit messages
   or issue comments. Commands, file hashes, and tool versions stay out, because the repository
@@ -362,10 +428,8 @@ Refs #<issue>
 - **A Tests row names the behaviors its file covers in one short sentence.** The test names
   hold the inputs, edge cases, and messages. Give a threshold only when the reviewer must
   judge it.
-- **`Tested locally` and `Not verified` hold only what supports or limits a claim the
-  description makes.** Each entry names the check, build, venue, and result without raw output.
-- **State each fact once.** A fact in the Summary does not come back in a model block, `Risk`,
-  or `Not verified`.
+- **State each fact once.** A fact in `Executive summary` does not come back in `Details` or
+  `Not verified`.
 - **Use the model README's name for each thing** and keep it the same in every section. Give a
   number with its unit, and a link with a short label where a bare URL or hash would run long.
 - **Follow the [language rules](../../references/writing-docs.md#language):** full sentences,

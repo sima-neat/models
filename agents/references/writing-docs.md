@@ -81,6 +81,40 @@ fails with the sentence that causes it:
 - No fact repeats one on another page. Link to that page.
 - A limit or a warning comes before the step it affects, not after it.
 
+## Good and bad examples
+
+Use these pairs to judge whether a page is human-readable.
+
+Opening a task page:
+
+- **Bad:** "This comprehensive guide walks you through the seamless end-to-end process of
+  downloading pre-compiled models from the Model Browser so you can get started quickly."
+  (Filler praise that changes nothing the reader does.)
+- **Good:** "Download a compiled model package from the Model Browser or `sima-cli` to run it on
+  a Modalix DevKit. You need `sima-cli` installed and network access to the public catalog."
+
+Placing a warning:
+
+- **Bad:** "Run `sima-cli models download --id lightstereo_s --variant w16a16`. Note that models
+  with academic licenses cannot be downloaded." (Reader hits the failure first.)
+- **Good:** "Check `downloadable` in the License section first. Academic-only models such as
+  `lightstereo_s` compile in CI but refuse downloads. For downloadable models, run
+  `sima-cli models download --id rf_detr_nano --variant w8a16_w16a16`."
+
+Writing a step:
+
+- **Bad:** "Validate the model folder to ensure everything is properly configured before opening
+  your pull request." (Reader has to guess the command and what success looks like.)
+- **Good:** "Run `model-registry validate models/yolo26n`. It prints `OK` and exits 0 when
+  `model.yaml`, the README, and the hero image pass."
+
+Avoiding duplicated facts:
+
+- **Bad:** Copying the full rerun table into `docs/local-development.md` beside
+  `docs/adding-a-model.md`. (The two copies drift on the next edit.)
+- **Good:** "Check [what a change reruns](../../docs/adding-a-model.md#9-know-what-a-change-reruns)
+  before editing a shared script."
+
 ## Before a page merges
 
 1. Check every command, flag, file name, and value against current source.
