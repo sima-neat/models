@@ -81,6 +81,15 @@ and observable results where possible.
 | `accuracy.py`, `baseline_accuracy.py` | `benchmark/test_accuracy.py` | Check measured metrics, population, scorer inputs, baseline differences and any [scheduling](#accuracy-scheduling) that can change results. |
 | `performance.py` | `benchmark/test_performance.py` | Check throughput, the input actually timed and [MLA statistics](../../../../docs/benchmarking.md#mla-profiling). For an image model, one sample is one 1280x720 RGB frame through the configured Neat graph, and `workload` names the CPU work outside it. Leave the choice of kernel to review. A failed prediction must prevent timing. Serialization can reorder the saved `components` mapping, so check its IDs by name with `set(...)` and test execution order in a functional test. |
 
+For a dynamically quantized CPU decoder, test the
+[weight projections](../../../../skills/sima-compile-model/references/model-recipe.md#cpu-decoder-weights)
+in the shipped graph. Fail if a projection meant for INT8 still reads a
+floating-point weight. Follow constant transforms to their source so a
+transpose cannot hide a missed weight. Allow attention products whose two
+operands come from runtime data. For a tied embedding, exercise both the
+lookup and the transposed output projection in a small fixture, as in
+[Cohere's compile tests](../../../../models/cohere_transcribe_2_0_nano/tests/build/test_compile.py).
+
 Test the shared MPK parser's malformed archives once in the
 [repository tests](repository-tests.md). In a model, check its own archive.
 

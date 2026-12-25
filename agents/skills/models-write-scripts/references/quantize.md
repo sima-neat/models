@@ -184,8 +184,12 @@ and the named BF16 region definitions, anchors and expected counts visible in `q
 
 ## `quantize_cpu_graph`
 
-The speech models ship predictor and joiner graphs that ONNX Runtime runs on the CPU, as
-[Nemotron 80 ms](../../../../models/nemotron_3_5_asr_streaming_0_6b_80ms/scripts/quantize.py) does.
+ONNX Runtime runs the predictor and joiner for
+[Nemotron 80 ms](../../../../models/nemotron_3_5_asr_streaming_0_6b_80ms/scripts/quantize.py)
+and a one-token decoder for
+[Cohere Transcribe 2.0 Nano](../../../../models/cohere_transcribe_2_0_nano/scripts/quantize.py).
+For tied embeddings and weight projections, follow
+[CPU decoder weights](../../../../skills/sima-compile-model/references/model-recipe.md#cpu-decoder-weights).
 Keep the ONNX Runtime settings here, because they are a quantization choice. Call the function in
 `compile.py`, so the reader sees that these graphs never reach the MLA compiler:
 

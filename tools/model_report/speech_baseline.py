@@ -98,6 +98,8 @@ def save(
     results: dict[str, dict[str, Any]],
     conditions: str | Mapping[str, str],
     languages: Mapping[str, str] | None = None,
+    *,
+    graph_description: str = "encoder, predictor and joiner",
 ) -> None:
     """Write reference.json and reference-metrics.yaml from scored speech samples and results.
 
@@ -136,7 +138,7 @@ def save(
                 "script": "scripts/baseline_accuracy.py",
                 "dataset": {"id": args.pins[name]["id"], "split": result["split"]},
                 "conditions": (
-                    f"FP32 ONNX encoder, predictor and joiner on ONNX Runtime {provider}; {dataset_conditions}; "
+                    f"FP32 ONNX {graph_description} on ONNX Runtime {provider}; {dataset_conditions}; "
                     f"{recordings} recordings of the {name} dataset; {scoring}"
                 ),
                 "metrics": {metric: round(value, 4) for metric, value in result["metrics"].items()},
