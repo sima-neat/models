@@ -16,7 +16,7 @@ def quantization_config(parameters: dict[str, Any]) -> QuantizationParams:
         raise ValueError(f"unsupported precision: {precision}")
 
     return QuantizationParams(
-        # surgery.py replaces every operator the compiler would run as an INT8 table, so no range is calibrated.
+        # The graphs hold no operator that needs calibration in BF16: surgery.py and image_model.py replace them.
         calibration_method=SkipCalibration(),
         activation_quantization_scheme=bfloat16_scheme(),
         weight_quantization_scheme=bfloat16_scheme(),

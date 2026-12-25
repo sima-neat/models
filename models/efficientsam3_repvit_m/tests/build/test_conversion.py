@@ -14,6 +14,8 @@ from model_registry.conversion import conversion_outputs
 from model_registry.model import load_model
 
 MODEL_DIR = Path(__file__).resolve().parents[2]
+# Operators that need calibration in a BF16 build, as a Div by a tensor does.
+CALIBRATED = {"Sin", "Cos", "Tan", "Log", "Sqrt", "Reciprocal", "Pow"}
 TRUNK = "backbone.vision_backbone.trunk.model.backbone.model."
 
 
@@ -151,7 +153,10 @@ def test_converted_graphs_hold_no_operator_that_calibrates(
         shapes = {value.name: tuple(d.dim_value for d in value.type.tensor_type.shape.dim) for value in graph.input}
         assert shapes == surgery.INPUTS[component]
         assert [value.name for value in graph.output] == list(surgery.OUTPUTS[component])
-        assert not {node.op_type for node in graph.node} & {"Sin", "Cos", "Log", "Sqrt", "Pow"}
+        assert not {node.op_type for node in graph.node} & CALIBRATED
+        constants = {value.name for value in graph.initializer}
+        constants |= {node.output[0] for node in graph.node if node.op_type == "Constant"}
+        assert not [node.name for node in graph.node if node.op_type == "Div" and node.input[1] not in constants]
 
     source = load_model(MODEL_DIR)["conversion"]["default"]["source"]
     (pin,) = [item["sha256"] for item in source["files"] if item["path"] == surgery.TOKENIZER_FILE]

@@ -14,6 +14,8 @@ from torch.nn import functional as F
 HEADS = 8
 GROUPS = 8
 SCORE_SCALE, SCORE_LIMIT = 0.0625, 12.0
+# Upstream limits a box coordinate to [0.001, 0.999] before each refinement, which is this limit on its logit.
+LOGIT_LIMIT = math.log(0.999 / 0.001)
 # Columns turn a center-size box (cx, cy, w, h) into its corners (x1, y1, x2, y2).
 CORNERS = torch.tensor([[1.0, 0, 1, 0], [0, 1, 0, 1], [-0.5, 0, 0.5, 0], [0, -0.5, 0, 0.5]])
 
@@ -47,7 +49,7 @@ class ImageModel(nn.Module):
             fused = layer(fused, self.position, prompt, prompt_bias)
 
         queries, boxes, presence = self.decoder(fused, self.position, prompt, prompt_bias)
-        scores = torch.sigmoid(self.scoring(queries, prompt, valid)) * torch.sigmoid(presence)
+        scores = torch.sigmoid(self.scoring(queries, prompt, prompt_bias)) * torch.sigmoid(presence)
         detections = torch.cat([torch.matmul(boxes, self.corners), scores, torch.zeros_like(scores)], -1)
         masks = self.masks(fused, prompt, prompt_bias, (scale2, scale4), queries)
 
@@ -126,7 +128,7 @@ class Decoder(nn.Module):
         self.presence = constant(state[f"{name}.presence_token.weight"].reshape(1, 1, 1, FEATURES))
         self.presence_position = constant(torch.zeros(1, 1, 1, FEATURES))
         self.presence_bias = constant(torch.zeros(1, HEADS, 1, grid**2))
-        self.reference = constant(state[f"{name}.reference_points.weight"].sigmoid().reshape(1, 1, QUERIES, 4))
+        self.box_logits = constant(state[f"{name}.reference_points.weight"].reshape(1, 1, QUERIES, 4))
         self._set_box_embedding(state, name)
         self._set_box_offsets(grid)
 
@@ -159,8 +161,9 @@ class Decoder(nn.Module):
         self.expand_x = constant(torch.kron(ones, identity))
 
     def forward(self, memory, position, prompt, prompt_bias):
-        key, target, presence, reference = memory + position, self.query, self.presence, self.reference
+        key, target, presence, box_logits = memory + position, self.query, self.presence, self.box_logits
         for layer in self.layers:
+            reference = torch.sigmoid(box_logits)
             sines, cosines = sin_cos(torch.matmul(reference, self.angles))
             query_position = self.reference_head(torch.cat([sines, cosines], -1))
             x = layer(
@@ -174,9 +177,9 @@ class Decoder(nn.Module):
             )
             presence, target = x[:, :, :1], x[:, :, 1:]
             queries = self.norm(target)
-            reference = refine(reference, self.box_head(queries))
+            box_logits = refine(box_logits, self.box_head(queries))
 
-        return queries, reference, self.presence_head(self.presence_norm(presence))
+        return queries, torch.sigmoid(box_logits), self.presence_head(self.presence_norm(presence))
 
     def box_bias(self, reference):
         """Return each query's attention bias from the signed log distance of its box edges to the grid lines."""
@@ -213,11 +216,23 @@ def signed_log(offsets):
     return (log(1 + F.relu(offsets)) - log(1 + F.relu(-offsets))) * (1 / (3 * math.log(2)))
 
 
-def refine(reference, delta):
-    """Return sigmoid(delta + inverse_sigmoid(reference)) with upstream's 1e-3 clamp, without Log."""
-    inside = reference.clamp(1e-3, 1) * torch.sigmoid(delta)
+def refine(box_logits, delta):
+    """Return the logits of upstream's sigmoid(delta + inverse_sigmoid(sigmoid(box_logits))).
 
-    return inside / (inside + (1 - reference).clamp(1e-3, 1) * torch.sigmoid(-delta))
+    Upstream passes boxes between layers and recovers their logits with Log and Div. Passing the logits needs neither.
+    Beyond the limit upstream's clamped logit differs from this one by at most 0.00101.
+    """
+    return box_logits.clamp(-LOGIT_LIMIT, LOGIT_LIMIT) + delta
+
+
+def mean_of_valid(tokens, bias):
+    """Average the tokens [1, 1, K, C] whose attention bias [1, 1, 1, K] is zero, without a division.
+
+    Equal biases share the softmax equally, and MASKED leaves a padding token exactly zero.
+    """
+    weights = bias.permute(0, 3, 1, 2).softmax(1).permute(0, 2, 3, 1)
+
+    return torch.einsum("bnqk,bnkc->bnqc", weights, tokens)
 
 
 class Scoring(nn.Module):
@@ -231,10 +246,9 @@ class Scoring(nn.Module):
         self.prompt = Linear(prompt.weight * SCORE_SCALE, prompt.bias * SCORE_SCALE)
         self.query = linear(state, f"{name}.hs_proj")
 
-    def forward(self, queries, prompt, valid):
+    def forward(self, queries, prompt, prompt_bias):
         prompt = self.norm(prompt + self.mlp(prompt))
-        tokens = valid.sum(-1, keepdim=True).clamp(1, valid.shape[-1])
-        pooled = self.prompt(torch.einsum("bnqk,bnkc->bnqc", valid, prompt) / tokens)
+        pooled = self.prompt(mean_of_valid(prompt, prompt_bias))
         logits = torch.einsum("bnqc,bnkc->bnqk", self.query(queries), pooled)
 
         return logits.clamp(-SCORE_LIMIT, SCORE_LIMIT)

@@ -2,7 +2,7 @@
 
 image_encoder.py, text_encoder.py and image_model.py rebuild the upstream forward pass from its weights, with the
 attention layout of layers.py. This module holds the component interfaces, the image grid and the functions that
-replace operators the compiler runs as INT8 lookup tables.
+replace operators that need calibration in a BF16 build.
 """
 
 from __future__ import annotations
@@ -75,15 +75,20 @@ LOG = (
     -0.6863134993307177,
 )
 LOG_DOMAIN = (1.0, 16.0)
-# 1/sqrt(x) for x in [1e-5, 1e3] is within 6.2% of the sum of a / (x + c), which three Newton steps refine.
+# 1/sqrt(x) for x in [1e-5, 1e3] is within 9.3% of the sum of a * exp(-c * x), which three Newton steps refine. Six
+# terms leave 15%, and three steps then end above 5e-6.
 RECIPROCAL_SQRT = (
-    (0.00832369, 2.10691e-05),
-    (0.0731111, 0.00262994),
-    (0.636201, 0.211369),
-    (5.2862, 15.654),
-    (53.1618, 1087.72),
+    (0.0830036, 0.00106198),
+    (0.247328, 0.0257636),
+    (1.04519, 0.416177),
+    (3.92764, 6.68464),
+    (16.7915, 107.362),
+    (63.1778, 1724.32),
+    (267.581, 27706.1),
 )
 RECIPROCAL_SQRT_DOMAIN = (1e-5, 1e3)
+# c * x reaches 3e7. A term is nothing beside the others long before this exponent, which keeps Exp's input small.
+SMALLEST_EXPONENT = -80.0
 NEWTON_STEPS = 3
 
 
@@ -139,8 +144,8 @@ def position_encoding(grid: int) -> Any:
     return torch.cat((y, x), dim=2).permute(2, 0, 1)[None].contiguous()
 
 
-# The compiler runs Sin, Cos, Log and Sqrt as INT8 lookup tables even in a BF16 build, and those tables need calibration
-# images. The functions below use only operators that stay in BF16. They remove the calibration, not rounding: BF16
+# Sin, Cos, Log, Sqrt, Reciprocal and a division by a tensor need calibration images even in a BF16 build. The functions
+# below use only operators that need none, such as Mul, Add and Exp. They remove the calibration, not rounding: BF16
 # arithmetic leaves up to 0.03 of error in a sine or cosine, 0.02 in a logarithm and 0.7% in a reciprocal square root.
 
 
@@ -164,7 +169,7 @@ def log(x: Any) -> Any:
 
 def reciprocal_sqrt(x: Any) -> Any:
     """Return 1/sqrt(x) for a tensor with values in RECIPROCAL_SQRT_DOMAIN."""
-    y = sum(a / (x + c) for a, c in RECIPROCAL_SQRT)
+    y = sum(a * (x * -c).clamp(min=SMALLEST_EXPONENT).exp() for a, c in RECIPROCAL_SQRT)
     for _ in range(NEWTON_STEPS):
         y = y * (1.5 - 0.5 * x * y * y)
 

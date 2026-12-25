@@ -103,6 +103,36 @@ def test_function_replacements_stay_within_their_bounds_in_bf16(load_script: Cal
     assert (scale.double() * variance.double().sqrt() - 1).abs().max() <= 0.007
 
 
+def test_refined_logits_match_upstreams_clamped_boxes(load_script: Callable[[str], ModuleType]) -> None:
+    torch = pytest.importorskip("torch")
+    image_model = load_script("image_model")
+    logits = torch.linspace(-20, 20, 400_001, dtype=torch.float64)
+    boxes = logits.sigmoid()
+    # inverse_sigmoid(boxes, eps=1e-3) of upstream's decoder.
+    expected = torch.log(boxes.clamp(min=1e-3) / (1 - boxes).clamp(min=1e-3))
+
+    error = (image_model.refine(logits, torch.zeros(())) - expected).abs()
+
+    inside = logits.abs() < image_model.LOGIT_LIMIT
+    assert error[inside].max() < 1e-9 and error.max() <= 1.01e-3
+
+
+@pytest.mark.parametrize("tokens", [3, 16])
+def test_the_prompt_mean_ignores_padding(tokens: int, load_script: Callable[[str], ModuleType]) -> None:
+    torch = pytest.importorskip("torch")
+    image_model = load_script("image_model")
+    rows = torch.randn(1, 1, 17, 8, generator=torch.Generator().manual_seed(232))
+    # The geometry token sits last and is always valid.
+    valid = torch.tensor([index < tokens or index == 16 for index in range(17)])
+    rows[:, :, ~valid] = 1e6
+    bias = torch.where(valid, 0.0, image_model.MASKED).reshape(1, 1, 1, 17)
+
+    mean = image_model.mean_of_valid(rows, bias)
+
+    np.testing.assert_allclose(mean[0, 0, 0].numpy(), rows[0, 0, valid].mean(0).numpy(), rtol=1e-5, atol=1e-6)
+    assert not bias.bfloat16().softmax(-1)[0, 0, 0, ~valid].any()
+
+
 @pytest.mark.parametrize("scale", [0.02, 1.0, 20.0])
 def test_group_norm_matches_torch_without_a_square_root(scale: float, load_script: Callable[[str], ModuleType]) -> None:
     torch = pytest.importorskip("torch")
