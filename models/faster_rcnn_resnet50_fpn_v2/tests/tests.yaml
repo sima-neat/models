@@ -1,16 +1,17 @@
+conversion:
+  run_tests: true
 compile:
   run_tests: true
-# Initial Modalix DevKit measurements on all 5,000 COCO val2017 images, recorded in the pull request; shared
-# regression limits apply.
+# The builds measured in pull request #791 had a 1344x1344 input and 1,000 regions, so their values do not apply.
 accuracy:
   run_tests: true
-  expected:
-    w8a8:
-      coco-2017-val: {coco_map: 0.4658, coco_ap50: 0.6709, coco_ap75: 0.5096}
-    w16a16:
-      coco-2017-val: {coco_map: 0.4679, coco_ap50: 0.6750, coco_ap75: 0.5122}
+  expected: {}
+  pending:
+    w8a8: "Waiting for the first DevKit accuracy of the 800x1344 build with 300 regions. See #401."
+    w16a16: "Waiting for the first DevKit accuracy of the 800x1344 build with 300 regions. See #401."
 performance:
   run_tests: true
-  expected:
-    w8a8: {throughput_fps: 15.91}
-    w16a16: {throughput_fps: 5.23}
+  expected: {}
+  pending:
+    w8a8: "Waiting for the first DevKit performance of the 800x1344 build with 300 regions. See #401."
+    w16a16: "Waiting for the first DevKit performance of the 800x1344 build with 300 regions. See #401."

@@ -1,5 +1,3 @@
-# A build profile of this model compiles for over 20 minutes, so it builds only on request.
-build-on-demand: true
 display_name: Faster R-CNN ResNet-50 FPN v2
 description: Torchvision's two-stage ResNet-50 FPN detector for COCO objects.
 model_type: vision
@@ -32,16 +30,17 @@ resources:
       size_bytes: 1517
     install_path: licenses/LICENSE
 
-# The export runs the whole detector at a fixed 224x224 input. surgery.py keeps its two networks: the backbone
-# (ResNet-50, FPN and RPN head) folded to a 1344x1344 input, where torchvision's resize (short side 800, long
-# side at most 1333) fits every image, and the box head rewritten to run all of a profile's regions as one image:
-# box_head's proposals parameter, torchvision's 1,000 by default.
-compilation:
-  format: onnx
+conversion:
   source:
     uri: hf://models/onnxmodelzoo/fasterrcnn_resnet50_fpn_v2_Opset18@3f400058316e802d9ca602b1e64b35c2ae71b859/fasterrcnn_resnet50_fpn_v2_Opset18.onnx
     sha256: 44963ac8566b3741ca4d93543b1cf2712e40d9425382abd338592a8df5c275e4
     size_bytes: 174994133
+  # The detector's two networks, cut out and given fixed sizes by surgery.py.
+  outputs: [backbone.onnx, box_head.onnx]
+
+compilation:
+  format: onnx
+  source: conversion
   components: [backbone, box_head]
 
 calibrations:
@@ -49,37 +48,26 @@ calibrations:
   dataset: {id: coco-2017, variant: cal, sha256: 54c64d84122eba371ac014d7b43849a461551c2e6c5c430b5ead90ec1dec12b1, size_bytes: 187510866}
 
 build_profiles:
+  # The box head calibrates on the regions that the FP32 backbone proposes in the backbone's calibration images.
   w8a8:
     calibration_dataset: coco-2017-cal
     components:
       backbone:
-        parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 64}
-      # Calibrates on the first 32 of those images, each with the 1,000 regions the FP32 backbone proposes.
+        parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
       box_head:
-        parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 32, proposals: 1000}
+        parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
 
+  # BF16 activations need no calibrated ranges.
   w16a16:
     components:
       backbone:
         parameters: {precision: w16a16}
       box_head:
-        parameters: {precision: w16a16, proposals: 1000}
-
-  # w8a8 with the box head on the top 500 proposals instead of 1,000; commented out, so CI neither builds nor
-  # benchmarks it. Compiled locally in Model Compiler 3.0.0.1 and measured on a Modalix DevKit (MLA 1 GHz, CPU
-  # 1.4 GHz): 19.04 FPS against w8a8's 15.91, and on all 5,000 COCO val2017 images 46.41 mAP (AP50 66.90, AP75
-  # 50.80) against w8a8's 46.58 and FP32's 46.86. Its backbone is w8a8's.
-  # w8a8_500_proposals:
-  #   calibration_dataset: coco-2017-cal
-  #   components:
-  #     backbone:
-  #       parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 64}
-  #     box_head:
-  #       parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 32, proposals: 500}
+        parameters: {precision: w16a16}
 
 pipeline:
 - {component: backbone}
-- {cpu: "Proposals and RoIAlign of 1,000 regions"}
+- {cpu: Proposals and RoIAlign of 300 regions}
 - {component: box_head}
 - {cpu: Box decoding and NMS}
 
