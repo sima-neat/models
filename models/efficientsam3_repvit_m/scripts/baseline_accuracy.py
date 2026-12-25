@@ -30,9 +30,10 @@ CONDITIONS = (
     f"{accuracy.MAX_DETECTIONS[-1]} name and query pairs per image; SAM 3's text encoder in place of the fine-tuned "
     f"release's MobileCLIP-S0, and a {GRID}x{GRID} image grid in place of its {UPSTREAM_GRID}x{UPSTREAM_GRID}"
 )
-# Six processes of three threads finish more runs than one with every thread. Each holds about 3 GB.
-CPU_PROCESSES = 6
-CPU_THREADS = 3
+# Eight processes of one thread finish more runs than four of two or one with every thread. The outputs do not depend on
+# the thread count.
+CPU_PROCESSES = 8
+CPU_THREADS = 1
 
 
 class OnnxEfficientsam3RepvitM(Efficientsam3RepvitM):
