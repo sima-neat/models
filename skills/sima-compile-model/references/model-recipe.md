@@ -486,9 +486,9 @@ is one example.
   because the Model Compiler runs the square root that ends each instance
   normalization as an INT8 lookup table even when activations are BF16.
   [Other operators](optimization_patterns.md#bounded-function-replacement), such as a
-  division by a tensor, need calibration too, and replacing them is meant to remove the need.
-  EfficientSAM3 RepViT-M replaces all of its own this way.
-  No build has confirmed these replacements without calibration yet.
+  division by a tensor, need calibration too, and replacing them removes the need.
+  EfficientSAM3 RepViT-M replaces all of its own this way, and both of its BF16 components
+  compile without calibration with Model Compiler 3.0.1.0.
   In YOLO26n, `w8a8` calibrates on 20 images from a folder named `cal2017`,
   and `w16a16` and `w8a16` take no calibration dataset.
 - Each sample adds compile time. The Models repository keeps a component's

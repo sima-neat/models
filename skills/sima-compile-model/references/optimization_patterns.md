@@ -290,8 +290,9 @@ Choose a rewrite by the computation it preserves.
   cosine, 0.014 for the logarithm and 0.6% for 1/sqrt(x). An INT8 table with a good scale can
   be as exact, so the gain is the calibration this removes, not precision. Before a compile,
   check that the exported graph holds no operator from the left column. One left behind stops
-  quantization with a missing calibration error that names it.
-  No build has confirmed these replacements without calibration yet.
+  quantization with a missing calibration error that names it. With these replacements, both
+  BF16 components of EfficientSAM3 RepViT-M compile without calibration with Model Compiler
+  3.0.1.0, each as one MLA segment. Their accuracy on a DevKit is not measured yet.
 
 ## `finite-domain-subgraph-externalization`
 
