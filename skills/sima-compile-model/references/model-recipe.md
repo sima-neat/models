@@ -359,6 +359,19 @@ with the official model.
   such as a tokenizer or lookup tables, `compile.py` copies it under the
   profile's output directory and lists each `path` and `sha256` as
   `runtime_files` in `compile-outputs.json`.
+- When the official head picks anchors at run time and applies a layer only to
+  the picked ones, export the forward pass that does the picking and cut it at
+  the static tensors in front of it: the scores it picks by and the features it
+  gathers. Publish the layer applied after the pick as a conversion output that
+  the CPU applies. An export mode that drops the pick to stay static applies the
+  layer to every anchor and may no longer compute the scores. YOLOE-26-seg-pf's
+  prompt-free head scores its 4585-name vocabulary only where a proposal
+  convolution passes, at strides 8 and 16. Ultralytics' own ONNX export
+  (`export=True`) scores every anchor and leaves the proposal convolutions out,
+  while the predict forward (`export=False`) exports them with a `NonZero` and
+  `Gather` behind them. Cut there, the graph has static shapes and compiles to
+  one MLA stage, and the CPU multiplies the kept anchors' 128 features by the
+  vocabulary layer.
 - Check for a batched `MatMul` and `Add` fused into `Gemm` when the compiler
   includes the token count in attention weights or reports a mismatch between
   a spatial dimension and the channel count. In RF-DETR Seg Nano, the mask
@@ -556,7 +569,12 @@ derives the invocation from `--build-profile`. The recipe does this:
   in `tools/model_utils/` ([the folder](#the-folder)) directly without copying
   or wrapping them. Give `compare_with_onnx` float32 samples, channels last and
   without the batch axis, for a model with one input, and give
-  `write_fidelity_report` an output directory that exists. The recipe itself
+  `write_fidelity_report` an output directory that exists. The quantized model's
+  `execute()` returns a 4-D output channels last, `[1, H, W, C]`, in the ONNX's
+  output order (Model Compiler 3.0.1, a two-output probe and a 12-output
+  detector). `compare_with_onnx` pairs each output by its NCHW shape, else by
+  its size, and only reshapes, so for 4-D outputs pair them by order, transpose
+  each to NCHW, and pass the pairs to `write_fidelity_report`. The recipe itself
   stays in the model's scripts: `quantize.py` holds quantization settings,
   named BF16 regions, `require_mixed_precision`, and `quantize_cpu_graph`,
   `calibration.py` holds preprocessing and sample selection, and `compile.py`
@@ -650,6 +668,16 @@ def require_mixed_precision(quantized, ...) -> None:
   SegFormer B0's `w8a8_mixed` profile keeps attention, normalization and GELU
   in BF16 this way, while its `w8a8` profile, with the same precision
   parameter, has no marks.
+- Leave every output of a model in one precision. An output that a BF16 region
+  produces leaves the MPK through a cast, and one that INT8 operations produce
+  through a dequantize. Neat Core runs one of the two after the model, so the
+  application receives only the outputs of that kind, with no error or warning.
+  A YOLOE-26-seg-pf `w8a8_mixed` build with 9 BF16 heads and 3 INT8 heads
+  compiled and passed its MPK audit, which lists all 12 outputs, and returned
+  only the 3 dequantized ones on a DevKit with Core 0.6.2. Its model info showed
+  `selected_post_kind = dequantize` and the post kernels `cast` and `dequantize`.
+  Mark the last operations of every output in the same precision, and run one
+  prediction on a DevKit before you measure the build.
 
 ### One configuration per precision
 
