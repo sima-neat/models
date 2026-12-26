@@ -1,0 +1,105 @@
+display_name: YOLOE-26l-seg-pf
+description: Prompt-free instance segmentation with YOLOE-26l-seg-pf's built-in vocabulary of 4585 names; the CPU
+  scores the vocabulary where the strides 8 and 16 propose objects.
+model_type: vision
+tasks: [instance_segmentation]
+
+modalities:
+  inputs: [image]
+  outputs: [bounding_boxes, class_scores, masks]
+
+architecture: yoloe_26_seg_pf
+
+license:
+  spdx: AGPL-3.0-only
+  redistribution: restricted
+  attribution: YOLOE-26 is developed by Ultralytics and distributed under AGPL-3.0. Its built-in vocabulary comes from
+    the text embeddings of Apple's MobileCLIP2-B, distributed under the Apple Machine Learning Research Model License.
+    The vocabulary file and the compiled model's stride-32 vocabulary convolution are Model Derivatives of
+    MobileCLIP2-B. They hold the checkpoint's vocabulary layers, which fold each name's text embedding into the
+    detection head; the file holds those of strides 8 and 16 unchanged, and the stride-32 layer is compiled for Modalix.
+    Apple Machine Learning Research Model is licensed under the Apple Machine Learning Research Model License Agreement.
+
+upstream:
+  repository: https://github.com/ultralytics/assets
+  revision: dcececebff9fe00420c144baa5cd25a641d10aa6
+  paper_url: https://arxiv.org/abs/2606.03748
+  derived_from: https://github.com/ultralytics/ultralytics/tree/b62088e5cd032d92de9476ac84a00013b8da9256
+
+resources:
+  license:
+    source:
+      uri: https://raw.githubusercontent.com/ultralytics/ultralytics/b62088e5cd032d92de9476ac84a00013b8da9256/LICENSE
+      sha256: 0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0
+      size_bytes: 34523
+    install_path: licenses/LICENSE
+  license_mobileclip2:
+    # The built-in vocabulary comes from MobileCLIP2-B's text embeddings.
+    source:
+      uri: hf://models/apple/MobileCLIP2-B@c61288acd0f82f59f99bc4b8691ba1c2c100597a/LICENSE
+      sha256: 30c59d255d2b4075ba11b81ce5aa0109c28d28138d66d52f7f5d8cbba814df8b
+      size_bytes: 5816
+    install_path: licenses/LICENSE-MobileCLIP2
+
+conversion:
+  # The graph surgery.py prepares, then the vocabulary the CPU scores at strides 8 and 16: the 4585 names and the
+  # checkpoint's two vocabulary layers, which the package ships unchanged.
+  outputs: [model.onnx, vocabulary.npz]
+  source:
+    # No Hugging Face repository holds the YOLOE-26 checkpoints; use the official ultralytics/assets release file.
+    uri: https://github.com/ultralytics/assets/releases/download/v8.4.0/yoloe-26l-seg-pf.pt
+    sha256: 8b0ff5ecfd5baa0ebed509efb00aacff52faae2f6770e7ffa2a223231b9653c0
+    size_bytes: 94606901
+
+compilation:
+  format: onnx
+  source: conversion
+
+calibrations:
+- id: coco-2017-cal
+  dataset: {id: coco-2017, variant: cal, sha256: 54c64d84122eba371ac014d7b43849a461551c2e6c5c430b5ead90ec1dec12b1, size_bytes: 187510866}
+
+build_profiles:
+  w16a16:
+    components:
+      model:
+        parameters: {precision: w16a16}
+
+  # The 2048 histogram bins are YOLOE-26l-seg's.
+  w8a8:
+    calibration_dataset: coco-2017-cal
+    components:
+      model:
+        parameters: {precision: w8a8, calibration_samples: 20, calibration_bins: 2048}
+
+  # No w8a8_mixed: on 500 COCO val2017 images, its box mAP50-95 against the FP32 graph's own detections, names aside,
+  # is 0.8154, below w8a8's 0.8234, at 169.2 against 180.5 images/s (2026-12-26, calibrated on public COCO images in
+  # place of the pinned cal set). quantize.py retains the settings: INT8, except the operations that produce each
+  # head: per level the last box convolution and the mask coefficient branch's last convolution, at strides 8 and 16
+  # the proposal convolution and the class branch's last convolution with its SiLU, at stride 32 the vocabulary
+  # convolution, and the prototypes' last convolution with its SiLU. Every head must leave the model in one
+  # precision: with the class features and prototypes INT8 beside BF16 heads, Neat returned only those 3 of the 12
+  # outputs on the DevKit (2026-12-26).
+  # w8a8_mixed:
+  #   calibration_dataset: coco-2017-cal
+  #   components:
+  #     model:
+  #       parameters: {precision: w8a8, calibration_samples: 20, calibration_bins: 2048,
+  #                    bf16_regions: [box_conv, proposal_conv, feature_conv, vocabulary_conv, mask_conv, proto_conv]}
+
+numerical_fidelity:
+  status: diagnostic
+  dataset: {id: coco-2017, variant: cal, sha256: 54c64d84122eba371ac014d7b43849a461551c2e6c5c430b5ead90ec1dec12b1, size_bytes: 187510866}
+  # Five images for output comparison only. The 4585 names have no accuracy dataset: they do not map onto COCO's 80
+  # classes, and LVIS is not in the Dataset Registry.
+  selection: {method: seeded_random_without_replacement, seed: 42, offset: 0, samples: 5}
+  outputs: [bbox_0, bbox_1, bbox_2, proposal_logit_0, proposal_logit_1, class_feature_0, class_feature_1, class_logit_2,
+            mask_coeff_0, mask_coeff_1, mask_coeff_2, mask_proto]
+
+pipeline:
+- cpu: Letterbox RGB to 640x640
+- component: model
+- cpu: Score the vocabulary where strides 8 and 16 propose objects, keep each cell's best name, class-agnostic NMS,
+    masks, restore original image coordinates
+
+performance: {}
