@@ -143,9 +143,9 @@ def test_heads_match_the_ultralytics_modules_on_bus(published: dict[str, Path], 
     head = model.model[-1]
     expected = {}
 
-    def keep(name):
+    def keep(name, channels=slice(None)):
         def hook(module, arguments, output):
-            expected.setdefault(name, output[0].permute(1, 2, 0).numpy())
+            expected.setdefault(name, output[0, channels].permute(1, 2, 0).numpy())
 
         return hook
 
@@ -153,7 +153,8 @@ def test_heads_match_the_ultralytics_modules_on_bus(published: dict[str, Path], 
         head.lrpc[level].loc.register_forward_hook(keep(f"bbox_{level}"))
         head.cv5[level].register_forward_hook(keep(f"mask_coeff_{level}"))
     for level in (0, 1):
-        head.lrpc[level].pf.register_forward_hook(keep(f"proposal_logit_{level}"))
+        # Upstream reads only the proposal convolution's first channel; YOLOE-26n-seg-pf's has 512.
+        head.lrpc[level].pf.register_forward_hook(keep(f"proposal_logit_{level}", slice(0, 1)))
         head.cv3[level].register_forward_hook(keep(f"class_feature_{level}"))
     head.lrpc[2].vocab.register_forward_hook(keep("class_logit_2"))
     head.proto.register_forward_hook(keep("mask_proto"))

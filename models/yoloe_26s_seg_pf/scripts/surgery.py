@@ -7,8 +7,8 @@ from pathlib import Path
 
 import numpy as np
 import onnx
-from model_utils.onnx_graph import finalize_graph, prune, rename_value
-from onnx import helper
+from model_utils.onnx_graph import finalize_graph, index_graph, prune, rename_value
+from onnx import helper, numpy_helper
 from utils import surgery_helpers as graph
 
 IMAGE_SIZE = 640
@@ -58,6 +58,10 @@ VOCABULARY_LAYERS = {
 VOCABULARY_CONV = f"{HEAD}/lrpc.{VOCABULARY_LEVEL}/vocab/Conv"
 MASK_CONVS = {f"mask_coeff_{level}": f"{HEAD}/cv5.{level}/cv5.{level}.2/Conv" for level in range(len(STRIDES))}
 PROTO_HEAD = "output1"
+# Upstream reads one channel of each proposal convolution, the first, through a Gather on the channel axis (LRPCHead:
+# pf(cls_feat)[:, 0]). YOLOE-26n-seg-pf's convolutions have 512 channels, the other sizes' one; the cut keeps only the
+# channel upstream reads.
+PROPOSAL_CHANNEL = 0
 # What lies between a class feature and its vocabulary MatMul: upstream flattens the grid, puts the anchors first and
 # gathers the proposed ones.
 FEATURE_TO_VOCABULARY = ("Reshape", "Transpose", "Gather")
@@ -127,6 +131,8 @@ def raw_heads(model: onnx.ModelProto) -> onnx.ModelProto:
     proposal logits and class features of strides 8 and 16 leave the graph, and the stride-32 vocabulary convolution
     stays in it.
     """
+    for conv in PROPOSAL_CONVS.values():
+        keep_read_proposal_channel(model, conv)
     weights = graph.Weights(model)
     heads = {name: weights.node(node, "Conv").output[0] for name, node in {**BOX_CONVS, **PROPOSAL_CONVS}.items()}
     for level in PROPOSAL_LEVELS:
@@ -150,3 +156,21 @@ def raw_heads(model: onnx.ModelProto) -> onnx.ModelProto:
     prune(model)
 
     return model
+
+
+def keep_read_proposal_channel(model: onnx.ModelProto, name: str) -> None:
+    """Reduce the named proposal convolution, in place, to the one output channel upstream reads."""
+    weights = graph.Weights(model)
+    conv = weights.node(name, "Conv")
+    readers = index_graph(model).users[conv.output[0]]
+    read = False
+    if len(readers) == 1 and readers[0] is not None and readers[0].op_type == "Gather":
+        index = weights.constants.get(readers[0].input[1])
+        axis = next((helper.get_attribute_value(item) for item in readers[0].attribute if item.name == "axis"), 0)
+        read = index is not None and index.ndim == 0 and int(index) == PROPOSAL_CHANNEL and axis == 1
+    graph.require(read, f"{name} is not read at channel {PROPOSAL_CHANNEL} alone")
+    initializers = {item.name: item for item in model.graph.initializer}
+    for value in conv.input[1:]:
+        graph.require(value in initializers, f"{name}: {value} is not a stored constant")
+        kept = numpy_helper.to_array(initializers[value])[PROPOSAL_CHANNEL : PROPOSAL_CHANNEL + 1]
+        initializers[value].CopyFrom(numpy_helper.from_array(kept, value))
