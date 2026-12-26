@@ -592,6 +592,11 @@ class Benchmark:
             archive = tmp_path / f"{script.parents[1].name}_{build}_mpk.tar.gz"
             archive.write_text(role, encoding="utf-8")
             self.arguments += ["--mpk", f"{role}={archive}" if roles else str(archive)]
+        # A package can ship CPU files beside its MPKs, such as a vocabulary its class reads. The model's
+        # tests/fixtures/package holds small stand-ins in the package's layout.
+        files = script.parents[1] / "tests/fixtures/package"
+        if files.is_dir():
+            shutil.copytree(files, tmp_path, dirs_exist_ok=True)
 
         dataset = first_accuracy_dataset(script)
         if dataset:
