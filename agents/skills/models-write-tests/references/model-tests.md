@@ -169,7 +169,11 @@ example check that the producer and consumer use the correct packages.
 every standalone script. [The benchmark checks](../../../../tests/test_model_report.py)
 run each eligible single-component image performance command on a small
 dataset with PyNeat replaced. They check the precheck, package lifetime,
-timed input, options and report. Avoid building another fake model for the same
+timed input, options and report. They run the class's real constructor on a fake
+archive, so a model whose class reads package files in its constructor, such as
+`yoloe_26s_seg_pf`'s `model/vocabulary.npz`, ships small stand-ins in its
+`tests/fixtures/package/`, laid out as the package holds them, which the checks
+copy beside the archive. Avoid building another fake model for the same
 sequence. Test real predictions, CLI execution, runtime-footgun guards (HWC
 `uint8` input, capacity limits, `np.isfinite` outputs, cleanup on error) and
 queued-vs-sync parity rather than asserting removed defensive trivia (mixed-build

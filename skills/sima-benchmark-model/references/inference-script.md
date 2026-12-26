@@ -79,12 +79,12 @@ alongside `tools` and any stage dependencies.
 PyNeat's NumPy on a DevKit with Core 0.6.2 is the system's NumPy 2.2.4, built
 against the system's BLAS library (`blas` 3.12.1), and a CPU step that multiplies
 large matrices is slow with it.
-YOLOE-26s-seg-pf's decode multiplies its proposed cells' 128 features by a
+YOLOE-26s-seg-pf's decode multiplies its proposed cells' class features by a
 4585-name vocabulary: 2.0 s for 1016 cells, 3.0 s for the whole decode of one
 image. NumPy's own 2.2.4 wheel bundles OpenBLAS. Unpacked into a separate folder
 put first on `PYTHONPATH`, as the OpenCV folder above, and with
 `OPENBLAS_NUM_THREADS=4`, the same product took 35 ms and the decode 113 ms, and
-PyNeat ran the model on 1,000 images with it. Time a heavy CPU step on the
+PyNeat ran two builds of the model on 500 images each with it. Time a heavy CPU step on the
 DevKit before you rely on its speed.
 
 The script converts the image to RGB. Pass one image with `--input`.

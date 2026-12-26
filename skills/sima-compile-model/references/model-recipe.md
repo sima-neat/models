@@ -370,7 +370,7 @@ with the official model.
   (`export=True`) scores every anchor and leaves the proposal convolutions out,
   while the predict forward (`export=False`) exports them with a `NonZero` and
   `Gather` behind them. Cut there, the graph has static shapes and compiles to
-  one MLA stage, and the CPU multiplies the kept anchors' 128 features by the
+  one MLA stage, and the CPU multiplies the kept anchors' class features by the
   vocabulary layer.
 - Check for a batched `MatMul` and `Add` fused into `Gemm` when the compiler
   includes the token count in attention weights or reports a mismatch between
@@ -670,8 +670,9 @@ def require_mixed_precision(quantized, ...) -> None:
   parameter, has no marks.
 - Leave every output of a model in one precision. An output that a BF16 region
   produces leaves the MPK through a cast, and one that INT8 operations produce
-  through a dequantize. Neat Core runs one of the two after the model, so the
-  application receives only the outputs of that kind, with no error or warning.
+  through a dequantize. Neat Core 0.6.2 ran only one of the two after the model,
+  so the application received only the outputs of that kind, with no error or
+  warning.
   A YOLOE-26-seg-pf `w8a8_mixed` build with 9 BF16 heads and 3 INT8 heads
   compiled and passed its MPK audit, which lists all 12 outputs, and returned
   only the 3 dequantized ones on a DevKit with Core 0.6.2. Its model info showed
