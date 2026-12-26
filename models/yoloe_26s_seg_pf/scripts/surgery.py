@@ -164,7 +164,12 @@ def keep_read_proposal_channel(model: onnx.ModelProto, name: str) -> None:
     conv = weights.node(name, "Conv")
     readers = index_graph(model).users[conv.output[0]]
     read = False
-    if len(readers) == 1 and readers[0] is not None and readers[0].op_type == "Gather":
+    if (
+        len(readers) == 1
+        and readers[0] is not None
+        and readers[0].op_type == "Gather"
+        and readers[0].input[0] == conv.output[0]
+    ):
         index = weights.constants.get(readers[0].input[1])
         axis = next((helper.get_attribute_value(item) for item in readers[0].attribute if item.name == "axis"), 0)
         read = index is not None and index.ndim == 0 and int(index) == PROPOSAL_CHANNEL and axis == 1

@@ -36,7 +36,8 @@ def _source_graph(surgery, seed=0, proposal_channels=1):
     a class feature, and the mask coefficient branch's last convolution; at strides 8 and 16 the proposal convolution,
     read at its first channel, and the vocabulary layer on the gathered anchors, at stride 32 the vocabulary
     convolution; the prototypes' last convolution and SiLU; then a stand-in for upstream's decode. Pools and 1x1
-    convolutions stand in for the network; only names, shapes and wiring matter."""
+    convolutions stand in for the network; only names, shapes and wiring matter. The channel Gather feeds nothing,
+    where upstream's feeds the proposal filter (Sigmoid, threshold, NonZero); the cut removes both alike."""
     rng = np.random.default_rng(seed)
     nodes, initializers = [], []
     head = "/model.23"
@@ -238,10 +239,38 @@ def test_cut_keeps_only_the_proposal_channel_upstream_reads(surgery, tmp_path):
     assert shapes["proposal_logit_0"] == [1, 1, 80, 80] and shapes["proposal_logit_1"] == [1, 1, 40, 40]
 
 
-def test_cut_rejects_a_proposal_convolution_read_at_another_channel(surgery, tmp_path):
-    model = _source_graph(surgery, proposal_channels=3)
+def _read_at_channel_1(model):
     (index,) = [item for item in model.graph.initializer if item.name == "/model.23/lrpc.1/channel"]
     index.CopyFrom(numpy_helper.from_array(np.array(1), index.name))
+
+
+def _gathered_on_axis_0(model):
+    (gather,) = [node for node in model.graph.node if node.name == "/model.23/lrpc.1/Gather"]
+    gather.attribute[0].i = 0
+
+
+def _read_twice(model):
+    model.graph.node.append(
+        helper.make_node("Identity", ["/model.23/lrpc.1/pf/Conv_output_0"], ["/second_reader"], name="/second_reader")
+    )
+
+
+def _read_without_gather(model):
+    # The graph before the channel pick: nothing reads the convolution through a Gather.
+    model.graph.node.remove(next(node for node in model.graph.node if node.name == "/model.23/lrpc.1/Gather"))
+
+
+def _used_as_gather_indices(model):
+    (gather,) = [node for node in model.graph.node if node.name == "/model.23/lrpc.1/Gather"]
+    gather.input[0], gather.input[1] = "/model.23/lrpc.1/channel", gather.input[0]
+
+
+@pytest.mark.parametrize(
+    "rewire", [_read_at_channel_1, _gathered_on_axis_0, _read_twice, _read_without_gather, _used_as_gather_indices]
+)
+def test_cut_rejects_a_proposal_convolution_not_read_at_its_first_channel_alone(surgery, tmp_path, rewire):
+    model = _source_graph(surgery, proposal_channels=3)
+    rewire(model)
     source = tmp_path / "export.onnx"
     onnx.save(model, source)
 

@@ -7,7 +7,7 @@
 YOLOE-26m-seg-pf finds and outlines the objects in an image without being told what to look for, naming each with
 one of 4585 built-in names, from everyday objects to scenes and materials. Use it to tag photos, survey what a
 camera sees, or cut out objects outside any fixed class list. It returns a box, a name, a score, and a mask for each
-object. Close names merge: a goat can come back as a horse. The application scores each proposed cell's class
+object. Close names merge: a goat can come back as another animal. The application scores each proposed cell's class
 features against the 4585 names on the CPU.
 
 ## Inputs
