@@ -8,11 +8,11 @@ YOLOE-26l-seg-pf finds and outlines the objects in an image without being told w
 one of 4585 built-in names, from everyday objects to scenes and materials. Use it to tag photos, survey what a
 camera sees, or cut out objects outside any fixed class list. It returns a box, a name, a score, and a mask for each
 object. Close names merge: a goat can come back as another animal. The application scores each proposed cell's class
-features against the 4585 names on the CPU.
+features against the 4585 names on the CPU, a matrix product that needs an optimized BLAS library.
 
 ## Inputs
 
-One 640×640×3 (height, width, channel) RGB image with values from 0 to 1.
+One 640×640×3 (height, width, channel) RGB image, values 0 to 1.
 
 Preprocessing:
 
@@ -39,7 +39,7 @@ Postprocessing:
 4. Keep the 300 best boxes, dropping any above IoU 0.5 with a better box, whatever its name.
 5. Masks are sigmoid(coefficients·patterns).
 6. Remove the padding, divide by the resize scale, round up to whole pixels, and clip to the image.
-7. Resize masks bilinearly to the image; keep values above 0.5 inside the box, and drop boxes whose mask is empty.
+7. Resize masks bilinearly to the image; keep values above 0.5 in the box, and drop boxes whose mask is empty.
 
 Name index i is `names[i]` in `model/vocabulary.npz`.
 

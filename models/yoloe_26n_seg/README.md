@@ -6,8 +6,8 @@
 
 YOLOE-26n-seg finds objects named in text or like one marked in an image,
 returning a box, class, score, and mask for each. Use it to cut out or measure
-objects beyond a fixed class list. Each location keeps its best prompt:
-with "goat" and "dog", goats can come back as dogs.
+objects beyond a fixed class list. Prompts are scored alone, but each location
+keeps only its best-scoring prompt, so close names compete.
 
 ## Inputs
 
@@ -56,7 +56,7 @@ Postprocessing:
 5. Remove the padding, divide by the resize scale, round, and clip to the image.
 6. Resize masks bilinearly to the image; keep values above 127 in the box.
 
-The original model keeps scores above 0.25 and suppresses cross-class overlaps
+The original model keeps scores above 0.25, suppressing cross-class overlaps
 at IoU 0.5. Class index i is slot i.
 
 ## Building applications
