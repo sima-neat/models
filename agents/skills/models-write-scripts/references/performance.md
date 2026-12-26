@@ -196,7 +196,10 @@ per pass. Its throughput queue holds four frames.
    detector or segmenter components, because synthetic inputs can fail `DetrFocal` box decode and
    hide input-size resize cliffs. Only stateful or diffusion components whose isolated inputs
    cannot be fed directly (`edgetam` for 3 of 4 stateful components and `supertonic_3` for both
-   components) use synthetic inputs in isolated component benchmarks. When copying real
+   components) use synthetic inputs in isolated component benchmarks. An image model without an
+   accuracy dataset gets no `--dataset` and times a fixed synthetic frame only when its timed path
+   ends at raw heads, as the `yoloe_26*_seg_pf` models do
+   ([benchmark input](../../../../docs/benchmarking.md#benchmark-input)). When copying real
    intermediate tensors between components for isolated decoder benchmarking, strip mismatched
    image metadata while preserving layout with
    `pyneat.Tensor.from_numpy(tensor.to_numpy(copy=True), copy=True, layout=tensor.layout)`. Name

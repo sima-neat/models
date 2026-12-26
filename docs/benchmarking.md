@@ -276,6 +276,15 @@ prepares and submits the frame as follows.
 1. The script picks one image from the dataset's validation split with
    `random.Random(0)`, so every run measures the same image. Pose models pick
    among the images with labelled people, which pose accuracy scores.
+   A model without an accuracy dataset gets no `--dataset`, and its script
+   builds a fixed frame instead. The `yoloe_26*_seg_pf` models, whose 4585
+   names no dataset scores, time a 1280×720 frame of smooth colors from a
+   fixed seed. Their timing does not depend on what the frame shows, because
+   Core times their raw heads and their decoding runs on the CPU, untimed. On
+   a DevKit, YOLOE-26s-seg-pf ran 139.9 images/s on that frame and 140.8 on
+   the validation image above for `w16a16`, and 208.8 and 209.2 for
+   `w8a8_mixed`. A model whose timed path decodes on the device needs a real
+   image, because the number of detections sets the decoder's time.
 2. It reads the image as RGB with `read_rgb` and letterboxes it into a
    1280x720 frame with `letterbox_to_720p`: scaled to fit, centered, and padded
    with grey (114). Both come from `model_inputs.frame`, a shared module of

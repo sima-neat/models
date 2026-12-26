@@ -189,7 +189,12 @@ other input sizes separately.
 A new frame benchmark starts from one 1280x720 RGB frame and repeats it:
 
 1. Pick one image from the dataset's validation split with `random.Random(0)`.
-   Pose models pick among the images with labelled people.
+   Pose models pick among the images with labelled people. A model with no
+   dataset to pick from can time a fixed synthetic frame only when Core's timed
+   path ends at its raw heads, so what the frame shows cannot change the time.
+   Check that once against a real frame: on a DevKit, YOLOE-26s-seg-pf's
+   `w16a16` build ran 139.9 images/s on a frame of seeded smooth colors and 140.8
+   on a COCO frame.
 2. Read it as RGB and letterbox it into a 1280x720 frame: scaled to fit,
    centered, and padded with grey (114).
 3. When Neat can reproduce the model's transform, pass the frame to Core in
@@ -230,6 +235,17 @@ Keep a resize in Neat when it reproduces the model's transform. A resize on the 
 the timed graph, so the report looks faster while the application gets slower. On a Modalix
 DevKit, resizing one 720p frame for DETR ResNet-50 with Pillow took 36 ms. The prepared frame
 reduced model latency by only 6 ms on w16a16.
+
+Check that Neat's letterbox is the model's own before you rely on it. Core 0.6.2's
+`ResizeMode.Letterbox` rounds the resized short side up and puts an odd padding pixel on the
+right or bottom, where Ultralytics' letterbox rounds to the nearest pixel: a 500×333 image fills
+427 rows from row 106 in Neat and 426 rows from row 107 in Ultralytics. The two differ on 210 of
+the 5000 COCO val2017 images. Where both letterboxes had the same size, a 2× downscale of a 720p
+frame still changed YOLOE-26s-seg-pf's `w8a8_mixed` heads against OpenCV's bilinear resize
+(lowest cosine 0.9925), and an image that needed no resize gave identical heads. Compare the heads
+of both routes on images of several shapes. YOLOE-26s-seg-pf's masks must match Ultralytics'
+predict, so it letterboxes on the CPU. Neat's route ran at the same throughput on a DevKit, 140.8
+and 208.9 images/s for `w16a16` and `w8a8_mixed`.
 
 Other inputs:
 
