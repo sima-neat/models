@@ -43,21 +43,44 @@ def compared_outputs(work):
     return [dict(zip(pairs, sample, strict=True)) for sample in zip(*pairs.values(), strict=True)]
 
 
+# The operations the compiler runs as one: a dense layer with its bias and activation, and an exported GELU.
+FUSED_OPERATIONS = (("MatMul", "Add", "Relu"), ("MatMul", "Add"), ("Div", "Erf", "Add", "Mul", "Mul"))
+
+
 def precision_marks(model, promoted):
     """Mark the promoted operations bfloat16 and the operations that first read their results int8.
 
-    An AnnotatePrecision sets the precision of the operation producing its input, and each later operation takes the
-    precision its inputs share, so an INT8 mark on each first reader ends a region.
+    An AnnotatePrecision sets the precision of the operation producing its input. Softmax, LayerNormalization, GELU
+    and attention products return to the build's own precision without a mark, so every promoted operation needs one.
+    A mark between two fused operations would split them, so a fused group gets one mark, after its last operation.
     """
     users = index_graph(model).users
-    marks = dict.fromkeys(promoted, "bfloat16")
+    marks, fused = {}, set()
     for node in model.graph.node:
+        if node.name in promoted and node.name not in fused:
+            group = fused_group(node, users)
+            fused.update(operation.name for operation in group)
+            marks[group[-1].name] = "bfloat16"
+
         if node.name in promoted:
             for reader in users[node.output[0]]:
                 if reader is not None and reader.name not in promoted:
                     marks[reader.name] = "int8"
 
     return marks
+
+
+def fused_group(node, users):
+    """Return the operations the compiler fuses with node, from node to the last one."""
+    chain = [node]
+    while len(readers := users[chain[-1].output[0]]) == 1 and readers[0] is not None:
+        chain.append(readers[0])
+
+    for operations in FUSED_OPERATIONS:
+        if tuple(operation.op_type for operation in chain[: len(operations)]) == operations:
+            return chain[: len(operations)]
+
+    return [node]
 
 
 def insert_precision_hints(model, marks):

@@ -104,22 +104,29 @@ def region_of(name: str) -> str | None:
 
 
 def require_mixed_precision(quantized: Any, regions: list[str]) -> None:
-    """Fail when the compiler ignored a region's marks, which would leave its operations INT8."""
+    """Fail when a quantized operation runs at another precision than its region's, or none shows a region's.
+
+    The compiler keeps the ONNX names of the operations it can trace. The others have none to check.
+    """
     from afe.core.configs import QuantizationPrecision
 
-    counts = Counter(
-        (type(node.ir.operation).__name__, node.ir.quant_config.quantization_precision.value)
-        for node in quantized._net.iter_nodes_recursive()
-        if getattr(node.ir, "quant_config", None) is not None
-    )
-    logging.info("Mixed backbone operations: %s", dict(counts))
+    found = Counter()
+    wrong = []
+    # The quantized model keeps its network private.
+    for node in quantized._net.iter_nodes_recursive():
+        if getattr(node.ir, "quant_config", None) is None:
+            continue
 
-    # The ResNet holds INT8 convolutions, the outputs region BF16 ones, and the attention the only Softmax.
-    expected = {
-        ("ConvAddActivationOp", QuantizationPrecision.INT_8),
-        ("ConvAddActivationOp", QuantizationPrecision.BFLOAT_16),
-    }
-    if "attention" in regions:
-        expected.add(("SoftmaxOp", QuantizationPrecision.BFLOAT_16))
-    if missing := expected - set(counts):
-        raise RuntimeError(f"the mixed backbone has no {missing}, found {dict(counts)}")
+        precision = node.ir.quant_config.quantization_precision.value
+        names = sorted({name for name in node.source_node_names or () if name.startswith("/")})
+        for region in {region_of(name) for name in names}:
+            found[region] += 1
+            if precision != (QuantizationPrecision.BFLOAT_16 if region in regions else QuantizationPrecision.INT_8):
+                wrong.append(f"{names} runs {precision}")
+
+    logging.info("Named operations of the mixed backbone by region: %s", dict(found))
+
+    if wrong:
+        raise RuntimeError("the mixed backbone ignored precision marks:\n" + "\n".join(wrong))
+    if missing := {None, *regions} - set(found):
+        raise RuntimeError(f"no quantized operation names the regions {missing}, found {dict(found)}")

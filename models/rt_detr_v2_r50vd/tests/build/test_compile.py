@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import re
 import sys
 from itertools import pairwise
 from pathlib import Path
@@ -179,6 +180,26 @@ def test_marks_keep_the_convolutions_int8_and_the_named_regions_bf16(
     assert marked.graph.output[0].name == "features_80"
 
 
+def test_a_fused_group_gets_one_mark_after_its_last_operation(load_script) -> None:
+    helpers = load_script("utils.compile_helpers")
+    operations = ["MatMul", "Add", "Relu", "MatMul", "Add", "Div", "Erf", "Add", "Mul", "Mul", "MatMul", "Softmax"]
+    values = [f"v{index}" for index in range(len(operations) + 1)]
+    nodes = [
+        onnx.helper.make_node(operation, [source, "constant"], [target], name=f"{index}-{operation}")
+        for index, (operation, (source, target)) in enumerate(zip(operations, pairwise(values), strict=True))
+    ]
+    # A second reader of its product keeps this MatMul apart from the Add.
+    nodes.append(onnx.helper.make_node("MatMul", [values[-1], "constant"], ["product"], name="12-MatMul"))
+    nodes.append(onnx.helper.make_node("Add", ["product", "constant"], ["sum"], name="13-Add"))
+    nodes.append(onnx.helper.make_node("Relu", ["product"], ["other"], name="14-Relu"))
+    model = onnx.helper.make_model(onnx.helper.make_graph(nodes, "backbone", [], []))
+
+    marks = helpers.precision_marks(model, {node.name for node in nodes})
+
+    ends = ["2-Relu", "4-Add", "9-Mul", "10-MatMul", "11-Softmax", "12-MatMul", "13-Add", "14-Relu"]
+    assert marks == dict.fromkeys(ends, "bfloat16")
+
+
 @pytest.mark.parametrize(
     ("regions", "message"),
     [(["neck", "outputs"], "distinct regions"), (["attention"], "name the outputs region")],
@@ -199,31 +220,42 @@ def test_a_uniform_profile_compiles_the_converted_backbone(load_script, monkeypa
     assert quantize.apply_mixed_precision(model, "w16a16") is model
 
 
-@pytest.mark.parametrize("ignored", [None, ("SoftmaxOp", "bf16"), ("ConvAddActivationOp", "bf16")])
-def test_a_backbone_whose_marks_the_compiler_ignored_fails(load_script, monkeypatch, ignored) -> None:
+@pytest.mark.parametrize(
+    ("changed", "message"),
+    [
+        ({}, None),
+        ({"/encoder/aifi.0/self_attn/Softmax": "int8"}, "Softmax'] runs int8"),
+        ({"/resnet/embedder/Conv": "bf16"}, "Conv'] runs bf16"),
+        ({"/encoder/aifi.0/self_attn/Softmax": None}, "names the regions {'attention'}"),
+    ],
+)
+def test_a_backbone_whose_marks_the_compiler_ignored_fails(load_script, monkeypatch, changed, message) -> None:
     precisions = SimpleNamespace(BFLOAT_16="bf16", INT_8="int8")
     monkeypatch.setitem(sys.modules, "afe.core.configs", SimpleNamespace(QuantizationPrecision=precisions))
-    operations = [("ConvAddActivationOp", "int8"), ("ConvAddActivationOp", "bf16"), ("SoftmaxOp", "bf16")]
+    operations = {
+        "/resnet/embedder/Conv": "int8",
+        "/encoder/aifi.0/self_attn/Softmax": "bf16",
+        "/decoder_input_proj.0/Conv": "bf16",
+    } | changed
     nodes = [
         SimpleNamespace(
             ir=SimpleNamespace(
-                operation=type(name, (), {})(),
-                quant_config=SimpleNamespace(
-                    quantization_precision=SimpleNamespace(value="int8" if (name, precision) == ignored else precision)
-                ),
-            )
+                quant_config=SimpleNamespace(quantization_precision=SimpleNamespace(value=precision or "bf16"))
+            ),
+            # The compiler gives an operation it cannot trace this name.
+            source_node_names=[name if precision else "Not available"],
         )
-        for name, precision in operations
+        for name, precision in operations.items()
     ]
     # The compiler's iterator also yields nested networks, which have no operation.
     nodes.append(SimpleNamespace(ir=SimpleNamespace()))
     quantized = SimpleNamespace(_net=SimpleNamespace(iter_nodes_recursive=lambda: iter(nodes)))
     quantize = load_script("quantize")
 
-    if ignored is None:
+    if message is None:
         quantize.require_mixed_precision(quantized, ["attention", "outputs"])
     else:
-        with pytest.raises(RuntimeError, match=ignored[0]):
+        with pytest.raises(RuntimeError, match=re.escape(message)):
             quantize.require_mixed_precision(quantized, ["attention", "outputs"])
 
 

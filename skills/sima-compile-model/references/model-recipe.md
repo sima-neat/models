@@ -802,6 +802,15 @@ output channel, and activations never take one per channel.
   one mark after the activation, and it covers both. A `ConvTranspose` and the
   `BatchNormalization` after it are quantized separately, so mark each. In LightStereo-S's
   `w8a8_mixed`, marking only the activations removed four separate BF16 `ClipOp`s.
+- A mark does not carry to the next operation, so mark every operation or fused group of a
+  BF16 region. In RT-DETRv2-S's `w8a8_mixed_w16a16`, marks at the start of the transformer
+  layer alone left its `Softmax`, attention products, `LayerNormalization`s and GELU INT8.
+  A dense layer (`MatMul`, `Add`, and any `Relu` after it) and an exported GELU (`Div`,
+  `Erf`, `Add`, `Mul`, `Mul`) each take one mark, after their last operation. Against a mark
+  on every operation, that cut the backbone from 232 to 201 MLA layers and its estimated
+  cycles by 4.6%, at the same fidelity. To catch an ignored mark, compare the precision of
+  each quantized operation with the mark of the ONNX operations it names, as
+  `require_mixed_precision` in RT-DETRv2's `quantize.py` does.
 
 ## Reproduce a published model
 
