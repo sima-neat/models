@@ -129,6 +129,21 @@ def test_boxes_without_area_decode_without_an_undefined_overlap(load_script, mod
     assert segmentations.boxes.shape == (0, 6) and segmentations.masks == ()
 
 
+def test_inverted_box_decodes_to_no_detection(load_script, model_dir, tmp_path) -> None:
+    """A cell whose left and right distances sum below zero has x2 < x1. Ultralytics' crop keeps no column of it, so its
+    mask is empty and the detection is dropped, without an error, beside a regular detection."""
+    model = _model_class(load_script, model_dir)
+    heads = _heads()
+    heads["bbox_2"][5, 5] = [-1, 1, -1, 1]
+    heads["class_logit_2"][5, 5, 1] = 4
+    heads["class_logit_2"][10, 10, 2] = 3
+    heads["mask_coeff_2"][[5, 10], [5, 10], 0] = 5
+
+    boxes = model.decode_prompt_free(heads, _vocabulary(model, tmp_path), SQUARE).boxes
+
+    assert boxes[:, 5].tolist() == [2]
+
+
 def test_decode_keeps_the_best_top_k_boxes(load_script, model_dir, tmp_path) -> None:
     """With 400 separate stride-32 cells above the score threshold, the decode keeps the 300 best."""
     model = _model_class(load_script, model_dir)
