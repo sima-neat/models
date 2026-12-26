@@ -221,6 +221,12 @@ def test_cli_prints_detections_with_buffers_sized_to_the_image(load_script, runt
     assert lines and all(line.startswith("class=") for line in lines)
 
 
+@pytest.mark.parametrize("limit", [{"max_frame_width": 4097}, {"max_frame_height": 0}])
+def test_a_frame_limit_neat_cannot_resize_is_rejected(load_script, runtime, package, limit) -> None:
+    with pytest.raises(ValueError, match=f"{next(iter(limit))} must be from 1 to 4096"):
+        load_script("inference").RtDetrV2R101vd(package, **limit)
+
+
 # Mixed portrait, landscape and square images.
 SHAPES = [(48, 64), (64, 48), (30, 90), (90, 30), (40, 40), (55, 70), (70, 55), (33, 77), (77, 33)]
 

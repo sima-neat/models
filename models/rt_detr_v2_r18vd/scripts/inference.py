@@ -26,6 +26,8 @@ except ModuleNotFoundError as error:
 class RtDetrV2R18vd:
     """Runs RT-DETRv2 R18vd backbone, CPU query selection, transformer decoder and CPU box decoding on RGB frames."""
 
+    # Neat resizes images up to this wide and tall.
+    MAX_SOURCE_SIDE = 4096
     # The backbone returns one feature map per stride and scores one proposal per map cell. The decoder takes the best
     # QUERY_COUNT proposals.
     IMAGE_SIZE = 640
@@ -46,11 +48,9 @@ class RtDetrV2R18vd:
     def __init__(
         self, model_package_dir: str | Path, *, max_frame_width: int = 1280, max_frame_height: int = 720
     ) -> None:
-        if max_frame_width < 1:
-            raise ValueError(f"max_frame_width must be a positive integer, got {max_frame_width!r}")
-
-        if max_frame_height < 1:
-            raise ValueError(f"max_frame_height must be a positive integer, got {max_frame_height!r}")
+        for name, value in (("max_frame_width", max_frame_width), ("max_frame_height", max_frame_height)):
+            if not 1 <= value <= self.MAX_SOURCE_SIDE:
+                raise ValueError(f"{name} must be from 1 to {self.MAX_SOURCE_SIDE}, got {value!r}")
 
         backbone, decoder = self._find_mpks(Path(model_package_dir))
 
