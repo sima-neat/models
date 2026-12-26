@@ -276,15 +276,18 @@ prepares and submits the frame as follows.
 1. The script picks one image from the dataset's validation split with
    `random.Random(0)`, so every run measures the same image. Pose models pick
    among the images with labelled people, which pose accuracy scores.
-   A model without an accuracy dataset gets no `--dataset`, and its script
-   builds a fixed frame instead. The `yoloe_26*_seg_pf` models, whose 4585
-   names no dataset scores, time a 1280×720 frame of smooth colors from a
-   fixed seed. Their timing does not depend on what the frame shows, because
-   Core times their raw heads and their decoding runs on the CPU, untimed. On
-   a DevKit, YOLOE-26s-seg-pf ran 139.9 images/s on that frame and 140.8 on
-   the validation image above for `w16a16`, and 208.8 and 209.2 for
-   `w8a8_mixed`. A model whose timed path decodes on the device needs a real
-   image, because the number of detections sets the decoder's time.
+   A model without an accuracy dataset gets no `--dataset` and builds a fixed
+   1280×720 frame in its own script instead. The frame may be synthetic only
+   when Core's timed path ends at the model's raw heads, so what the frame shows
+   cannot change the time. A model whose timed path decodes on the device needs
+   a real image, because the detections set the decoder's time. The frame takes
+   the image route only when Neat's preprocessing matches the model's transform,
+   as step 3 says. The `yoloe_26*_seg_pf` models, whose 4585 names no dataset
+   scores, time a frame of smooth colors from a fixed seed, letterboxed on the
+   CPU and passed as a tensor, because Neat's letterbox rounds the resized side
+   differently from Ultralytics'. On a DevKit,
+   YOLOE-26s-seg-pf ran 139.9 images/s on that frame and 140.8 on the
+   validation image above for `w16a16`, and 208.8 and 209.2 for `w8a8_mixed`.
 2. It reads the image as RGB with `read_rgb` and letterboxes it into a
    1280x720 frame with `letterbox_to_720p`: scaled to fit, centered, and padded
    with grey (114). Both come from `model_inputs.frame`, a shared module of
@@ -387,11 +390,10 @@ runs on each recording, such as Parakeet's 14 s windows of 10 s past, 2 s new,
 and 2 s lookahead audio, or Nemotron's 320 ms cached chunks. The workload holds
 that sentence with the number of recordings or clips and the audio they hold.
 
-A model without an accuracy dataset builds a fixed, realistic input in its
-own script and takes no `--dataset`. An image model passes one 1280x720 RGB
-frame on the image route, as above, and the shared fixed-frame test in
-`tests/test_model_report.py` checks that every run benchmarks the same
-non-blank frame.
+A model without an accuracy dataset takes no `--dataset` and builds its
+1280x720 frame in its own script, as step 1 of [Benchmark input](#benchmark-input)
+describes. The shared fixed-frame test in `tests/test_model_report.py` checks
+that every run benchmarks the same non-blank frame.
 
 A model whose application also reads files beyond its MPKs, such as Supertonic's
 text models and voices, declares them as `resources` in `model.yaml`, and its

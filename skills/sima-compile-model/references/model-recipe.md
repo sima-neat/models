@@ -690,7 +690,8 @@ def require_mixed_precision(quantized, ...) -> None:
   `selected_post_kind = dequantize` and the post kernels `cast` and `dequantize`.
   Mark the last operations of every output in the same precision, and run one
   prediction on a DevKit before you measure the build.
-  BoxDecode makes the same demand of the heads it decodes. A YOLOE-26-seg
+  BoxDecode `YoloV26Seg` at least makes the same demand of the heads it
+  decodes; other decode types were not checked. A YOLOE-26-seg
   detector with INT8 mask prototypes beside BF16 box, class and mask
   coefficient heads compiled, and BoxDecode `YoloV26Seg` refused it on the
   DevKit with `boxdecode selected carrier lineages mix incompatible source
@@ -807,7 +808,7 @@ output channel, and activations never take one per channel.
   `prompt_mask` inputs BF16, and their manifests show both quantized to INT8 on the
   DSP, `text_embeddings` with scale 402.971 and zero point 4 for YOLOE-26s and
   324.600 and 26 for YOLOE-26n, where the BF16 build casts them. Quantizing the
-  FP32 graph's `text_embeddings` with those scales cut 2 of 40960 values of the 80
+  FP32 graph's `text_embeddings` with those scales clipped 2 of 40960 values of the 80
   COCO class embeddings and moved mAP50-95 on 500 COCO images by −0.03 (s) and
   +0.03 (n) points. When an input needs finer steps than one INT8 scale gives,
   measure the loss this way, with the manifest's scale, before you change the recipe.
