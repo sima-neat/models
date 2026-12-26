@@ -121,7 +121,7 @@ def main(argv: list[str] | None = None) -> int:
     ground_truth, image_ids, available, prompt_names, categories = accuracy.load_dataset(args.dataset_dir, args.limit)
     records = onnx_baseline.coco_records(ground_truth, image_ids, validate_only=args.validate_only)
 
-    text_graph_name, detector_graph_name, tokenizer_name, table_name = conversion_outputs(MODEL_DIR)
+    text_graph_name, _, detector_graph_name, tokenizer_name, table_name = conversion_outputs(MODEL_DIR)
     text_graph = args.model_dir / text_graph_name
     detector_graph = args.model_dir / detector_graph_name
     text_encoder = onnx_baseline.open_session(text_graph)
