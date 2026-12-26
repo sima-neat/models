@@ -90,6 +90,9 @@ class Yoloe26sSegPf:
         self.vocabulary = self.load_vocabulary(model_package_dir / "model" / "vocabulary.npz")
 
         # The image is letterboxed on the CPU, as Ultralytics letterboxes it, and the heads are decoded on the CPU.
+        # Neat 0.6.2's letterbox gave other heads: it rounds the resized short side up where Ultralytics rounds to
+        # the nearest pixel, and with both at the same size its resize changed the INT8 heads (cosine 0.9925 on a 2x
+        # downscale, 1.0 without a resize; DevKit, 2026-12-26), at the same throughput.
         options = pyneat.ModelOptions()
         options.preprocess.kind = pyneat.InputKind.Tensor
 
