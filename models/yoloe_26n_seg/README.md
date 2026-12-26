@@ -33,14 +33,14 @@ Image preprocessing:
 
 ## Between the components
 
-1. Encode each prompt once into a `class_embedding`, 512 values.
+1. Encode each name, or example image and `region_mask`, once into a 512-value `class_embedding`.
 2. Put up to 80 distinct prompts' vectors in `text_embeddings`, 1×80×512, and ones in `prompt_mask`, 1×80, at their slots; zeros elsewhere.
 
 ## Outputs
 
 | Output | Grid | Per cell |
 |---|---|---|
-| `bbox_0` to `bbox_2` | 80×80, 40×40, 20×20 (stride 8, 16, 32) | left, top, right, and bottom edge distances, in cells |
+| `bbox_0` to `bbox_2` | 80×80, 40×40, 20×20 (stride 8, 16, 32) | left, top, right, bottom edge distances, in cells |
 | `class_logit_0` to `class_logit_2` | same | one logit per slot |
 | `mask_coeff_0` to `mask_coeff_2` | same | 32 mask coefficients |
 | `mask_proto` | 160×160 | 32 mask patterns |
@@ -51,8 +51,8 @@ Postprocessing:
 
 1. Corners are the cell center (c + 0.5, r + 0.5) minus (left, top) and plus (right, bottom), times the stride.
 2. Keep each cell's best class if its sigmoid is at least 0.001.
-3. Keep the 300 best, dropping boxes above IoU 0.7 with a better same-class box.
-4. Masks are 255 × sigmoid(coefficients · patterns) in the box, else 0.
+3. Keep the 300 best boxes, dropping any above IoU 0.7 with a better same-class box.
+4. Masks are 255×sigmoid(coefficients·patterns) in the box, else 0.
 5. Remove the padding, divide by the resize scale, round, and clip to the image.
 6. Resize masks bilinearly to the image; keep values above 127 in the box.
 
