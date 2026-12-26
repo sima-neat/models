@@ -290,3 +290,63 @@ Choose a rewrite by the computation it preserves.
   layer's keys followed by its values (4 layers × 2 projections × 1024).
   Only the audio projections are shared across tokens. The query still
   depends on the token being decoded.
+
+## `rank-forms-by-cycle-estimate`
+
+- **Match:** Several graph forms compute the same result and you need the fastest one, with or
+  without a DevKit.
+- **Rewrite:** Export the smallest part that differs, such as one decoder layer, compile each
+  form, and read the `*_mla_stats.yaml` inside its MPK. It gives the first and last clock
+  cycle the compiler expects for each layer. Add up the differences: a thousand cycles are
+  1 µs on a 1 GHz MLA.
+- **Guards:** Compare forms of one graph only. Five RT-DETRv2-L builds took 1.1 to
+  1.5 times their estimate on an 8 GB DevKit, so confirm a close choice there.
+
+## `grid-sample-point-layout`
+
+- **Match:** A BF16 GridSample whose points can take more than one grid shape, such as 300
+  queries with 4 points each.
+- **Rewrite:** Keep one row per query and one column per point, `[heads, 300, 4, 2]`. Sample
+  each map once, concatenate the samples on the point axis, and apply the attention weights
+  once. The estimated time grows with the area of the map: for the same 1,200 points in each
+  of eight heads, 141 µs on a 20x20 map, 412 µs on 40x40, and 1,009 µs on 80x80.
+- **Guards:** On Model Compiler 3.0.1.0, a `40x30` grid took 12% to 42% longer than `300x4`,
+  and `4x300`, `8x150`, and `1x1200` grids stopped the compiler. Weighting each map's samples
+  before adding them took 4% longer for one RT-DETRv2-L decoder layer on a DevKit.
+  One GridSample per head on that head's channels was estimated at 3,949 µs for the same layer,
+  against 2,175 µs with the heads as the batch.
+  GridSample computes each sampled position in BF16 from the first row and column. In the
+  compiler's quantized execution on the host, positions on an 80x80 map were off by 0.04 cells
+  on average up to column 32, and by 0.14 from column 64 on.
+
+## `bf16-coordinate-table`
+
+- **Match:** A BF16 `Sigmoid` or `Tanh` whose result is a position, such as the box centers a
+  detection decoder samples its feature maps at.
+- **Rewrite:** Replace it with a table of straight segments, `Linear -> Clip(0, 1) -> Linear`.
+  The first layer gives the share of each segment that the input covers, `(x - start) / width`.
+  The second adds the segments' heights. The MLA adds the products of a linear layer in float32,
+  so only the result is rounded. Choose widths that are powers of two, and round each height to
+  BF16 after subtracting the heights before it, so that rounding does not add up. For `Sigmoid`,
+  43 segments on each side of zero worked: one of 1/4, then 1/8 wide up to 4, 1/4 up to 5.5,
+  1/2 up to 7, and 1, 2 and 2 up to 12. When a GridSample reads the position, let the table
+  return it in [-1, 1], where BF16 is most precise in the middle of the map.
+- **Guards:** On a DevKit with Model Compiler 3.0.1.0, `Sigmoid` of values between -5 and 5 was
+  off by up to 0.0052, which is 3.3 pixels of 640. Its mean error was 0.0017 above zero and
+  0.0004 below, so positions in the right and lower half suffer most. The table above was off
+  by up to 0.0012 when it returned [-1, 1]. It raised the COCO mAP of four W16A16 RT-DETRv2
+  builds by 0.010 to 0.011, which was most of their loss against FP32, at the same speed.
+  BF16 alone rounds a value between 0.5 and 1 by up to 0.0020, so a table that returns [0, 1]
+  gains less. `Tanh` is as inaccurate as `Sigmoid` on the DevKit, although the compiler's
+  quantized execution on the host shows a fifth of that error. Score the converted graph in
+  FP32 too, because the table approximates the curve.
+
+## `keep-erf-gelu`
+
+- **Match:** A BF16 GELU that the exporter wrote as `x * (1 + Erf(x / sqrt(2))) * 0.5`.
+- **Rewrite:** None. The compiler runs it as one GELU. Leave it as exported, and do not replace
+  it with the tanh form or with `x * Sigmoid(...)` to gain speed or precision.
+- **Guards:** On Model Compiler 3.0.1.0, 409,600 values between -6 and 6 took an estimated
+  35,000 cycles with `Erf` and 58,000 with the tanh form written as `x * Sigmoid(...)`. In the
+  compiler's quantized execution on the host, the largest error against exact GELU was 0.021
+  and 0.019, which is BF16 rounding in both.

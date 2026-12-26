@@ -1,0 +1,142 @@
+display_name: RT-DETRv2 R101vd
+description: RT-DETRv2-X COCO object detector with a ResNet-101-vd backbone.
+model_type: vision
+tasks:
+- object_detection
+modalities:
+  inputs:
+  - image
+  outputs:
+  - bounding_boxes
+  - class_scores
+architecture: rt_detr
+license:
+  spdx: Apache-2.0
+  redistribution: allowed
+  attribution: RT-DETRv2 is distributed by the RT-DETR authors under Apache-2.0; this checkpoint is
+    the Transformers port of their weights.
+upstream:
+  repository: https://huggingface.co/PekingU/rtdetr_v2_r101vd
+  revision: 2c5dbbd2d4d8c8814827a3b42737ba1afce3cf2a
+  paper_url: https://arxiv.org/abs/2407.17140
+resources:
+  license:
+    # The checkpoint repository omits LICENSE. The RT-DETR authors' repository carries the Apache-2.0 text.
+    source:
+      uri: https://raw.githubusercontent.com/lyuwenyu/RT-DETR/94f5e16708329d2f2716426868ec89aa774af016/LICENSE
+      sha256: c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4
+      size_bytes: 11357
+    install_path: licenses/LICENSE
+conversion:
+  source:
+    repository: PekingU/rtdetr_v2_r101vd
+    revision: 2c5dbbd2d4d8c8814827a3b42737ba1afce3cf2a
+    main_file: model.safetensors
+    files:
+      model.safetensors:
+        sha256: fa2d79aa50064eb2d41abdc1acaa5ca20fc9d95347851c93ab6aad30a8974ee0
+        size_bytes: 307332000
+      config.json:
+        sha256: 6d2fe3e6b5160a044d68a12435a4deac3ef7b0bebaca65a5beb1da10ddae377f
+        size_bytes: 5342
+      preprocessor_config.json:
+        sha256: cd38cd59999e7a95d68e487fbe5132df3d4e5c32a0836add57e6126ba0c4eaf1
+        size_bytes: 444
+  # The graph of each component, split and rewritten by surgery.py.
+  outputs: [backbone.onnx, decoder.onnx]
+compilation:
+  format: onnx
+  source: conversion
+  components:
+  - backbone
+  - decoder
+calibrations:
+- id: coco-2017-cal
+  dataset:
+    id: coco-2017
+    variant: cal
+    sha256: 54c64d84122eba371ac014d7b43849a461551c2e6c5c430b5ead90ec1dec12b1
+    size_bytes: 187510866
+# The decoder runs W16A16 in every profile. GridSample quantizes in BF16 only, and the compiler fails on the decoder at
+# W8A16.
+build_profiles:
+  w16a16:
+    components:
+      backbone:
+        parameters: {precision: w16a16}
+      decoder:
+        parameters: {precision: w16a16}
+  # The ResNet and the convolutions that fuse its maps run INT8. The encoder's transformer layer, the proposal heads
+  # and the decoder run BF16. quantize.BF16_REGIONS names the backbone's BF16 regions.
+  w8a8_mixed_w16a16:
+    calibration_dataset: coco-2017-cal
+    components:
+      backbone:
+        parameters:
+          precision: w8a8
+          calibration_bins: 2048
+          calibration_samples: 20
+          bf16_regions: [attention, outputs]
+      decoder:
+        parameters: {precision: w16a16}
+  # The compiler stops on this backbone with `Failed to generate mpk json file`.
+  # w8a16_w16a16:
+  #   components:
+  #     backbone:
+  #       parameters: {precision: w8a16}
+  #     decoder:
+  #       parameters: {precision: w16a16}
+pipeline:
+- component: backbone
+- cpu: Top 300 queries
+- component: decoder
+- cpu: Box decoding
+numerical_fidelity:
+  status: diagnostic
+  dataset:
+    id: coco-2017
+    variant: cal
+    sha256: 54c64d84122eba371ac014d7b43849a461551c2e6c5c430b5ead90ec1dec12b1
+    size_bytes: 187510866
+  selection:
+    method: seeded_random_without_replacement
+    seed: 42
+    offset: 50
+    samples: 5
+  # Each component runs on the inputs the FP32 pipeline gives it, so no output depends on the order of the queries.
+  outputs: [features_80, features_40, features_20, scores, offsets, last_references, last_offsets, logits]
+accuracy:
+  datasets:
+  - id: coco-2017
+    variant: val
+    sha256: a40de1caf42b47c5a8976eb97efe3c83f3a41337c4d16d318eb15d65c293f2da
+    size_bytes: 898368520
+performance: {}
+reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: coco-2017
+    split: val
+  conditions: FP32 ONNX Runtime, 5000 samples, 640x640 stretch, pixels scaled to [0,
+    1], top 300 of 8400 proposals, top 300 box-class pairs, no threshold
+  metrics:
+    coco_map: 0.5436134316399063
+    coco_ap50: 0.7283169248168054
+    coco_ap75: 0.5886541741333942
+    coco_ap_small: 0.3570171542080911
+    coco_ap_medium: 0.5885130886397604
+    coco_ap_large: 0.7213440762685259
+    coco_ar1: 0.39511188583260876
+    coco_ar10: 0.6633747302240174
+    coco_ar100: 0.728683831167719
+    coco_ar_small: 0.5573184470602935
+    coco_ar_medium: 0.7710272873672551
+    coco_ar_large: 0.893263849632826
+- source: https://github.com/lyuwenyu/RT-DETR/blob/df2a96c8c3a098567a1149bf0248da6efe6d495d/rtdetrv2_pytorch/README.md
+  dataset:
+    id: coco-2017
+    split: val
+  conditions: 640x640, RT-DETRv2-X (R101vd), COCO model zoo table
+  metrics:
+    coco_map: 0.543

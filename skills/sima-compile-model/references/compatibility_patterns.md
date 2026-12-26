@@ -2,7 +2,10 @@
 
 Use these rewrites only after `supported_operators.json` shows that the original
 operator form cannot run on MLA. Keep a natively supported operator unless a
-separate, measured optimization justifies changing it.
+separate, measured optimization justifies changing it. One section is for accuracy
+instead: use [Inverse sigmoid of a sigmoid in a BF16
+build](#inverse-sigmoid-of-a-sigmoid-in-a-bf16-build) when a detection decoder loses box
+accuracy, although each of its operators runs on the MLA.
 
 ## Unsupported-stride ConvTranspose1D polyphase shuffle
 
@@ -49,3 +52,48 @@ fan-out or layout-sensitive operation interrupts the region.
 Validate the isolated rewrite with impulse inputs that expose phase and tap
 ordering, compare full-model outputs after the crop, and inspect the AFE graph to
 confirm the transpose pair was absorbed.
+
+## Attention heads in the GridSample batch
+
+GridSample quantizes only in BF16. At INT8 the compiler stops with `Only bfloat16 is
+supported for quantization of GridSample`, so keep every GridSample in a BF16 profile or
+region. Give the component that holds it BF16 weights too. A decoder layer with three
+GridSamples compiled at W16A16, and at W8A16 the compiler stopped with `Failed to generate mpk
+json file`.
+
+Multi-head deformable attention samples each head at its own points, so it often makes the
+heads the GridSample batch: a `[heads, C/heads, H, W]` value map and a `[heads, Q, P, 2]`
+grid. Model Compiler 3.0.1.0 compiles this form to the MLA for eight heads, on 80x80, 40x40,
+and 20x20 maps.
+
+In a graph where a `MatMul` of two activations, such as a query-key product, is connected to
+the GridSample, the compiler left the same sampling off the MLA. It reported `Zero axis of
+the input shape must have a value of 1`, `Reshape affecting the batch axis is not
+supported.`, and `Model is loaded with flexible_batch_size=True but the following nodes do not
+use batch size 1`. Write each such product as an `Einsum`, for example `bhqc,bhkc->bhqk` and
+`bhqk,bhkc->bhqc`. The result is the same, and every GridSample stays on the MLA. A `MatMul`
+with a constant weight does no harm.
+
+## Inverse sigmoid of a sigmoid in a BF16 build
+
+Detection decoders often refine a box as `sigmoid(delta + inverse_sigmoid(reference))`, where
+the reference is itself a sigmoid and `inverse_sigmoid` clips its input to `[eps, 1 - eps]`
+and takes a `Log`. In a BF16 build, `Log` runs as an INT8 lookup table, so its wide input
+range loses reference values.
+
+When the input is `sigmoid(z)`, pass `z` between the layers and clip it to
+`[-ln((1 - eps) / eps), ln((1 - eps) / eps)]`. Leave any other `Log` alone. Add the last
+`delta` and take its sigmoid on the CPU in FP32, because BF16 keeps 8 significant bits and
+rounds a box coordinate between 0.5 and 1 to a step of 1/256.
+
+Check how large the last `delta` is. In two of the five published RT-DETRv2 checkpoints it is
+below 1e-5, so the sum on the CPU only repeats a `z` that BF16 has already rounded. Return `z`
+from before the last two `delta` steps, and the sum of those two, so that the CPU adds the
+last step that moves the box.
+
+The `Sigmoid` that turns `z` into a box is itself inexact in BF16. Where the decoder reads the
+box as a position, use a [`bf16-coordinate-table`](optimization_patterns.md#bf16-coordinate-table).
+
+These decoders often mark an anchor outside the image with float32's maximum, which BF16
+rounds to infinity. Do the anchor arithmetic on the CPU, or use the finite bound that `z` is
+clipped to.

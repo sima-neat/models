@@ -791,11 +791,31 @@ output channel, and activations never take one per channel.
   [`centred-softmax-readout`](optimization_patterns.md#centred-softmax-readout). On a DevKit,
   this and BF16 first layers cut LightStereo-S's `w8a8_mixed` loss against FP32 from 15.7% to
   7.4%.
+- A BF16 build can lose detection accuracy although every operator runs on the MLA, because
+  BF16's `Sigmoid`, `Log` and rounding move box coordinates. When a transformer detector loses
+  box accuracy at W16A16, apply [Inverse sigmoid of a sigmoid in a BF16
+  build](compatibility_patterns.md#inverse-sigmoid-of-a-sigmoid-in-a-bf16-build) and
+  [`bf16-coordinate-table`](optimization_patterns.md#bf16-coordinate-table). To find which part
+  loses it, run each compiled component with the others in FP32.
 - An `ai.sima` `AnnotatePrecision` node sets the precision of the operation before it, and
   one between a convolution or addition and its activation stops the two from fusing. Put
   one mark after the activation, and it covers both. A `ConvTranspose` and the
   `BatchNormalization` after it are quantized separately, so mark each. In LightStereo-S's
   `w8a8_mixed`, marking only the activations removed four separate BF16 `ClipOp`s.
+- A mark does not carry to the next operation, so mark every operation or fused group of a
+  BF16 region. In RT-DETRv2-S's `w8a8_mixed_w16a16`, marks at the start of the transformer
+  layer alone left its `Softmax`, attention products, `LayerNormalization`s and GELU INT8.
+  A dense layer (`MatMul`, `Add`, and any `Relu` after it) and an exported GELU (`Div`,
+  `Erf`, `Add`, `Mul`, `Mul`) each take one mark, after their last operation. Against a mark
+  on every operation, that cut the backbone from 232 to 201 MLA layers and its estimated
+  cycles by 4.6%, at the same fidelity. To catch an ignored mark, compare the precision of
+  each quantized operation with the mark of the ONNX operations it names, as
+  `require_mixed_precision` in RT-DETRv2's `quantize.py` does.
+- `Weights were set to zero to avoid numeric saturation` can be harmless, so check the FP32
+  weights of the named `Conv` before moving it to BF16. In the ResNet-50 and ResNet-101
+  backbones of RT-DETRv2, the output channels it concerns have FP32 weights below 1e-13, so
+  training had already switched them off. A named layer whose affected channels hold larger
+  weights loses them, and needs BF16.
 
 ## Reproduce a published model
 
