@@ -103,6 +103,7 @@ If a compile ends with `Simulation has detected a failure in file
 <model>_stage1_mla.elf with error code -11`, the MLA simulator that checks the
 compiled stage most likely crashed: -11 usually means signal 11, a segfault.
 Rerun the same command once before you change the
-model. With Model Compiler 3.0.1, a detector graph that had
-compiled before failed this way once, with more than 15 GB of host memory
-free, and the rerun of the same inputs compiled and verified.
+model. With Model Compiler 3.0.1, two detector graphs failed this way once
+each, one that had compiled before, with more than 15 GB of host memory free,
+and one with at least 5.9 GB free throughout. Each rerun of the same inputs
+compiled and verified.

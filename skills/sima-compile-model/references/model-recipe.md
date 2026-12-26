@@ -758,6 +758,15 @@ output channel, and activations never take one per channel.
   the whole range. On a DevKit, Depth Anything V2 Small's `w8a8_mixed` lost 5.1% AbsRel
   against FP32 with min-max and 8.4% with histogram MSE, at the same speed. Choose by
   measurement, because a wider range also makes every INT8 step larger.
+- A calibrated INT8 output clips the values above its range, so a score output can stop
+  rising at one value. Before you compare a w8a8 build's detections, look for a top score
+  that repeats. On a DevKit and 500 COCO images, four sizes of YOLOE-26-seg-pf's `w8a8`
+  build, calibrated on 20 images, gave 13% to 20% of their detections above a score of 0.25 one
+  and the same score (0.779, 0.751, 0.664 and 0.500), most likely the top of the INT8
+  stride-32 vocabulary logits. With that convolution in BF16 the scores spread up to
+  0.998. Tied scores decide which name wins, so the `w8a8_mixed` builds matched the FP32
+  graph's names better (mAP50-95 with names 0.025 to 0.094 higher), while their boxes
+  matched about as well.
 - INT8 rounds each weight on its own. When a depthwise filter has large weights that sum
   to about zero, rounding moves that sum, and the filter's output shifts with the
   brightness of its input. Look for such filters in the first layers of a w8a8 model, and

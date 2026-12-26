@@ -270,7 +270,11 @@ self.zero_states, self.zero_samples = self._shared_zero_states()
 **Outputs.** Check the model's own constraints. For example, PyNeat's `decode_bbox` returns
 float32 rows of six values, including an empty result with six columns. It cannot tell
 which class IDs the model accepts. Check the output count, finite scores and valid IDs
-before returning detections. Keep the [validation rule](../../../rules.md#benchmark) in mind.
+before returning detections. A box head's edge distances can sum below zero, so a CPU decode
+that sizes a mask or crop from a box treats one with x2 < x1 or y2 < y1 as empty, as
+Ultralytics' crop does. Without that, YOLOE-26m-seg-pf's decode raised "negative dimensions
+are not allowed" on one of 500 COCO images. Keep the [validation rule](../../../rules.md#benchmark)
+in mind.
 
 Return a single array or string as it is. When a result has parts a caller reuses,
 such as keypoints with scores and descriptors, return a frozen dataclass. Unpack component outputs
