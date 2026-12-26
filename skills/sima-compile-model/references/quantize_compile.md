@@ -96,3 +96,12 @@ export SIMA_MLA_SIM_PARALLEL=<lower-thread-count>
 
 Lower values reduce peak memory but can increase compilation time. Do not
 prescribe `1` by default.
+
+## Simulator crashes
+
+If a compile ends with `Simulation has detected a failure in file
+<model>_stage1_mla.elf with error code -11`, the MLA simulator that checks the
+compiled stage crashed (signal 11). Rerun the same command once before you
+change the model. With Model Compiler 3.0.1, a detector graph that had
+compiled before failed this way once, with more than 15 GB of host memory
+free, and the rerun of the same inputs compiled and verified.

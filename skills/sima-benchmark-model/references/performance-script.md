@@ -596,8 +596,15 @@ MLA stage with MLA-RT after latency and throughput measurement:
   ONNX operators.
 - `mla_stage_stats` gives each MLA stage's `stage_index` and mean `latency_us`.
 
-Each has a `status`: `ok`, `not requested`, or why Core could not profile. A
-stage index counts all executable stages, including CPU (`A65`) stages, so MLA indices
+Each has a `status`: `ok`, `not requested`, or why Core could not profile.
+One failed MLA-RT call stops the profile for the whole run: after `mla-rt
+timed out after 120000 ms` on one component, every component's stage stats
+read `skipped: an earlier mla-rt run failed, so MLA needs recovery` (Neat
+0.6.2 on a Modalix DevKit). Latency and throughput are measured before the
+profile and stay valid. Rerun the performance stage when the report needs the
+stats; the rerun on the same DevKit gave `ok`.
+
+A stage index counts all executable stages, including CPU (`A65`) stages, so MLA indices
 can have gaps. Profile on an idle DevKit with `mla-rt` in `PATH`. The profile is
 a separate pass with MLA-RT's default inputs, so its summed time is not the
 model's end-to-end latency.
