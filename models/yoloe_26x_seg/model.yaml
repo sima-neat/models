@@ -1,6 +1,6 @@
 display_name: YOLOE-26x-seg
-description: Open-vocabulary instance segmentation prompted by text, with a BF16 MobileCLIP2-B text encoder and a
-  YOLOE-26x-seg detector with 80 prompt slots.
+description: Open-vocabulary instance segmentation prompted by text or example regions, with a BF16 MobileCLIP2-B text
+  encoder, a BF16 visual prompt encoder and a YOLOE-26x-seg detector with 80 prompt slots.
 model_type: vlm
 tasks: [instance_segmentation]
 
@@ -44,9 +44,9 @@ resources:
     install_path: licenses/LICENSE-MobileCLIP2
 
 conversion:
-  # The graphs surgery.py prepares, the text encoder first, then the files the package ships unchanged in prompt_assets:
-  # the CLIP tokenizer, and the token embedding table the host looks each token up in.
-  outputs: [text_encoder.onnx, detector.onnx, tokenizer.json, token_embedding_table.npy]
+  # The graphs surgery.py prepares, in component order, then the files the package ships unchanged in prompt_assets: the
+  # CLIP tokenizer, and the token embedding table the host looks each token up in.
+  outputs: [text_encoder.onnx, visual_prompt_encoder.onnx, detector.onnx, tokenizer.json, token_embedding_table.npy]
   source:
     # MobileCLIP2-B, the text encoder, comes from Apple's Hugging Face repository: its text tower gives the features of
     # Ultralytics' TorchScript copy, mobileclip2_b.ts (cosine 0.9999998 or more on 96 prompts, 2026-12-23).
@@ -78,6 +78,7 @@ compilation:
   source: conversion
   components:
   - text_encoder
+  - visual_prompt_encoder
   - detector
 
 calibrations:
@@ -89,6 +90,8 @@ build_profiles:
     components:
       text_encoder:
         parameters: {precision: w16a16, context_tokens: 77}
+      visual_prompt_encoder:
+        parameters: {precision: w16a16}
       detector:
         parameters: {precision: w16a16, prompt_slots: 80}
 
@@ -97,6 +100,10 @@ build_profiles:
     components:
       text_encoder:
         parameters: {precision: w16a16, context_tokens: 77}
+      visual_prompt_encoder:
+        # BF16 in every profile: an earlier INT8 build (Model Compiler 3.0.0) gave cosine 0 to the float embedding,
+        # likely because the finite score outside an example region sets its softmax's INT8 range.
+        parameters: {precision: w16a16}
       detector:
         # INT8, except per level the last box convolution, the class branch's last convolution, the class logits
         # computed from it and the mask coefficient branch's last convolution, and the prototypes' last convolution
@@ -109,6 +116,8 @@ build_profiles:
 pipeline:
 - cpu: Tokenize prompts and look up tokens
 - component: text_encoder
+- cpu: Letterbox each example image to 640x640 and mark its region on the 80x80 grid
+- component: visual_prompt_encoder
 - cpu: Letterbox RGB to 640x640
 - component: detector
 - cpu: Decode boxes and masks, NMS, restore original image coordinates
