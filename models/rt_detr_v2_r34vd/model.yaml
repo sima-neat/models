@@ -14,10 +14,11 @@ license:
   spdx: Apache-2.0
   redistribution: allowed
   attribution: RT-DETRv2 is distributed by the RT-DETR authors under Apache-2.0; this checkpoint is
-    their Transformers port.
+    the Transformers port of their weights.
 upstream:
   repository: https://huggingface.co/PekingU/rtdetr_v2_r34vd
   revision: 5d60d8fb5eb2a3ee5575bf200ecbce4e2cfa420c
+  # The paper's Table 2 calls this size M. The authors' README and checkpoints call it M*.
   paper_url: https://arxiv.org/abs/2407.17140
 resources:
   license:

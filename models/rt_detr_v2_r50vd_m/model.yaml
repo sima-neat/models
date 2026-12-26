@@ -18,6 +18,7 @@ upstream:
   repository: https://github.com/lyuwenyu/storage
   revision: 0f9feb36426800f37a5f853004207a362a871d6c
   derived_from: https://github.com/lyuwenyu/RT-DETR/tree/df2a96c8c3a098567a1149bf0248da6efe6d495d/rtdetrv2_pytorch
+  # The paper's Table 2 calls this size M*. The authors' README and checkpoints call it M.
   paper_url: https://arxiv.org/abs/2407.17140
 resources:
   license:
