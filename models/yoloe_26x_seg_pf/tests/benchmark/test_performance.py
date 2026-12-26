@@ -352,6 +352,33 @@ def _bus_heads(model: type) -> list[np.ndarray]:
     return [heads[name] for name in model.OUTPUTS]
 
 
+def test_heads_name_each_output_by_its_shape(load_script, model_dir, tmp_path) -> None:
+    """In MPK order, each output becomes its named head without the batch axis."""
+    model = _model_class(load_script, model_dir)
+    outputs = _bus_heads(model)
+
+    heads = model.heads([_Output(value) for value in outputs], _vocabulary(model, tmp_path))
+
+    assert list(heads) == list(model.OUTPUTS)
+    for name, value in zip(model.OUTPUTS, outputs, strict=True):
+        np.testing.assert_array_equal(heads[name], value)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [("bbox_2", "proposal_logit_1"), ("class_feature_0", "class_feature_1"), ("class_logit_2", "mask_coeff_2")],
+)
+def test_heads_reject_outputs_out_of_order(load_script, model_dir, tmp_path, first, second) -> None:
+    """Two outputs swapped in the MPK order fail the shape check at the first of them, also bbox_2 and
+    proposal_logit_1, which hold the same 1600 values."""
+    model = _model_class(load_script, model_dir)
+    outputs = dict(zip(model.OUTPUTS, _bus_heads(model), strict=True))
+    outputs[first], outputs[second] = outputs[second], outputs[first]
+
+    with pytest.raises(RuntimeError, match=f"expected {first} as "):
+        model.heads([_Output(value) for value in outputs.values()], _vocabulary(model, tmp_path))
+
+
 def test_cli_prints_named_detections(load_script, model_dir, package, tmp_path, monkeypatch, capsys) -> None:
     cv2 = pytest.importorskip("cv2")
     events = []

@@ -126,7 +126,7 @@ class Yoloe26lSegPf:
             raise
 
         return self.decode_prompt_free(
-            self.heads(outputs),
+            self.heads(outputs, self.vocabulary),
             self.vocabulary,
             geometry,
             top_k=self.top_k,
@@ -141,16 +141,39 @@ class Yoloe26lSegPf:
         return self._tensor(prepared)
 
     @classmethod
-    def heads(cls, outputs: list[Any]) -> dict[str, np.ndarray]:
-        """Copy the model's outputs, in MPK order, into float32 channels-last heads by name."""
+    def head_shapes(cls, vocabulary: Vocabulary) -> dict[str, tuple[int, int, int]]:
+        """Each head's channels-last (H, W, C), by name: the grid of its stride, and its values per cell."""
+        cells = {
+            "bbox": 4,
+            "proposal_logit": 1,
+            "class_feature": vocabulary.weights[0].shape[0],
+            "class_logit": len(vocabulary.names),
+            "mask_coeff": cls.MASK_COEFFICIENTS,
+        }
+        shapes = {"mask_proto": (cls.MASK_SIZE, cls.MASK_SIZE, cls.MASK_COEFFICIENTS)}
+        for name in cls.OUTPUTS:
+            head, _, level = name.rpartition("_")
+            if head in cells:
+                grid = cls.IMAGE_SIZE // cls.STRIDES[int(level)]
+                shapes[name] = (grid, grid, cells[head])
+
+        return shapes
+
+    @classmethod
+    def heads(cls, outputs: list[Any], vocabulary: Vocabulary) -> dict[str, np.ndarray]:
+        """Copy the model's outputs, in MPK order, into float32 channels-last heads by name.
+
+        Each head must have its own shape, so outputs in another order fail, also two of the same size.
+        """
         if len(outputs) != len(cls.OUTPUTS):
             raise RuntimeError(f"expected {len(cls.OUTPUTS)} YOLOE-26-seg-pf outputs, got {len(outputs)}")
 
+        shapes = cls.head_shapes(vocabulary)
         heads = {}
         for name, output in zip(cls.OUTPUTS, outputs, strict=True):
             value = np.asarray(output.to_numpy(copy=True), np.float32)
-            if value.ndim != 4 or value.shape[0] != 1:
-                raise RuntimeError(f"expected {name} as [1, H, W, C], got {value.shape}")
+            if value.shape != (1, *shapes[name]):
+                raise RuntimeError(f"expected {name} as {[1, *shapes[name]]}, got {list(value.shape)}")
 
             if not np.isfinite(value).all():
                 raise RuntimeError(f"YOLOE-26-seg-pf returned non-finite {name}")
