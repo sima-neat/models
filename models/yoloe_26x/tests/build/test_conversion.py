@@ -229,7 +229,7 @@ def test_detector_logits_match_ultralytics_and_masked_slots_score_nothing(
 
     images, _, embeddings = bus_inputs(yoloe)
     inputs = {"images": images, **prompt_slots(embeddings)}
-    detector = converter.detector_module(yoloe.model)
+    detector = converter.detector_module(converter.prepared_model(yoloe.model))
     reference = []
     for contrast in detector.model.model[-1].cv4:
         contrast.register_forward_hook(lambda module, arguments, output: reference.append(output.numpy()))
