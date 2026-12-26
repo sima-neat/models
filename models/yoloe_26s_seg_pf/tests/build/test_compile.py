@@ -651,12 +651,15 @@ def test_bf16_compile_needs_no_calibration_and_compiles_the_unmarked_graph(
     assert json.loads((output / "fidelity.json").read_text())["build_profile_id"] == BF16
 
 
-def test_compile_requires_a_calibration_dataset_before_writing(tmp_path, load_script, prepared):
+def test_compile_requires_a_calibration_dataset_before_writing(tmp_path, load_script, monkeypatch, prepared):
+    """A calibrated profile needs --dataset, whichever of the INT8 profiles model.yaml ships."""
     compiler = load_script("compile")
     converted = _converted(tmp_path, compiler, prepared)
+    parameters = {"precision": "w8a8", "calibration_samples": 20, "calibration_bins": 2048}
+    monkeypatch.setattr(compiler, "component_parameters", lambda model_dir, profile, component: parameters)
 
     with pytest.raises(ValueError, match="requires --dataset"):
-        compiler.compile_model(converted, tmp_path / "build", MIXED, None, tmp_path / "fidelity")
+        compiler.compile_model(converted, tmp_path / "build", INT8, None, tmp_path / "fidelity")
     assert not (tmp_path / "build").exists()
 
 
