@@ -372,9 +372,10 @@ with the official model.
   `Gather` behind them. Cut there, the graph has static shapes and compiles to
   one MLA stage, and the CPU multiplies the kept anchors' class features by the
   vocabulary layer.
-- When the only reader of a convolution's output is a `Gather` or `Slice` on the
-  channel axis, keep only the channels it reads before you cut at that
-  convolution: slice the convolution's weight and bias to them. A cut that
+- When the only reader of a convolution's output is a `Gather` on the channel
+  axis, keep only the channels it reads before you cut at that convolution:
+  slice the convolution's weight and bias to them. A `Slice` on the channel axis
+  likely behaves the same; that was not checked. A cut that
   declares the read width at the full convolution fails ONNX shape inference
   with `Inferred shape and existing shape differ in dimension 1: (512) vs (1)`,
   and one that keeps every channel computes and returns channels nothing reads.
@@ -689,6 +690,12 @@ def require_mixed_precision(quantized, ...) -> None:
   `selected_post_kind = dequantize` and the post kernels `cast` and `dequantize`.
   Mark the last operations of every output in the same precision, and run one
   prediction on a DevKit before you measure the build.
+  BoxDecode makes the same demand of the heads it decodes. A YOLOE-26-seg
+  detector with INT8 mask prototypes beside BF16 box, class and mask
+  coefficient heads compiled, and BoxDecode `YoloV26Seg` refused it on the
+  DevKit with `boxdecode selected carrier lineages mix incompatible source
+  dtypes`. With the prototypes' last convolution and its SiLU BF16 as well, it
+  decoded.
 
 ### One configuration per precision
 
@@ -794,6 +801,16 @@ output channel, and activations never take one per channel.
   one mark after the activation, and it covers both. A `ConvTranspose` and the
   `BatchNormalization` after it are quantized separately, so mark each. In LightStereo-S's
   `w8a8_mixed`, marking only the activations removed four separate BF16 `ClipOp`s.
+- A BF16 mark right behind a graph input did not keep that input BF16 in an INT8
+  build. Read the compiled MPK's manifest: it lists each input's quantize step and
+  scale. YOLOE-26's mixed detectors mark their `text_embeddings` and
+  `prompt_mask` inputs BF16, and their manifests show both quantized to INT8 on the
+  DSP, `text_embeddings` with scale 402.971 and zero point 4 for YOLOE-26s and
+  324.600 and 26 for YOLOE-26n, where the BF16 build casts them. Quantizing the
+  FP32 graph's `text_embeddings` with those scales cut 2 of 40960 values of the 80
+  COCO class embeddings and moved mAP50-95 on 500 COCO images by −0.03 (s) and
+  +0.03 (n) points. When an input needs finer steps than one INT8 scale gives,
+  measure the loss this way, with the manifest's scale, before you change the recipe.
 
 ## Reproduce a published model
 
