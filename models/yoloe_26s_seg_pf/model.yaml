@@ -65,10 +65,11 @@ build_profiles:
       model:
         parameters: {precision: w16a16}
 
-  # No w8a8: on 500 COCO val2017 images, against the FP32 graph's own detections, its box mAP50-95 is 0.8551 names
-  # aside and 0.6274 with names, where w8a8_mixed's are 0.8702 and 0.6580, at 209.2 against 208.7 images/s
-  # (2026-12-26, calibrated on public COCO images in place of the pinned cal set). quantize.py retains the settings.
-  # The 2048 histogram bins are YOLOE-26s-seg's.
+  # No w8a8: on 500 COCO val2017 images, against the FP32 graph's own detections, its box mAP50-95 is 0.8551 names aside
+  # and 0.6274 with names, where w8a8_mixed's are 0.8702 and 0.6580, at 209.2 against 208.7 images/s (2026-12-26,
+  # calibrated on public COCO images in place of the pinned cal set). Names decide an open-vocabulary result: w8a8's
+  # stride-32 scores stop at one value (0.779), and the ties cost names, while w8a8_mixed is 0.2 % slower. quantize.py
+  # retains the settings. The 2048 histogram bins are YOLOE-26s-seg's.
   # w8a8:
   #   calibration_dataset: coco-2017-cal
   #   components:
