@@ -324,7 +324,8 @@ class Yoloe26lSeg:
 
         masks = []
         for (x1, y1, x2, y2), input_mask in zip(boxes[:, :4].astype(int), input_masks, strict=True):
-            mask = np.zeros((y2 - y1, x2 - x1), bool)
+            # A box whose far corner lies before its near one covers no pixel, as Ultralytics crops it.
+            mask = np.zeros((max(y2 - y1, 0), max(x2 - x1, 0)), bool)
             # A sliver at the image's edge can round to an empty box, which OpenCV cannot resample.
             if mask.size:
                 source_to_mask = np.array([[step_x, 0, first_x + x1 * step_x], [0, step_y, first_y + y1 * step_y]])

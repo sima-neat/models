@@ -486,6 +486,20 @@ def test_a_positive_mask_over_the_whole_frame_sets_every_image_pixel(
     assert empty.shape == (3, 0)
 
 
+@pytest.mark.parametrize("inverted", [[9, 5, 7, 8, 0.5, 0], [9, 5, 12, 2, 0.5, 0]], ids=["x2 < x1", "y2 < y1"])
+def test_an_inverted_box_gets_an_empty_mask(load_script, inference, model_dir, inverted) -> None:
+    """A box whose far corner lies before its near one covers no pixel: its mask is empty, without an error, beside
+    a regular box's mask."""
+    pytest.importorskip("cv2")
+    boxes = np.array([[0, 0, 4, 3, 0.9, 0], inverted], np.float32)
+    masks = np.full((2, 160, 160), 255, np.uint8)
+
+    regular, empty = _detector_class(inference, model_dir).restore_masks(boxes, masks, _geometry(load_script, 64, 64))
+
+    assert regular.shape == (3, 4) and regular.all()
+    assert empty.size == 0
+
+
 @pytest.mark.parametrize(("rows", "columns"), [((2, 6), (3, 8)), ((3, 7), (6, 9))])
 def test_run_lengths_encode_column_major_with_background_first(
     accuracy_script: ModuleType, rows: tuple[int, int], columns: tuple[int, int]
