@@ -811,6 +811,11 @@ output channel, and activations never take one per channel.
   cycles by 4.6%, at the same fidelity. To catch an ignored mark, compare the precision of
   each quantized operation with the mark of the ONNX operations it names, as
   `require_mixed_precision` in RT-DETRv2's `quantize.py` does.
+- `Weights were set to zero to avoid numeric saturation` can be harmless, so check the FP32
+  weights of the named `Conv` before moving it to BF16. In the ResNet-50 and ResNet-101
+  backbones of RT-DETRv2, the output channels it concerns have FP32 weights below 1e-13, so
+  training had already switched them off. A named layer whose affected channels hold larger
+  weights loses them, and needs BF16.
 
 ## Reproduce a published model
 
