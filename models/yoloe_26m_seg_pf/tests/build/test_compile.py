@@ -31,12 +31,12 @@ FEATURES = 8
 KEPT = 6
 
 
-def _source_graph(surgery, seed=0):
+def _source_graph(surgery, seed=0, proposal_channels=1):
     """A graph shaped like the exported one at its heads: per level the LRPC head's box convolution on a box branch,
-    a class feature, and the mask coefficient branch's last convolution; at strides 8 and 16 the proposal convolution
-    and the vocabulary layer on the gathered anchors, at stride 32 the vocabulary convolution; the prototypes' last
-    convolution and SiLU; then a stand-in for upstream's decode. Pools and 1x1 convolutions stand in for the network;
-    only names, shapes and wiring matter."""
+    a class feature, and the mask coefficient branch's last convolution; at strides 8 and 16 the proposal convolution,
+    read at its first channel, and the vocabulary layer on the gathered anchors, at stride 32 the vocabulary
+    convolution; the prototypes' last convolution and SiLU; then a stand-in for upstream's decode. Pools and 1x1
+    convolutions stand in for the network; only names, shapes and wiring matter."""
     rng = np.random.default_rng(seed)
     nodes, initializers = [], []
     head = "/model.23"
@@ -80,8 +80,24 @@ def _source_graph(surgery, seed=0):
         if level == surgery.VOCABULARY_LEVEL:
             conv(f"{head}/lrpc.{level}/vocab/Conv", feature, f"{head}/lrpc.{level}/vocab/Conv_output_0", 4585, FEATURES)
             continue
-        conv(f"{head}/lrpc.{level}/pf/Conv", feature, f"{head}/lrpc.{level}/pf/Conv_output_0", 1, FEATURES)
+        proposals = conv(
+            f"{head}/lrpc.{level}/pf/Conv",
+            feature,
+            f"{head}/lrpc.{level}/pf/Conv_output_0",
+            proposal_channels,
+            FEATURES,
+        )
         layer = f"{head}/lrpc.{level}"
+        # Upstream's proposal filter reads the convolution's first channel.
+        nodes.append(
+            helper.make_node(
+                "Gather",
+                [proposals, constant(f"{layer}/channel", np.array(0))],
+                [f"{layer}/proposal"],
+                axis=1,
+                name=f"{layer}/Gather",
+            )
+        )
         weight = constant(f"{layer}/vocab/weight", rng.normal(size=(FEATURES, 4585)).astype(np.float32))
         bias = constant(f"{layer}/vocab/bias", rng.normal(size=4585).astype(np.float32))
         nodes += [
@@ -203,6 +219,34 @@ def test_cut_keeps_the_raw_heads_and_moves_the_vocabulary_to_the_host(surgery, p
             np.testing.assert_array_equal(saved[f"weight_{level}"], initializers[f"{head}/lrpc.{level}/vocab/weight"])
             np.testing.assert_array_equal(saved[f"bias_{level}"], initializers[f"{head}/lrpc.{level}/vocab/bias"])
             assert saved[f"weight_{level}"].dtype == saved[f"bias_{level}"].dtype == np.float32
+
+
+def test_cut_keeps_only_the_proposal_channel_upstream_reads(surgery, tmp_path):
+    source = _source_graph(surgery, proposal_channels=3)
+    path = tmp_path / "export.onnx"
+    onnx.save(source, path)
+    convs = [f"/model.23/lrpc.{level}/pf/Conv_output_0" for level in range(2)]
+    expected = _values(source, convs)
+
+    graph_path, _ = surgery.prepare_model(path, NAMES, tmp_path / "prepared")
+
+    model = onnx.load(graph_path)
+    actual = _values(model, ["proposal_logit_0", "proposal_logit_1"])
+    for level, conv in enumerate(convs):
+        np.testing.assert_array_equal(actual[f"proposal_logit_{level}"], expected[conv][:, :1])
+    shapes = {value.name: [d.dim_value for d in value.type.tensor_type.shape.dim] for value in model.graph.output}
+    assert shapes["proposal_logit_0"] == [1, 1, 80, 80] and shapes["proposal_logit_1"] == [1, 1, 40, 40]
+
+
+def test_cut_rejects_a_proposal_convolution_read_at_another_channel(surgery, tmp_path):
+    model = _source_graph(surgery, proposal_channels=3)
+    (index,) = [item for item in model.graph.initializer if item.name == "/model.23/lrpc.1/channel"]
+    index.CopyFrom(numpy_helper.from_array(np.array(1), index.name))
+    source = tmp_path / "export.onnx"
+    onnx.save(model, source)
+
+    with pytest.raises(ValueError, match="lrpc.1/pf/Conv is not read at channel 0 alone"):
+        surgery.prepare_model(source, NAMES, tmp_path / "prepared")
 
 
 def test_vocabulary_file_is_the_same_bytes_for_the_same_graph(surgery, prepared, tmp_path):
