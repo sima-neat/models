@@ -156,6 +156,7 @@ publishes the catalog.
 | `production-portal` | a push to `main`, when `VULCAN_ENV` is `production`, after `select` | Calls `developer-docs.yml` with the production configuration and the customer view, and uploads the checked site. |
 | `publish-production-model-browser` | on the first attempt, after `production-portal` and `publish-selection` both succeed | Publishes the checked site to production with the production settings `resolve-vulcan-config` resolved, so customers get the browser of the release whose selection they now read. |
 | `report-partial-publication` | the plan compiles something | Runs `scripts/report_unpublished_builds.sh`, which lists each `Compile` or `Publish` job that did not succeed, and counts the selected builds that never started, because a compile batch that fails before its builds start lists no job. Then it fails the run. It reads the jobs of the run's latest attempt, into which **Re-run failed jobs** copies every job it does not rerun, so a build that failed and then published on a rerun passes. |
+| `publish-ci-report` | always (after `select` succeeds, unless cancelled) | Downloads fresh `compile-log-*`, `performance-*`, and `accuracy-*` artifacts, queries the branch catalog and `/resolve`, generates one self-contained HTML report (`< 4 MiB`) with `scripts/generate_ci_report.py`, and publishes it through `sima-neat/.github/actions/publish-test-report` when `vars.NEATOPS_REPORT_ROLE_ARN` is configured. |
 
 Three orderings matter:
 
@@ -259,6 +260,9 @@ label, the runner class, the runner market, and `model-id-…`, `build-profile-i
    GitHub artifacts cannot enforce a later license correction. `compiler_transfer.py`
    sends hardlinks, and symlinks to files inside the output, as plain files. It fails the
    job before uploading on any other symlink.
+8. On `if: always()`, the job uploads only the plain-text `$COMPILE_LOG` file as
+   `compile-log-<model>-<profile>-<invocation>-<attempt>` so `publish-ci-report` can include both
+   passing and failing compile logs without touching private model outputs or colliding on reruns.
 
 A failing test stops the job before the upload, so the build stays unpublished.
 

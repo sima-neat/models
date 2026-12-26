@@ -599,13 +599,14 @@ def test_benchmarks_run_only_when_requested() -> None:
         "env.BENCHMARK_RUNNER != 'mole' && steps.dataset-cache.outcome == 'success') && "
         "steps.stages.outputs.performance == 'true' }}"
     )
-    assert performance["run"] == (
+    assert (
         'scripts/run_model_performance.sh "_source/models/$MODEL_ID" "$BUILD_PROFILE_ID" _compiled _performance'
+        in performance["run"]
     )
     performance_evidence = step(steps, "Retain performance evidence")
     assert performance_evidence["if"] == "always() && steps.stages.outputs.performance == 'true'"
     assert performance_evidence["with"]["name"] == f"performance-{artifact_suffix}"
-    assert performance_evidence["with"]["if-no-files-found"] == "error"
+    assert performance_evidence["with"]["if-no-files-found"] == "ignore"
 
     accuracy = step(steps, "Measure accuracy on DevKit")
     assert accuracy["if"] == (
@@ -614,13 +615,14 @@ def test_benchmarks_run_only_when_requested() -> None:
         "(env.BENCHMARK_RUNNER != 'mole' || steps.mole.outcome == 'success') && "
         "steps.stages.outputs.accuracy == 'true' }}"
     )
-    assert accuracy["run"] == (
+    assert (
         'scripts/run_model_accuracy.sh "_source/models/$MODEL_ID" "$BUILD_PROFILE_ID" _compiled _accuracy'
+        in accuracy["run"]
     )
     accuracy_evidence = step(steps, "Retain accuracy evidence")
     assert accuracy_evidence["if"] == "always() && steps.stages.outputs.accuracy == 'true'"
     assert accuracy_evidence["with"]["name"] == f"accuracy-{artifact_suffix}"
-    assert accuracy_evidence["with"]["if-no-files-found"] == "error"
+    assert accuracy_evidence["with"]["if-no-files-found"] == "ignore"
     for name in (
         "Install trusted dataset tooling",
         "Configure dataset reader credentials",
@@ -630,6 +632,44 @@ def test_benchmarks_run_only_when_requested() -> None:
             "steps.stages.outputs.accuracy == 'true' || (env.BENCHMARK_RUNNER == 'pyneat' && "
             "steps.stages.outputs.performance == 'true')"
         ), name
+
+
+@pytest.mark.parametrize(
+    ("stage", "step_name"),
+    [
+        ("performance", "Measure performance on DevKit"),
+        ("accuracy", "Measure accuracy on DevKit"),
+    ],
+)
+@pytest.mark.parametrize("failure_mode", ["early", "post_script"])
+def test_failed_benchmark_step_captures_log_and_preserves_exit_code(
+    tmp_path: Path, stage: str, step_name: str, failure_mode: str
+) -> None:
+    run = step(load_workflow()["jobs"]["benchmark"]["steps"], step_name)["run"]
+    (tmp_path / "scripts").mkdir()
+    runner = tmp_path / "scripts" / f"run_model_{stage}.sh"
+    if failure_mode == "early":
+        runner.write_text(f"#!/usr/bin/env bash\necho 'early {stage} failure' >&2\nexit 1\n", encoding="utf-8")
+    else:
+        runner.write_text(
+            f"#!/usr/bin/env bash\nmkdir -p _{stage}\necho 'script ok' | tee _{stage}/{stage}.log\n"
+            f"echo 'check-report validation failed' >&2\nexit 1\n",
+            encoding="utf-8",
+        )
+    runner.chmod(0o755)
+    env = {
+        **os.environ,
+        "RUNNER_TEMP": str(tmp_path),
+        "MODEL_ID": "resnet_50",
+        "BUILD_PROFILE_ID": "w8a8",
+    }
+
+    result = subprocess.run(["bash", "-c", run], cwd=tmp_path, env=env, capture_output=True, text=True)
+
+    assert result.returncode == 1
+    captured = (tmp_path / f"_{stage}" / f"{stage}.log").read_text(encoding="utf-8")
+    expected = f"early {stage} failure" if failure_mode == "early" else "check-report validation failed"
+    assert expected in captured
 
 
 @pytest.mark.parametrize(
