@@ -332,7 +332,10 @@ class Yoloe26sSegPf:
             top_left = np.maximum(corners[best, :2], corners[rest, :2])
             bottom_right = np.minimum(corners[best, 2:], corners[rest, 2:])
             overlap = np.prod((bottom_right - top_left).clip(0), axis=1)
-            order = rest[overlap / (areas[best] + areas[rest] - overlap) <= iou_threshold]
+            union = areas[best] + areas[rest] - overlap
+            # Two boxes without area share no union, and their IoU is 0.
+            iou = np.divide(overlap, union, out=np.zeros_like(overlap), where=union > 0)
+            order = rest[iou <= iou_threshold]
 
         return np.array(selected, int)
 

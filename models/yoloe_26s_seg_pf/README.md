@@ -7,8 +7,8 @@
 YOLOE-26s-seg-pf finds and outlines the objects in an image without being told what to look for, naming each with
 one of 4585 built-in names, from everyday objects to scenes and materials. Use it to tag photos, survey what a
 camera sees, or cut out objects outside any fixed class list. It returns a box, a name, a score, and a mask for each
-object. Close names merge: goats can come back as dogs. The application scores part of the vocabulary itself, from
-features the model returns.
+object. Close names merge: a goat can come back as a horse. The application scores each proposed cell's class
+features against the 4585 names on the CPU.
 
 ## Inputs
 
@@ -26,14 +26,14 @@ Preprocessing:
 |---|---|---|
 | `bbox_0` to `bbox_2` | 80×80, 40×40, 20×20 (stride 8, 16, 32) | left, top, right, bottom edge distances, in cells |
 | `proposal_logit_0`, `proposal_logit_1` | 80×80, 40×40 | one object logit |
-| `class_feature_0`, `class_feature_1` | 80×80, 40×40 | 128 class features |
+| `class_feature_0`, `class_feature_1` | 80×80, 40×40 | class features, one per row of `weight_0` |
 | `class_logit_2` | 20×20 | one logit per name |
 | `mask_coeff_0` to `mask_coeff_2` | 80×80, 40×40, 20×20 | 32 mask coefficients |
 | `mask_proto` | 160×160 | 32 mask patterns |
 
 Postprocessing:
 
-1. At strides 8 and 16, keep the cells whose object sigmoid is above 0.001, and score their names as features·`weight_0` + `bias_0` (`weight_1`, `bias_1` at stride 16) from `model/vocabulary.npz`.
+1. At strides 8 and 16, keep the cells whose object sigmoid is above 0.001, and score their names as features·`weight_0` + `bias_0` (`weight_1`, `bias_1` at stride 16) from `model/vocabulary.npz`. At stride 32, every cell's name logits are `class_logit_2`.
 2. Keep each cell's best name if its sigmoid is above 0.25.
 3. Corners are the cell center (c + 0.5, r + 0.5) minus (left, top) and plus (right, bottom), times the stride.
 4. Keep the 300 best boxes, dropping any above IoU 0.5 with a better box, whatever its name.

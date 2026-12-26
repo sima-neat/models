@@ -114,6 +114,37 @@ def test_decode_suppresses_overlaps_across_names_above_iou_half(load_script, mod
     assert boxes[:, 5].tolist() == kept
 
 
+@pytest.mark.filterwarnings("error")
+def test_boxes_without_area_decode_without_an_undefined_overlap(load_script, model_dir, tmp_path) -> None:
+    """Two cells whose boxes have no area overlap at IoU 0, not at an undefined 0 / 0, and then hold no mask pixel."""
+    model = _model_class(load_script, model_dir)
+    heads = _heads()
+    heads["bbox_2"][5, 5:7] = 0
+    heads["class_logit_2"][5, 5, 1] = 4
+    heads["class_logit_2"][5, 6, 2] = 3
+    heads["mask_coeff_2"][5, 5:7, 0] = 5
+
+    segmentations = model.decode_prompt_free(heads, _vocabulary(model, tmp_path), SQUARE)
+
+    assert segmentations.boxes.shape == (0, 6) and segmentations.masks == ()
+
+
+def test_decode_keeps_the_best_top_k_boxes(load_script, model_dir, tmp_path) -> None:
+    """With 400 separate stride-32 cells above the score threshold, the decode keeps the 300 best."""
+    model = _model_class(load_script, model_dir)
+    heads = _heads()
+    # One cell's own box: half a cell to each edge, so no two boxes overlap. Scores rise with the cell index.
+    heads["bbox_2"][:] = 0.5
+    heads["class_logit_2"][:, :, 0] = np.linspace(0, 4, 400).reshape(20, 20)
+    heads["mask_coeff_2"][..., 0] = 5
+
+    boxes = model.decode_prompt_free(heads, _vocabulary(model, tmp_path), SQUARE).boxes
+
+    assert len(boxes) == model.TOP_K == 300
+    expected = 1 / (1 + np.exp(-np.linspace(0, 4, 400)[::-1][:300]))
+    np.testing.assert_allclose(boxes[:, 4], expected, rtol=1e-6)
+
+
 def test_detections_without_mask_pixels_are_dropped(load_script, model_dir, tmp_path) -> None:
     """As YOLOE's predict, only detections whose mask holds a pixel are returned."""
     model = _model_class(load_script, model_dir)
@@ -193,7 +224,17 @@ def test_a_positive_mask_over_the_whole_frame_sets_every_image_pixel(load_script
     assert empty.shape == (3, 0)
 
 
-@pytest.mark.parametrize(("width", "height"), [(1280, 720), (720, 1280), (100, 60), (333, 100)])
+# The third box's corners in image pixels: (320, 320, 330.3, 330.7) on the letterbox, undone and rounded up. At
+# 1280x720 its far corner lies at (660.6, 381.4), which rounds up to (661, 382) and to the nearest pixel to (661, 381).
+INNER_BOXES = {
+    (1280, 720): [640, 360, 661, 382],
+    (720, 1280): [360, 640, 381, 662],
+    (100, 60): [50, 30, 52, 32],
+    (333, 100): [167, 50, 172, 56],
+}
+
+
+@pytest.mark.parametrize(("width", "height"), list(INNER_BOXES))
 def test_image_boxes_invert_the_letterbox_round_and_clip(load_script, model_dir, width, height) -> None:
     """A box on the letterbox border maps to the image edges, one over the padding is clipped to the image, and every
     corner rounds up to a whole image pixel, the first one Ultralytics' mask crop leaves out."""
@@ -208,7 +249,7 @@ def test_image_boxes_invert_the_letterbox_round_and_clip(load_script, model_dir,
 
     np.testing.assert_array_equal(boxes[0, :4], [0, 0, width, height])
     np.testing.assert_array_equal(boxes[1, :4], [0, 0, width, height])
-    np.testing.assert_array_equal(boxes[:, :4], np.round(boxes[:, :4]))
+    np.testing.assert_array_equal(boxes[2, :4], INNER_BOXES[width, height])
     assert boxes.dtype == np.float32
 
 
