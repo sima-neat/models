@@ -7,9 +7,10 @@ file has its own guide: [convert](convert-helpers.md), [surgery](surgery-helpers
 [performance](performance-helpers.md).
 
 A stage script shows customers how things are done at SiMa (export, surgery, AFE quantization and
-compilation, Neat graph setup, Core benchmarking, and dataset evaluation). Reuse `tools/model_utils/`
-and `tools/model_inputs/` first, and create an optional `scripts/utils/<stage>_helpers.py` only for
-remaining model- or task-specific support mechanics.
+compilation, Neat graph setup, Core benchmarking, and dataset evaluation), and nothing else. Reuse
+`tools/model_utils/` and `tools/model_inputs/` first, and move the model- or task-specific support
+mechanics that remain to `scripts/utils/<stage>_helpers.py`. A model has no helper only when its
+scripts hold no such mechanics.
 
 ## Contents
 
@@ -17,6 +18,7 @@ remaining model- or task-specific support mechanics.
 - [Stage ownership](#stage-ownership)
 - [Sharing across stages](#sharing-across-stages)
 - [When to extract](#when-to-extract)
+- [Read each script alone](#read-each-script-alone)
 - [Moving a helper](#moving-a-helper)
 
 ## Where code goes
@@ -36,17 +38,25 @@ remaining model- or task-specific support mechanics.
 | generic host versions of Neat's preprocessing and BoxDecode, for baselines only | `tools/model_report/preproc.py`, `tools/model_report/boxdecode.py` |
 | ONNX Runtime sessions and reference files, for baselines only | `tools/model_report/onnx_baseline.py` |
 | a baseline's sample selection, prediction steps, scoring call and model settings | the model's `baseline_accuracy.py` ([sharing host code](baseline-accuracy.md#sharing-host-code)) |
-| one model's architecture-, framework-, task-, or pipeline-specific support mechanics for one stage beyond `tools/model_utils/`, `model_report.{accuracy,performance}`, and `frame.load_frame` (such as custom ONNX matchers, COCO row/stat builders, DOTA tiling, or dependent runner threads) | optional `models/<id>/scripts/utils/<stage>_helpers.py` |
-| one model's architecture-specific ONNX graph matching, extraction, splicing and custom validation behind `surgery.py` | optional `models/<id>/scripts/utils/surgery_helpers.py` |
-| one model's own algorithm, network part or dataset format | a named module beside the scripts, such as LightStereo's `scene_flow.py` |
+| one model's architecture-, framework-, task-, or pipeline-specific support mechanics for one stage beyond `tools/model_utils/`, `model_report.{accuracy,performance}`, and `frame.load_frame` (such as custom ONNX matchers, COCO row/stat builders, DOTA tiling, or dependent runner threads) | `models/<id>/scripts/utils/<stage>_helpers.py` |
+| one model's architecture-specific ONNX graph matching, extraction, splicing and custom validation behind `surgery.py` | `models/<id>/scripts/utils/surgery_helpers.py` |
+| one model's own algorithm, network part or dataset format | the documented script that owns the step, or its stage helper. Never a new file ([allowed files](#allowed-files)) |
 | a trivial forwarding wrapper around `tools/model_utils/`, `tools/model_inputs/`, or a single 1-line call | inline in the stage script (never add a forwarding wrapper) |
 
-`utils/` is optional and holds only `__init__.py` (docstring only) and whichever of the five stage
-helpers the model needs. Delete `scripts/utils/__init__.py` (and `scripts/utils/`) when no stage
-helper remains. A domain module such as [`scene_flow.py`](../../../../models/lightstereo_s/scripts/scene_flow.py)
-or [`keypoints.py`](../../../../models/superpoint_open/scripts/keypoints.py) stays outside `utils/`
-because its name says what it computes and it is not tied to one stage. It is a compile input, and
-an input of each other stage that imports it.
+`utils/` holds only `__init__.py` (docstring only) and whichever of the five stage helpers the
+model needs. Delete `scripts/utils/__init__.py` (and `scripts/utils/`) when no stage helper remains.
+
+### Allowed files
+
+`scripts/` holds only the files that
+[create the directory](../../../../docs/adding-a-model.md#2-create-the-directory) lists. Never add
+another one, whatever its name or purpose. When code seems to fit none of them, simplify it with
+`tools/model_inputs/` or `tools/model_utils/`, or put it in the script that owns the decision.
+A new kind of file needs the owner's approval and a change to that list first.
+
+[A test](../../../../tests/test_script_helpers.py) fails on any other file. It names the older models
+that still hold one, such as LightStereo's `scene_flow.py`. They are no example to follow, and that
+list only shrinks.
 
 Follow [`coding-style.md`](../../../coding-style.md#every-script) in helper files too: a 1-line
 module docstring naming the caller, no Google `Args:`/`Returns:` blocks, `#` comments only for
@@ -69,9 +79,10 @@ The table shows direct effects. A new compile run also changes the identity of i
 | none | `inference.py` ([inference.md](inference.md)) | | |
 
 A benchmark that imports `calibration.py` therefore keeps `utils/compile_helpers.py` out of that
-import chain. Follow [host imports](workflow.md#host-imports-stay-compiler-free) for compiler-free
-and lean-venv boundaries across `tools/model_utils/onnx_graph.py`, `quantize.py`, and
-`scripts/utils/`. `inference.py` imports no `model_utils`, `model_registry` or ordinary sibling.
+import chain. Support code behind such a `calibration.py`, such as an annotation reader, stays in
+`calibration.py` and reads through `model_inputs.images`. Follow [host imports](workflow.md#host-imports-stay-compiler-free)
+for compiler-free and lean-venv boundaries across `tools/model_utils/onnx_graph.py`, `quantize.py`,
+and `scripts/utils/`. `inference.py` imports no `model_utils`, `model_registry` or ordinary sibling.
 Follow nested imports too: a compile helper that imports `inference.py` would depend on code the
 compile fingerprint excludes.
 
@@ -116,7 +127,7 @@ would want the next change**?
 2. **Reuse `tools/model_utils/` and `tools/model_inputs/` first for generic mechanics.** Call the
    shared functions in [Where code goes](#where-code-goes) directly from the stage script. Pass
    each model's values explicitly and keep zero per-model switches or flags in `tools/`.
-3. **Create optional `scripts/utils/<stage>_helpers.py` only for model- or task-specific support code.**
+3. **Move the model- or task-specific support code that remains to `scripts/utils/<stage>_helpers.py`.**
    Omit `utils/accuracy_helpers.py` and `utils/performance_helpers.py` whenever
    `model_report.{accuracy,performance}` and `frame.load_frame` cover the script's non-SiMa plumbing, and
    delete `scripts/utils/` when no stage helper remains. Each stage's `*-helpers.md` guide lists
@@ -161,6 +172,26 @@ audit_float32_single_mla_mpk(compiled, {INPUT: INPUT_SHAPE}, [OUTPUT_SHAPES[name
 
 For tests, [keep each model's expectations local](../../models-write-tests/references/model-tests.md).
 Test a shared contract once and exercise the real consumers when a change can break their wiring.
+
+## Read each script alone
+
+Do this for every stage script of the model you add or change, over the whole file. A diff shows
+only the changed lines, so support code that was already inline goes unnoticed.
+
+1. Open the script without its helpers and list its functions, classes and constants.
+2. Write beside each one the SiMa step or model decision it shows a customer. Move each one that
+   shows neither, such as numerical comparison loops, file or annotation parsing, row building,
+   metric extraction, output pairing and frame loading. Move it to the stage's helper. Code
+   behind a `calibration.py` that a benchmark imports stays there, as short as
+   `model_inputs.images` makes it. Never add a file ([allowed files](#allowed-files)).
+3. Split a function that mixes both. The step or decision stays, and the helper takes the script's
+   decisions, such as seeds, tolerances and the split, as arguments.
+4. Compare the list with the same script of a sibling model or one with the same task. For each
+   function that stays here and is a helper there, move it or name the reason it differs. An older
+   sibling that still holds support code inline is no reason to keep yours.
+
+The check is done when every entry has a step or decision beside it. It also finds the opposite
+fault: a SiMa step the list lacks is hidden in a helper.
 
 ## Moving a helper
 

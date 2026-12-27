@@ -54,8 +54,10 @@ models/<model-id>/
   hero.png                        # 1200x480 catalog card image
   model.yaml                      # the model's only configuration file
   scripts/
-    compile.py                    # compile stage of an ONNX model: writes one MPK per component
-    compile.sh                    # compile stage of a LLiMa model, in place of compile.py
+    compile.py                    # compile stage of an ONNX model: writes one MPK per component.
+                                  # In a LLiMa model, Python code that compile.sh runs
+    compile.sh                    # compile stage of a LLiMa model
+    config.py                     # optional settings that a LLiMa model's compile.sh passes
     inference.py                  # standalone PyNeat example, when provided
     performance.py                # performance stage, when model.yaml declares performance
     requirements-performance.txt  # optional wheels for performance.py
@@ -68,7 +70,8 @@ models/<model-id>/
     surgery.py                    # structural graph changes, imported by convert.py
     calibration.py                # calibration samples as plain arrays, imported by compile.py
     quantize.py                   # quantization settings and precision marks, imported by compile.py
-    utils/                        # optional helpers for the scripts above
+    utils/                        # support code of the scripts above
+      __init__.py                 # docstring only, with any helper
       convert_helpers.py
       surgery_helpers.py
       compile_helpers.py
@@ -86,12 +89,15 @@ models/<model-id>/
 Declare the sources, build profiles, datasets and benchmark stages in
 `model.yaml`. [Step 11](#11-write-the-readme) describes the README.
 
-Use only the files the model needs. Keep each script's module docstring to 1–3
-lines pointing to [Getting started](getting-started.md) (keeping `surgery.py`'s
-1-line summary, `quantize.py`'s 1-line summary, `accuracy.py`'s protocol
-summary, and `baseline_accuracy.py`'s shared-vs-replaced note), with no
-copyable CLI/setup blocks, no Google `Args:`/`Returns:` blocks, `#` comments
-only for *why*, and no semicolons in prose or comments.
+Use only the files the model needs, and add no other file under `scripts/`. A
+test rejects any file the list does not name.
+
+Keep each script's module docstring to 1–3 lines pointing to [Getting
+started](getting-started.md) (keeping `surgery.py`'s 1-line summary,
+`quantize.py`'s 1-line summary, `accuracy.py`'s protocol summary, and
+`baseline_accuracy.py`'s shared-vs-replaced note), with no copyable CLI/setup
+blocks, no Google `Args:`/`Returns:` blocks, `#` comments only for *why*, and
+no semicolons in prose or comments.
 
 Keep SiMa workflow steps and model choices visible in each stage script (what
 is exported and cut, named graph rewrites, quantization policy, direct AFE
@@ -99,8 +105,8 @@ calls, calibration sample choice, `Model.benchmark()`, clocks and
 `TelemetryMonitor`, `subset.sample`, and evaluation metrics). First reuse the
 shared utilities in `tools/model_utils/` listed in [step 6](#6-define-build-profiles)
 along with `model_report.accuracy`, `model_report.performance`, and `model_inputs.frame.load_frame` for generic
-benchmark plumbing. Create an optional `scripts/utils/<stage>_helpers.py` only for
-remaining model- or task-specific support mechanics (such as framework checks, custom
+benchmark plumbing. Move the model- or task-specific support mechanics that remain to
+`scripts/utils/<stage>_helpers.py` (such as framework checks, custom
 ONNX matchers, custom manifest audits, multi-component handoff, or task-specific
 dataset I/O, format conversion, and dependent runner threads), never as a trivial
 forwarding wrapper. Delete `scripts/utils/__init__.py` (and `scripts/utils/`) when no
@@ -959,7 +965,8 @@ checkpoint and output arguments; `compile.sh` must pass them to `llima-compile`.
 Keep these values in `model.yaml` rather than duplicating them in the recipe.
 
 The recipe takes two positional paths followed by compiler options and only
-compiles. Put supporting Python code in adjacent `compile.py` or `config.py`.
+compiles. Put supporting Python code in an adjacent `compile.py`, or settings
+alone in `config.py` when there is no `compile.py`.
 The shared runner writes a direct reproduction command with download instructions
 and the resolved graph arguments, alongside those Python files. Reproduction
 defaults to four processes; CI keeps the recipe's process count. The Qwen recipe

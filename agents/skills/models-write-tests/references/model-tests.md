@@ -63,7 +63,8 @@ check it against that known size. Two reported counts can agree and both be wron
 A declared subset must also fit in the available population.
 For full COCO detection, keep one line beside the existing score check:
 `assert accuracy["datasets"]["coco-2017-val"]["evaluated_samples"] == 5000`.
-Use the scored population for the actual task. A pose model scores 2,346 labelled images.
+Use the scored population for the actual task. YOLO pose models score the
+2,346 labelled images, and BlazePose the 921 of them that annotate exactly one person.
 For detection, include an image with no predictions and check that the scorer still
 receives its ID. Use the compiled package to measure actual accuracy.
 
