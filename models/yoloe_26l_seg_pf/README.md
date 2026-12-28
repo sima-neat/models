@@ -37,9 +37,9 @@ Postprocessing:
 2. Keep each cell's best name if its sigmoid is above 0.25.
 3. Corners are the cell center (c + 0.5, r + 0.5) minus (left, top) and plus (right, bottom), times the stride.
 4. Keep the 300 best boxes, dropping any above IoU 0.5 with a better box, whatever its name.
-5. Masks are sigmoid(coefficients·patterns).
+5. Masks are 255×sigmoid(coefficients·patterns).
 6. Remove the padding, divide by the resize scale, round up to whole pixels, and clip to the image.
-7. Resize masks bilinearly to the image; keep values above 0.5 in the box, and drop boxes whose mask is empty.
+7. Resize masks bilinearly to the image; keep values above 127 in the box, and drop boxes whose mask is empty.
 
 Name index i is `names[i]` in `model/vocabulary.npz`.
 

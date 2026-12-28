@@ -95,6 +95,10 @@ build_profiles:
       detector:
         parameters: {precision: w16a16, prompt_slots: 80}
 
+  # Kept beside w16a16 for applications that decode at a working score threshold. CI measured 179.4 images/s against
+  # w16a16's 226.8 at mask mAP 0.2296 against 0.2362: A65 mask decoding at the benchmark's score threshold 0.001 bounds
+  # it. At score 0.25 it ran about 412 images/s locally (2026-12-25, stand-in calibration), 1.8x w16a16, which stays
+  # near 226 images/s at either threshold, because its MLA time is 2.5 ms against 4.5 ms.
   w16a16_w8a8_mixed:
     calibration_dataset: coco-2017-cal
     components:
@@ -133,7 +137,8 @@ performance:
   scope: components
 
 # Measured 2026-12-24 with scripts/baseline_accuracy.py on the conversion the builds compiled, on the public COCO 2017
-# val images (public COCO, local), not the pinned archive: remeasure on the pinned archive before merge.
+# val images (public COCO, local). CI run 52309369343 scored each w16a16 build on the pinned coco-2017 val archive and
+# matched this DevKit score of the same build on the public images within 0.0001.
 reference_metrics:
 - origin: baseline
   script: scripts/baseline_accuracy.py

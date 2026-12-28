@@ -130,7 +130,8 @@ performance:
   scope: components
 
 # Measured 2026-12-24 with scripts/baseline_accuracy.py on the conversion the builds compiled, on the public COCO 2017
-# val images (public COCO, local), not the pinned archive: remeasure on the pinned archive before merge.
+# val images (public COCO, local). CI run 52309369343 scored each w16a16 build on the pinned coco-2017 val archive and
+# matched this DevKit score of the same build on the public images within 0.0001.
 reference_metrics:
 - origin: baseline
   script: scripts/baseline_accuracy.py

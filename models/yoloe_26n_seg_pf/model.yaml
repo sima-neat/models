@@ -81,6 +81,8 @@ build_profiles:
   # convolution with its SiLU, at stride 32 the vocabulary convolution, and the prototypes' last convolution with its
   # SiLU. Every head must leave the model in one precision: with the class features and prototypes INT8 beside BF16
   # heads, Neat returned only those 3 of the 12 outputs on the DevKit (2026-12-26).
+  # Kept beside w16a16 for its lower energy per frame: CI measured 236.0 images/s against w16a16's 234.0, at 40.5 J
+  # against 56.0 J per 1000 frames.
   w8a8_mixed:
     calibration_dataset: coco-2017-cal
     components:
