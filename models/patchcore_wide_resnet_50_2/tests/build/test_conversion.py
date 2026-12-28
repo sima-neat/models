@@ -27,6 +27,11 @@ def surgery(load_script: Callable[[str], ModuleType]) -> ModuleType:
     return load_script("surgery")
 
 
+@pytest.fixture
+def helpers(load_script: Callable[[str], ModuleType]) -> ModuleType:
+    return load_script("utils.convert_helpers")
+
+
 def interface_fixture(surgery: ModuleType, case: str) -> onnx.ModelProto:
     """A graph with the declared interface, or one broken in the named way; the output is a constant."""
     helper = onnx.helper
@@ -73,7 +78,10 @@ def test_source_must_be_the_hugging_face_file_set(converter: ModuleType) -> None
 
 
 @pytest.mark.parametrize("case", ["valid", "architecture", "classes", "weights"])
-def test_config_must_name_the_torchvision_imagenet_weights(tmp_path: Path, case: str, converter: ModuleType) -> None:
+def test_config_must_name_the_torchvision_imagenet_weights(
+    tmp_path: Path, case: str, converter: ModuleType, helpers: ModuleType
+) -> None:
+    declared = (converter.ARCHITECTURE, converter.CLASSES, converter.WEIGHTS_TAG)
     config = {"architecture": "wide_resnet50_2", "num_classes": 1000, "pretrained_cfg": {"tag": "tv_in1k"}}
     if case == "architecture":
         config["architecture"] = "resnet50"
@@ -85,15 +93,17 @@ def test_config_must_name_the_torchvision_imagenet_weights(tmp_path: Path, case:
     (tmp_path / "config.json").write_text(json.dumps(config), encoding="utf-8")
 
     if case == "valid":
-        converter.validate_config(tmp_path)
+        helpers.validate_config(tmp_path, *declared)
     else:
         with pytest.raises(ValueError, match="config.json declares"):
-            converter.validate_config(tmp_path)
+            helpers.validate_config(tmp_path, *declared)
 
 
 @pytest.mark.parametrize("case", ["valid", "shape", "nan", "different"])
-def test_output_comparison_rejects_shape_nan_and_a_difference(case: str, converter: ModuleType) -> None:
-    expected = np.random.default_rng(0).random(converter.INTERFACE["patch_features"], dtype=np.float32)
+def test_output_comparison_rejects_shape_nan_and_a_difference(
+    case: str, converter: ModuleType, helpers: ModuleType
+) -> None:
+    expected = np.random.default_rng(0).random(helpers.INTERFACE["patch_features"], dtype=np.float32)
     actual, error = {
         "valid": (expected + 1e-6, None),
         "shape": (expected[:, :1], ValueError),
@@ -102,10 +112,12 @@ def test_output_comparison_rejects_shape_nan_and_a_difference(case: str, convert
     }[case]
 
     if error is None:
-        assert converter.compare_outputs(expected, actual) == pytest.approx(1e-6, abs=1e-6)
+        assert helpers.require_matching_features(expected, actual, atol=converter.TOLERANCE) == pytest.approx(
+            1e-6, abs=1e-6
+        )
     else:
         with pytest.raises(error):
-            converter.compare_outputs(expected, actual)
+            helpers.require_matching_features(expected, actual, atol=converter.TOLERANCE)
 
 
 def test_the_rebuilt_network_equals_anomalibs_patchcore_embedding(

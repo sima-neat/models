@@ -7,15 +7,13 @@ followed by the pooling, upsampling and concatenation of anomalib's PatchcoreMod
 only once its output matches the reference on every seeded input.
 """
 
-import json
 import shutil
 import tempfile
 from pathlib import Path
 
-import numpy as np
 from model_utils.convert import fetch_source, parse_arguments
-from model_utils.onnx_graph import open_session, synthetic_input
-from surgery import INPUT, INTERFACE, OUTPUTS, prepare_model
+from surgery import prepare_model
+from utils.convert_helpers import compare_with_reference, validate_config
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 ARCHITECTURE = "wide_resnet50_2"
@@ -33,13 +31,13 @@ TOLERANCE = 1e-4
 def convert(source, output_dir):
     import torch
 
-    validate_config(source.parent)
+    validate_config(source.parent, ARCHITECTURE, CLASSES, WEIGHTS_TAG)
     output_dir.mkdir(parents=True, exist_ok=False)
     output_graph = output_dir / "model.onnx"
     torch.set_num_threads(4)
     with tempfile.TemporaryDirectory(prefix=f"{MODEL_DIR.name}-") as temporary:
         graph = prepare_model(source, Path(temporary))
-        difference = compare_graph_with_reference(reference_features(source), graph)
+        difference = compare_with_reference(reference_features(source), graph, SEEDS, atol=TOLERANCE)
         # Only a graph that passed the check reaches the output directory.
         shutil.move(graph, output_graph)
     print(
@@ -53,13 +51,6 @@ def validate_source(source):
     declared = (source.get("type"), source.get("entrypoint"), [item.get("path") for item in source.get("files", [])])
     if declared != SOURCE:
         raise ValueError(f"Expected the Hugging Face file set {SOURCE}, model.yaml declares {declared}")
-
-
-def validate_config(directory):
-    config = json.loads((directory / "config.json").read_text(encoding="utf-8"))
-    declared = (config.get("architecture"), config.get("num_classes"), config.get("pretrained_cfg", {}).get("tag"))
-    if declared != (ARCHITECTURE, CLASSES, WEIGHTS_TAG):
-        raise ValueError(f"config.json declares {declared}, expected {(ARCHITECTURE, CLASSES, WEIGHTS_TAG)}")
 
 
 def reference_features(source):
@@ -83,31 +74,6 @@ def reference_features(source):
         return torch.cat((layer2, layer3), 1)
 
     return run
-
-
-def compare_graph_with_reference(reference, graph):
-    """Run the reference and the graph on each seeded input; return the largest absolute difference."""
-    import torch
-
-    session = open_session(graph)
-    differences = []
-    for seed in SEEDS:
-        sample = synthetic_input(seed, INTERFACE[INPUT])
-        with torch.inference_mode():
-            expected = reference(torch.from_numpy(sample)).numpy()
-        (actual,) = session.run(list(OUTPUTS), {INPUT: sample})
-        differences.append(compare_outputs(expected, actual))
-    return max(differences)
-
-
-def compare_outputs(expected, actual):
-    """Return the largest absolute difference, failing on a shape change, a non-finite value or a mismatch."""
-    if expected.shape != actual.shape or list(actual.shape) != INTERFACE[OUTPUTS[0]]:
-        raise ValueError(f"Unexpected shape for {OUTPUTS[0]}: {actual.shape}, expected {INTERFACE[OUTPUTS[0]]}")
-    if not np.isfinite(actual).all():
-        raise ValueError(f"Non-finite {OUTPUTS[0]}")
-    np.testing.assert_allclose(actual, expected, rtol=0, atol=TOLERANCE, err_msg=OUTPUTS[0])
-    return float(np.abs(actual - expected).max())
 
 
 def main():
