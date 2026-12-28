@@ -84,8 +84,10 @@ image on the right; narrow screens stack the content and image. The image appear
 once, in the header. Performance and accuracy keep separate stacked sections.
 Accuracy measures the whole model once per build profile. Performance does the
 same by default; independent components have a selector with separate readings.
-Validation and source-link icons sit beside Download; CLI commands live inside
-the download dialog.
+The validation status sits beside Download as plain text, never styled as a button. The
+links to the original model, paper, source and example application follow in a row of
+their own as named blue text ending in ↗, so a reader understands each one without hovering.
+CLI commands live inside the download dialog.
 Each section shows its key facts directly; longer detail sits behind one kind of control: a
 full-width card with a › on the left that turns down when the card opens, the
 label, a short summary of values from inside, and a blue **Show details** label

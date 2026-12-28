@@ -75,7 +75,7 @@ example_app: https://developer.sima.ai/examples/app/object-detection%2Fyolo26-ob
 
 Copy the address from the application's page on the
 [Apps portal](https://developer.sima.ai/examples). The model browser shows an
-application icon beside the download action that opens it. Changing it reruns no
+**Example app** link below the download action that opens it. Changing it reruns no
 stage.
 
 `upstream` records where the source model comes from, for people to review:
@@ -94,7 +94,7 @@ upstream:
 | `repository` | Required. URL of the repository that holds the source model. |
 | `revision` | Required. The revision of that repository, such as a commit. |
 | `model_card` | Optional HTTPS URL of the page the model browser links as the original model. Defaults to `repository`. |
-| `paper_url` | Optional URL of the official research paper or technical report of the model or its family, on one of the [allowed sites](#paper-links). The model browser shows a paper icon that opens it. |
+| `paper_url` | Optional URL of the official research paper or technical report of the model or its family, on one of the [allowed sites](#paper-links). The model browser shows a **Paper** link that opens it. |
 | `derived_from` | Optional URL of the original model or code that `repository` derives from, such as the base model of a requantized checkpoint. The model browser does not show it. |
 
 `upstream` has a default in one case only. When `compilation.source` is a file set

@@ -26,9 +26,15 @@ import { generativeBenchmark, performanceSummary } from "./performance-section.j
 function artifactValidationMark(tests = []) {
   const passed = tests.some((test) => ["mpk-validation", "deployment-validation"].includes(test.name) && test.status === "passed");
   if (!passed) return "";
-  const label = tests.some((test) => test.name === "deployment-validation") ? "Model deployment" : "MPK package";
-  const message = `${label} integrity verified: file structure, checksum, and build provenance match.`;
-  return `<span class="mpk-validation-mark" tabindex="0" role="img" aria-label="${message}" data-tooltip="${message}">✓</span>`;
+  const deployment = tests.some((test) => test.name === "deployment-validation");
+  const status = deployment ? "Deployment verified" : "Package verified";
+  const message = `${deployment ? "Model deployment" : "MPK package"} integrity verified: file structure, checksum, and build provenance match.`;
+  return `<span class="mpk-validation-mark" tabindex="0" role="img" aria-label="${status}. ${message}" data-tooltip="${message}"><span>✓</span>${status}</span>`;
+}
+
+// A header link that leaves the browser. `description` says what it opens, in the tooltip and to screen readers.
+function detailLink(href, text, description) {
+  return `<a class="external-link" href="${escapeHtml(href)}" target="_blank" rel="noreferrer" aria-label="${escapeHtml(description)}" data-tooltip="${escapeHtml(description)}">${text} ↗</a>`;
 }
 
 function huggingFaceRepositoryUrl(sourceReference = "") {
@@ -43,29 +49,22 @@ function huggingFaceRepositoryUrl(sourceReference = "") {
 // Hugging Face source without a card falls back to its repository.
 function originalModelLink(input = {}) {
   const url = trustedHttpsUrl(input.metadata?.model_card) || huggingFaceRepositoryUrl(input.source_reference);
-  if (!url) return null;
+  if (!url) return "";
   const huggingFace = url.hostname === "huggingface.co";
-  return {
-    href: url.href,
-    huggingFace,
-    label: `Open the original model on ${huggingFace ? "Hugging Face" : url.hostname}`,
-  };
+  return detailLink(url.href, huggingFace ? "Hugging Face" : "Original model",
+    `Open the original model on ${huggingFace ? "Hugging Face" : url.hostname}`);
 }
 
 // The paper is the publication `upstream.paper_url` names in model.yaml.
 function paperLink(paperUrl) {
   const url = trustedHttpsUrl(paperUrl);
-  if (!url) return "";
-  const label = "Open research paper or technical report";
-  return `<a class="paper-link" href="${escapeHtml(url.href)}" target="_blank" rel="noreferrer" aria-label="${label}" data-tooltip="${label}">${icons.paper}</a>`;
+  return url ? detailLink(url.href, "Paper", "Open research paper or technical report") : "";
 }
 
 // The example application is the Apps portal page `example_app` names in model.yaml.
 function exampleAppLink(exampleApp) {
   const url = trustedHttpsUrl(exampleApp);
-  if (!url) return "";
-  const label = "Open an example application that runs this model";
-  return `<a class="example-app-link" href="${escapeHtml(url.href)}" target="_blank" rel="noreferrer" aria-label="${label}" data-tooltip="${label}">${icons.apps}</a>`;
+  return url ? detailLink(url.href, "Example app", "Open an example app that runs this model") : "";
 }
 
 function sourceInputPanel(inputs) {
@@ -381,7 +380,12 @@ export function renderDetail(variant) {
   const packageArtifact = (variant.packageSummary?.artifacts || []).find((item) => item.artifact_type === "model-package");
   const downloadArtifact = packageArtifact || details.flatMap((detail) => modelPackArtifacts(detail.summary.artifacts))[0];
   const downloadLabel = downloadArtifact && artifactDelivery(downloadArtifact) !== "archive" ? "Download folder" : "Download";
-  const originalModel = inputs.map(originalModelLink).find(Boolean);
+  const links = [
+    inputs.map(originalModelLink).find(Boolean),
+    paperLink(variant.paperUrl),
+    sourceUrl && detailLink(sourceUrl, "GitHub", sourceLabel),
+    exampleAppLink(variant.exampleApp),
+  ].filter(Boolean).join("");
   const builtAt = Math.max(...variant.runs.map((item) => Date.parse(item.finished_at || item.created_at || "") || 0));
   const singleComponent = details.length === 1;
   const order = pipelineOrder(variant);
@@ -411,7 +415,8 @@ export function renderDetail(variant) {
     ${detailBuildSwitcher(variant)}
     <div class="detail-title-actions">
           ${downloadAction}
-          <div class="detail-links">${validated ? artifactValidationMark(allTests) : ""}${originalModel ? `<a class="original-model-link${originalModel.huggingFace ? "" : " external-model-link"}" href="${escapeHtml(originalModel.href)}" target="_blank" rel="noreferrer" aria-label="${escapeHtml(originalModel.label)}" data-tooltip="${escapeHtml(originalModel.label)}">${originalModel.huggingFace ? icons.huggingFace : icons.external}</a>` : ""}${paperLink(variant.paperUrl)}${sourceUrl ? `<a class="model-source-link" href="${escapeHtml(sourceUrl)}" target="_blank" rel="noreferrer" aria-label="${escapeHtml(sourceLabel)}" data-tooltip="${escapeHtml(sourceLabel)}">${icons.github}</a>` : ""}${exampleAppLink(variant.exampleApp)}</div>
+          ${validated ? artifactValidationMark(allTests) : ""}
+          ${links ? `<div class="detail-links">${links}</div>` : ""}
     </div>
     ${compiledLimits ? `<dl class="key-grid">${compiledLimits}</dl>` : ""}
     ${sectionNavigation(sections)}

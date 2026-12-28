@@ -163,9 +163,12 @@ opens in place. A closed card shows a ›, its name, a few values from inside it
 **Performance Details** card shows the p99 latency, the peak SoC temperature, the
 CPU load, and the peak MLA memory. The header places the model image beside its
 name, tags, and description in both UI modes; narrow screens stack them. The
-variant selector follows, and below it the download action with the validation
-and source-link icons. A model whose `model.yaml` names an `example_app` also
-shows an application icon there, which opens that example on the Apps portal.
+variant selector follows, and below it the download action. When every component passed
+validation, **✓ Package verified** stands beside the action, or **✓ Deployment verified**
+for a model folder. Its tooltip says what was checked. The row below holds up to four
+links that open in a new tab: **Hugging Face** or **Original model**, **Paper**,
+**GitHub**, and **Example app**. A model whose `model.yaml` names an `example_app` shows
+**Example app**, which opens that example on the Apps portal.
 The tags name what holds for every variant:
 tasks, model family, model type and license. The download dialog offers an outlined **Copy CLI command**
 button with a copy icon alongside browser downloads where available. The copied
@@ -186,13 +189,12 @@ that variant. If no package covers all components, choose **Download** beside
 each file in the dialog.
 A model whose license does not permit redistribution has no download action. The page
 shows **Download restricted by license** in that place, which jumps to the License
-section, and its Details section has no package card. The GitHub link in the header opens
+section, and its Details section has no package card. The **GitHub** link opens
 the model's folder at the commit the README comes from. The original-model link
-beside it opens the page `upstream.model_card` names. It shows the Hugging Face
-logo for a Hugging Face page and an external-link icon for any other host, such
-as a GitHub release page. A model whose `model.yaml` names an `upstream.paper_url`
-also shows a paper icon there, which opens the research paper or technical report
-in a new tab. LLM and VLM pages show
+opens the page `upstream.model_card` names. It reads **Hugging Face** for a Hugging Face
+page and **Original model** for any other host, such as a GitHub release page. A model
+whose `model.yaml` names an `upstream.paper_url` also shows **Paper**, which opens the
+research paper or technical report. LLM and VLM pages show
 the selected build's maximum context length (input plus output tokens) and image
 input resolution directly below the variant selector. Native deployments supply
 their verified settings, including fixed image resolutions without compiler
