@@ -548,6 +548,11 @@ is one example.
   50–54, so no image is used for both. ResNet-50's `w8a8` calibrates on 20
   images of the ImageNet 2012 `cal2012/` set and compares on 5 images of the
   same set.
+- Output fidelity does not rank precisions by their results. YOLOE-26s-seg-pf's
+  `w8a16` build had a lower cosine than its `w8a8` build on all 12 outputs (for
+  example 0.927 against 0.968 for the mask prototypes, on the same 5 images), yet
+  matched the FP32 graph's detections better on 500 COCO images (box mAP50-95
+  names aside 0.907 against 0.855). Choose between precisions on the model's own metric.
 - When `accuracy.py` imports it, as ResNet-50's does, copy it to the DevKit
   beside `accuracy.py`, with `tools/model_inputs`. It stays a compile input.
 
@@ -873,6 +878,26 @@ output channel, and activations never take one per channel.
   same images. Tied scores decide which name wins, so the mixed builds matched the FP32
   graph's names better (mAP50-95 with names 0.014 to 0.094 higher), while their box
   mAP50-95 names aside differed by -0.008 to +0.031.
+- An INT8 output that carries a masking constant beside its real values gets one scale for
+  both. YOLOE-26's prompted detectors give an unused prompt slot the logit −16384, and their
+  calibration feeds fill 1 to 80 of the 80 slots. In their plain `w8a8` builds, without BF16
+  heads, the manifest dequantizes each class-logit output with scale 0.015564 and zero point
+  127, so its codes step by 64.25 logits from −16384 to 0, and every real logit rounds to 0
+  or −64.25. On a DevKit, YOLOE-26s and YOLOE-26s-seg scored mAP50-95 0.0000 on the 5000
+  COCO val images, where their `w16a16_w8a8_mixed` builds, which keep the logits from the
+  class embedding on BF16, scored box mAP50-95 0.358. Calibrated with all 80 slots filled
+  instead, the YOLOE-26s build's class-logit steps were 0.18 to 0.31 logits and it scored
+  0.346, but its INT8 range then no longer reaches the masking constant, so the result
+  with fewer prompts was not measured. Before you benchmark an INT8 build of a graph that
+  masks an output with a constant, read that output's dequantize step in the manifest.
+- Measure `w8a16` before you ship it as a faster BF16. Its activations stay BF16 between
+  operations, and on YOLOE-26's size s its MLA stage stayed near BF16's: 6.19 against
+  6.30 ms for the detector, 7.56 against 8.21 ms with masks, 6.68 against 7.08 ms
+  prompt-free, where `w8a8` with BF16 heads took 2.69, 3.22 and 2.21 ms. Its accuracy
+  fell below that `w8a8` build's on both prompted detectors (COCO box mAP50-95 0.350
+  against 0.358 for the `w8a8` build calibrated on 20 public COCO images), and it rose
+  above it only on the prompt-free model (box mAP50-95 names aside 0.907 against 0.870,
+  against the FP32 graph's own detections on 500 COCO images).
 - INT8 rounds each weight on its own. When a depthwise filter has large weights that sum
   to about zero, rounding moves that sum, and the filter's output shifts with the
   brightness of its input. Look for such filters in the first layers of a w8a8 model, and
