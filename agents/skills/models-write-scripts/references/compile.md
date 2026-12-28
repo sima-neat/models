@@ -7,9 +7,8 @@ regions, `apply_mixed_precision` and `require_mixed_precision` from [`quantize.p
 and plain calibration arrays from [`calibration.py`](calibration.md). `quantize.py` builds the AFE
 configuration and verifies post-quantization precision marks. Every other AFE import, wrapper,
 execution and compile call stays here. Reuse shared compile, fidelity, and ONNX utilities from
-`tools/model_utils/` directly ([helpers.md](helpers.md#where-code-goes)), and create optional
-[`utils/compile_helpers.py`](compile-helpers.md) only for model-specific non-AFE mechanics beyond
-them. For compiler options, read
+`tools/model_utils/` directly ([helpers.md](helpers.md#where-code-goes)), and move the model-specific
+non-AFE mechanics that remain to [`utils/compile_helpers.py`](compile-helpers.md). For compiler options, read
 [`compile.py` in the model recipe](../../../../skills/sima-compile-model/references/model-recipe.md#compilepy).
 A model deployed through LLiMa uses `compile.sh` instead
 ([LLiMa builds](../../../references/llima-builds.md)).
@@ -143,7 +142,7 @@ if __name__ == "__main__":
   `calibration.py` selects the declared samples. For a standard single-input model, call
   `measure_fidelity(MODEL_DIR, source, quantized, profile_id, samples, INPUT, OUTPUTS, output_dir)`
   directly from `model_utils.fidelity`, as [ResNet-50](../../../../models/resnet_50/scripts/compile.py)
-  does. Put custom multi-component or non-standard pairing in optional `utils/compile_helpers.py`.
+  does. Put custom multi-component or non-standard pairing in `utils/compile_helpers.py`.
 
 ## Step names
 
@@ -265,7 +264,7 @@ derives those float32 byte sizes directly from tensor shapes.
 
 - Call `audit_float32_single_mla_mpk` directly from `compile.py` for standard float32 single-MLA
   archives, without adding a local forwarding `audit_mpk` wrapper.
-- Put custom `audit_mpk` logic in optional `utils/compile_helpers.py` only when a component uses
+- Put custom `audit_mpk` logic in `utils/compile_helpers.py` only when a component uses
   non-float32 tensor byte sizes or a custom manifest layout inspected with `read_mpk_manifest`.
 
 Take the interface sizes from the model's declared inputs and outputs. A pinned ONNX model such as

@@ -189,6 +189,24 @@ def test_infer_rejects_a_frame_over_its_limits(model_package_dir, pyneat, load_s
     pyneat.Model.return_value.build.assert_not_called()
 
 
+def test_a_score_threshold_replaces_the_profiles_own(model_package_dir, pyneat, load_script):
+    options = pyneat.ModelOptions.return_value
+    options.score_threshold = "profile default"
+    inference = load_script("inference")
+
+    inference.SuperpointOpen(model_package_dir)
+    assert options.score_threshold == "profile default"
+
+    inference.SuperpointOpen(model_package_dir, top_k=512, score_threshold=0.0005)
+    assert options.score_threshold == 0.0005
+
+
+@pytest.mark.parametrize("threshold", [-0.1, 1.1])
+def test_extractor_rejects_a_score_threshold_outside_0_to_1(model_package_dir, pyneat, load_script, threshold):
+    with pytest.raises(ValueError, match="score_threshold must be between 0 and 1"):
+        load_script("inference").SuperpointOpen(model_package_dir, score_threshold=threshold)
+
+
 @pytest.mark.parametrize("limit", [0, 4097])
 def test_extractor_rejects_a_limit_neat_cannot_resize(model_package_dir, pyneat, load_script, limit):
     with pytest.raises(ValueError, match="max_frame_height must be from 1 to 4096"):

@@ -113,6 +113,15 @@ the introduction says, and check the change against every requirement they state
 - **Scope.** The change does what its issue and description claim and adds only stated scope.
   A new model has one owner, an unambiguous source, and a license
   ([step 1](../../../docs/adding-a-model.md#1-decide-what-the-product-contains)).
+- **Name.** For a new model or a changed `display_name`, list the names in its family with
+  `grep -l '^architecture: <id>$' models/*/model.yaml | xargs grep '^display_name:'`. Each name
+  is distinct, follows the family's pattern, and
+  [carries the size](../../../docs/model-taxonomy.md). When models differ in one property, such
+  as the input size, every name states it in the same form and place: `Depth Anything 3 Small
+  504×280` beside `Depth Anything 3 Small 504×378`. A new model can make an existing name
+  ambiguous. The same change then updates that model's `display_name`, README title, and hero
+  alt text, and keeps its model ID so links and downloads still work. An add-on that only one
+  model has, such as `DFlash`, needs no counterpart in the base model's name.
 - **Provenance.** Every source, resource, and dataset is pinned as `rules.md` and
   [pin every input](../../../docs/adding-a-model.md#3-pin-every-input) say. `license.spdx` is
   listed in `artifact-browser/licenses.json`, and a downloadable ONNX model carries its
@@ -318,7 +327,13 @@ the introduction says, and check the change against every requirement they state
   ([review and merge expectations](../../../docs/contributing.md#review-and-merge-expectations)).
   For a readability finding, name the step a reader could miss and show a clearer
   version that preserves behavior and timing.
-- **Script ownership.** Check each file against
+- **Script ownership.** [Read each stage script alone](../models-write-scripts/references/helpers.md#read-each-script-alone)
+  for every changed model, over the whole file and before its helpers. In **Shape**, name the
+  scripts you read and each function, or part of one, that shows no SiMa step or model decision,
+  or state that none remains. Report each one as a finding with the file it belongs in. Report as
+  a blocker any file the change adds under `scripts/` outside the
+  [allowed files](../models-write-scripts/references/helpers.md#allowed-files), and any new entry in
+  the test's list of older ones. Check each file against
   [model scripts](../../references/architecture.md#model-scripts),
   [`helpers.md`](../models-write-scripts/references/helpers.md), and
   [host imports](../models-write-scripts/references/workflow.md#host-imports-stay-compiler-free).

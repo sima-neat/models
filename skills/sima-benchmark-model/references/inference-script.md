@@ -168,11 +168,14 @@ Keep `models/superpoint_open/scripts/inference.py` and
 and `superglue_outdoor`, pair the matcher script with `superpoint` instead.
 Check availability before downloading. Restricted models need local builds.
 
-When calling either extractor from Python for matching, set `top_k=512` and
-`profile=pyneat.SuperPointProfile.LightGlueV1`. The default `MagicLeapDemoV1`
-uses a higher score threshold and can leave too few points even with the
-same `top_k`. LightGlue and SuperGlue need 512 real points per image. Never
-pad a short result.
+When calling an extractor from Python for matching, set `top_k=512`, and use
+the decode the matcher was tuned for. `lightglue_sima` takes `superpoint_open`
+with `profile=pyneat.SuperPointProfile.MagicLeapDemoV1` and
+`score_threshold=0.0005`. `lightglue_superpoint` and `superglue_outdoor` take
+`superpoint` with `profile=pyneat.SuperPointProfile.LightGlueV1`. The two
+profiles sample descriptors at different points. `MagicLeapDemoV1`'s own score
+threshold is 0.015, which can leave too few points even with the same `top_k`.
+LightGlue and SuperGlue need 512 real points per image. Never pad a short result.
 
 If you already have features, call `matcher.infer(features_a, features_b)`
 directly. The matcher's accuracy and performance scripts use prepared

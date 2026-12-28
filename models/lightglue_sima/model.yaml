@@ -11,7 +11,11 @@ architecture: lightglue
 
 # The official SuperPoint LightGlue weights (Apache-2.0) fine-tuned for SuperPoint Open's descriptors; the checkpoint
 # holds the matcher only. Its training images are Isaac Sim renders of an airfield scene built only from CC0 and
-# CC-BY-4.0 assets.
+# CC-BY-4.0 assets. The last 2,000 quantization-aware training steps sampled SuperPoint Open's descriptors as Neat's
+# MagicLeapDemoV1 profile does, the decode of the superpoint_open package, at (x / 640 * 79, y / 480 * 59). Those steps
+# kept different keypoints from the package's: the 512 highest-scoring above a score threshold of 0.0005, where the
+# package keeps up to 1,000 above 0.015. scripts/inference.py therefore runs the extractor with MagicLeapDemoV1,
+# top_k=512 and score_threshold=0.0005.
 license:
   spdx: Apache-2.0
   redistribution: allowed
@@ -19,7 +23,7 @@ license:
 
 upstream:
   repository: https://huggingface.co/onat-inak/lightglue-sima
-  revision: 2aa7e7601190cdd7c579e4bb9a119c90508c4bd9
+  revision: b22752bb134af9ac6825e19db16cc1bde4f8eaf9
   paper_url: https://arxiv.org/abs/2306.13643
   derived_from: https://github.com/cvg/LightGlue/tree/5a650c444718caffc2669dc0094cde908f42dd73
 
@@ -28,7 +32,7 @@ resources:
   license:
     source:
       repository: onat-inak/lightglue-sima
-      revision: 2aa7e7601190cdd7c579e4bb9a119c90508c4bd9
+      revision: b22752bb134af9ac6825e19db16cc1bde4f8eaf9
       files:
         LICENSE: {sha256: 0e6031ed3e62dc91dc8b1c8f240abd200b1083f60773362e64e339fe01d1bf18, size_bytes: 11340}
         NOTICE: {sha256: 328fa57bb652a16a76f05605b99ad02ef39e497e0618d058b56fb91d3866c384, size_bytes: 552}
@@ -38,10 +42,10 @@ resources:
 conversion:
   source:
     repository: onat-inak/lightglue-sima
-    revision: 2aa7e7601190cdd7c579e4bb9a119c90508c4bd9
+    revision: b22752bb134af9ac6825e19db16cc1bde4f8eaf9
     main_file: model.safetensors
     files:
-      model.safetensors: {sha256: 289522512e0b98538d1e27a3b98e7bcbe134d37ef79831d7e38bf5835eb1808a, size_bytes: 49809620}
+      model.safetensors: {sha256: 00733c8a6b8fd32c889e0ee3f436f3ebbd5b359bf8f43ac89db5bbe4be85a055, size_bytes: 49809620}
       config.json: {sha256: adea6db482a567b4f01c342b5771f18a0cdcdef047a44974f22e3bf490714471, size_bytes: 898}
 
 compilation:
@@ -55,9 +59,9 @@ calibrations:
   dataset: {id: yfcc100m-superpoint-open, variant: cal, sha256: 0a40dc014361b4edf2420e5e76ac8ca84cd79b21ba26dd49282911dcbd4ce0bd, size_bytes: 120612041}
 
 build_profiles:
-  # No w16a16: on yfcc100m-superpoint-open val its pose AUC at 5, 10 and 20 degrees, 0.1494 / 0.2841 / 0.4311, is no
-  # better than w8a8_mixed's 0.1520 / 0.2839 / 0.4304, and it runs 90.7 pairs/s against 134.0.
-  # quantize.py retains the settings.
+  # No w16a16: with the previous weights (revision 2aa7e76), its pose AUC at 5, 10 and 20 degrees on
+  # yfcc100m-superpoint-open val, 0.1494 / 0.2841 / 0.4311, was no better than w8a8_mixed's 0.1520 / 0.2839 / 0.4304,
+  # and it ran 90.7 pairs/s against 134.0. quantize.py retains the settings.
   # w16a16:
   #   components:
   #     model:
@@ -95,20 +99,27 @@ numerical_fidelity:
   outputs: [assignment]
 
 # yfcc100m-keypoints val's 4,000 pairs and ground truth with SuperPoint Open's keypoints and descriptors. Every image
-# has the 512 keypoints the matcher takes, so no pair is left out.
+# has the 512 keypoints the matcher takes, so no pair is left out. The drone airfield renders' val holds 5,095 pairs
+# from 36 flights over the airfield scene the weights were fine-tuned on, on flights left out of the training renders,
+# with keypoints above a score threshold of 0.0005 and descriptors sampled as MagicLeapDemoV1 samples them; 3,545 pairs
+# have 512 keypoints in both images. It measures the drone use the weights were tuned for, not other scenes.
+# performance.py takes the first dataset.
 accuracy:
   datasets:
   - {id: yfcc100m-superpoint-open, variant: val, sha256: ffc3e4d2510f84927db5fb864ead23771274a2dae83d84ebb7164084404b356c, size_bytes: 713800646}
+  - {id: drone-airfield-renders-superpoint-open-magicleapdemo, variant: val, sha256: 6110f8dfc9a55c7dababaa2e35feb763a7b8faea24e7497cf4bd4e5cdaa7f804, size_bytes: 1598151958}
 
 performance: {}
 
-# No published score is comparable to this package: the checkpoint's model card reports none on this dataset, and the
-# authors of the weights it derives from evaluate Magic Leap SuperPoint keypoints. The builds compare with the FP32
-# baseline instead, which scripts/baseline_accuracy.py measures on this package's own inputs, on the converted ONNX.
-# These weights were tuned on keypoints decoded with NMS radius 2 and no score threshold. On the same pairs in FP32,
-# that decode scores pose AUC 0.1520 / 0.2850 / 0.4352, and descriptors sampled as Neat's LightGlueV1 decode samples
-# them, at ((x - 3.5) / 635.5 * 79, (y - 3.5) / 475.5 * 59), score 0.1524 / 0.2875 / 0.4369, against the baseline's
-# 0.1539 / 0.2854 / 0.4327: neither changes the result by more than 0.005.
+# The pinned model card reports the checkpoint's FP32 pose AUC on both datasets' pairs, and the authors of the weights
+# it derives from evaluate Magic Leap SuperPoint keypoints. The builds compare with the FP32 baseline instead:
+# scripts/baseline_accuracy.py evaluates the converted ONNX on the same inputs, with the same scoring, as the compiled
+# builds.
+# These weights were fine-tuned on keypoints decoded with NMS radius 2 and no score threshold, then given 2,000 more
+# quantization-aware training steps on this dataset's keypoints, NMS radius 4, threshold 0.0005 and border 4, with each
+# descriptor sampled as MagicLeapDemoV1 samples it, at (x / 640 * 79, y / 480 * 59), instead of this dataset's
+# ((x + 0.5) / 8 - 0.5). On the same pairs in FP32, MagicLeapDemoV1's sampling scores pose AUC 0.153 / 0.285 / 0.436,
+# against the baseline's 0.147 / 0.279 / 0.430.
 reference_metrics:
 - origin: baseline
   script: scripts/baseline_accuracy.py
@@ -116,9 +127,23 @@ reference_metrics:
     id: yfcc100m-superpoint-open
     split: val
   conditions: FP32 ONNX Runtime, 4000 samples, 512 stored SuperPoint Open keypoints
-    per image from the image stretched to 640x480; mutual matches above 0.1, 140.8
-    per pair; RANSAC at 1 px of the 640x480 input; 4000 of 4000 usable pairs
+    per image from the image stretched to 640x480, threshold 0.0005 and NMS radius
+    4; mutual matches above 0.1, 140.0 per pair; RANSAC at 1 px of the 640x480 input;
+    4000 of 4000 usable pairs
   metrics:
-    pose_auc_5: 0.1538288661805457
-    pose_auc_10: 0.2852511379957456
-    pose_auc_20: 0.4327507297551282
+    pose_auc_5: 0.1470457469699929
+    pose_auc_10: 0.2790322126505828
+    pose_auc_20: 0.43038030188524895
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: drone-airfield-renders-superpoint-open-magicleapdemo
+    split: val
+  conditions: FP32 ONNX Runtime, 3545 samples, 512 stored SuperPoint Open keypoints
+    per image from the 640x480 render, decoded as MagicLeapDemoV1 with threshold 0.0005,
+    NMS radius 4 and a 4-pixel border; mutual matches above 0.1, 327.4 per pair; RANSAC
+    at 1 px of the 640x480 input; 3545 of 3545 usable pairs
+  metrics:
+    pose_auc_5: 0.15520455009766337
+    pose_auc_10: 0.26736463537850447
+    pose_auc_20: 0.40840422472755417

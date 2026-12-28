@@ -49,7 +49,7 @@ skill's folder when you run the command from there.
 | `--dataset_images` | `./calib_images` | Folder of `.jpg`, `.jpeg`, `.png`, and `.bmp` calibration images. Every input receives the same images, resized to its own shape as `--resize` sets, with bilinear resampling. |
 | `--resize` | `stretch` | How a calibration image reaches the input shape. `stretch` resizes it to the shape and ignores the aspect ratio. `letterbox` scales it to fit, centers it, and pads the rest with 114, Neat's default letterbox fill. Use the mode the deployed model's preprocessing uses: a YOLO detector letterboxes. |
 | `--num_calib_samples` | `50` | The most images calibration reads, taken in sorted file-name order. |
-| `--calib_method` | `mse` | Calibration method, such as `mse` or `entropy`. |
+| `--calib_method` | `mse` | Calibration method: `mse`, `min_max`, `entropy`, or `percentile`. |
 | `--mean`, `--std` | `0 0 0`, `1 1 1` | RGB normalization applied after pixels are scaled to [0, 1]. |
 | `--requant_mode` | `sima` | INT8 requantization mode, `sima` or `tflite`. |
 | `--bf16-weights` | off | BF16 weights. BF16 weights also select BF16 activations. |
@@ -62,7 +62,58 @@ skill's folder when you run the command from there.
 
 INT8 quantization defaults to `--requant_mode sima` for faster quantization.
 If the resulting accuracy is insufficient, retry with `--requant_mode tflite`.
-It is slower but may improve accuracy.
+It is slower but may improve accuracy. It does not always close a large INT8
+loss: on Model Compiler 3.0.1.0 it raised BlazePose GHUM Heavy's `w8a8`
+landmark cosine only from 0.83 to 0.91 on crops 1.25 times the person's box,
+where `w16a16` kept 0.994.
+
+Retry with `--calib_method min_max` too. `mse` may clip rare large activations,
+and `min_max` keeps the whole range. With the same 10 calibration images, the
+`w8a8_mixed` build of
+[Depth Anything V2 Small 518×392](https://github.com/sima-neat/models/tree/develop/models/depth_anything_v2_small_392x518)
+scored AbsRel 0.0596 on NYU Depth V2 with `mse` and 0.0576 with `min_max`,
+against 0.0552 in FP32. A single outlier widens `min_max`'s range, so another
+model can lose accuracy with it: measure both.
+
+When a final sigmoid rounds many BF16 scores to 1, test exporting its input
+(the logit) and applying sigmoid once on the CPU in FP32. Casting the rounded
+probability to FP32 cannot separate tied scores. Check the decoded result
+against the original graph and update consumers that expect a probability.
+This changes the package's outputs, so keep the sigmoid when the package must
+match the original model and its score stays within your accuracy limit.
+BlazePose GHUM Heavy keeps it: on a DevKit its BF16 sigmoid gave 634 of 921
+COCO val2017 crops a pose probability of 1, and keypoint mAP was 0.349 against
+0.360 in FP32.
+
+Every output costs time and memory, even one the application never reads,
+because the model still computes and converts it. Restoring BlazePose GHUM
+Heavy's 256x256 mask and 64x64x39 heatmap beside its three small outputs
+lowered DevKit throughput from 416 to 369 fps, and raised latency from 4.4 to
+7.1 ms and MLA memory from 46 to 71 MiB.
+
+An application can skip most of that latency, the conversion after the MLA.
+In Python, assign a `pyneat.InferenceTerminalPolicy()` with `mla_only = True`
+to `options.inference_terminal` (in C++, `options.inference_terminal.mla_only = true`)
+so the run returns the MLA's own outputs and converts only those it reads. On a
+DevKit with the MLA at 1 GHz, one Python call on a 256x256 crop, including
+reading the four outputs the pose needs, took 5.2 ms instead of 6.9 ms. The
+three-output package took 4.1 ms. Before you rely on it, check the package's
+`*_mpk.json` or Neat's `model.output_specs()` and `model.info()`:
+
+- Without Neat image preprocessing, `mla_only` also skips the input cast, so
+  non-image callers must supply BF16 inputs directly.
+- The MLA's outputs keep its padding. BlazePose's 195 values arrive as 200, and
+  its 64x64x39 heatmap as 64x64x40, so index with the padded size.
+- A BF16 package returns BF16 values, and an INT8 package returns quantized
+  integers that still need their scale and zero point. NumPy has no native BF16
+  dtype, so on Core 0.6.2 convert BF16 outputs in Python via a `UInt16` view
+  shifted to float32 (or read them through PyTorch).
+- When the package detessellates after the MLA, the raw values are in the MLA's
+  tile order. Keep the full route for such a package.
+
+So keep the original model's outputs, and drop one only when no consumer needs
+it and the remaining cost matters. State that such a package differs from the
+original model.
 
 ## Outputs
 
