@@ -1,6 +1,6 @@
 # `utils/convert_helpers.py`
 
-This optional helper holds architecture- or framework-specific conversion mechanics behind
+This helper holds architecture- or framework-specific conversion mechanics behind
 [`convert.py`](convert.md) beyond `model_utils.onnx_graph`
 ([helpers.md](helpers.md#where-code-goes)), so `convert.py` stays focused on loading, exporting,
 applying `surgery.py`, checking against the reference, and publishing outputs.
