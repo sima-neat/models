@@ -36,8 +36,11 @@ or the files in its package, check how [`sima-cli`](https://github.com/sima-neat
    [step 1](../../../docs/adding-a-model.md#1-decide-what-the-product-contains) lists: the
    source and its owner, the license, the components in run order, the build profiles, and the
    data each stage needs. For a change, also list what the model's README and
-   `model.yaml` promise today. The step is done when each item has a value, or a reason the pull
-   request will state.
+   `model.yaml` promise today. When the model needs a dataset file, a metric, or a taxonomy entry
+   that the target branch lacks, search the open pull requests for one that adds it
+   (`gh pr list --search <dataset or metric>`) and use its file, names and scoring conventions,
+   so two pull requests never publish one score under two metric names, or two scores under one
+   name. The step is done when each item has a value, or a reason the pull request will state.
 2. Declare `model.yaml` as [steps 2 to 8](../../../docs/adding-a-model.md#2-create-the-directory)
    and the [`model.yaml` reference](../../../docs/metadata-schema.md) describe, including the
    license resource, the `NOTICE` and `CREDITS.md` files of a [model SiMa.ai

@@ -1,0 +1,18 @@
+conversion:
+  run_tests: true
+compile:
+  run_tests: true
+accuracy:
+  run_tests: true
+  expected: {}
+  pending:
+    w16a16: "Waiting for the first DevKit measurement. See #1632."
+    w8a8: "Waiting for the first DevKit measurement. See #1632."
+    w8a16: "Waiting for the first DevKit measurement. See #1632."
+performance:
+  run_tests: true
+  expected: {}
+  pending:
+    w16a16: "Waiting for the first DevKit measurement. See #1632."
+    w8a8: "Waiting for the first DevKit measurement. See #1632."
+    w8a16: "Waiting for the first DevKit measurement. See #1632."
