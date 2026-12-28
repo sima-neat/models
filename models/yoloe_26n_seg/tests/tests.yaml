@@ -2,9 +2,7 @@ conversion:
   run_tests: true
 compile:
   run_tests: true
-# The expected values come from the local DevKit run of 2026-12-25 (scripts/run_model_performance.sh and
-# run_model_accuracy.sh, Neat 0.6.2) on the public COCO 2017 val images, public COCO, local; CI replaces these. The
-# w16a16_w8a8_mixed detector of that run was calibrated on stand-in COCO images, not the pinned cal set.
+# Modalix measurements from CI run 52309369343; shared regression limits apply.
 accuracy:
   run_tests: true
   expected:
@@ -14,25 +12,25 @@ accuracy:
         coco_box_map: 0.293
     w16a16_w8a8_mixed:
       coco-2017-val:
-        coco_mask_map: 0.2251
-        coco_box_map: 0.2757
+        coco_mask_map: 0.2296
+        coco_box_map: 0.2789
 performance:
   run_tests: true
   expected:
     w16a16:
       components:
         text_encoder:
-          throughput_fps: 432.0
+          throughput_fps: 432.5
         visual_prompt_encoder:
-          throughput_fps: 311.1
+          throughput_fps: 314.1
         detector:
-          throughput_fps: 225.1
+          throughput_fps: 226.8
     w16a16_w8a8_mixed:
       components:
         text_encoder:
-          throughput_fps: 436.8
+          throughput_fps: 436.6
         visual_prompt_encoder:
-          throughput_fps: 314.2
+          throughput_fps: 314.1
         detector:
-          # Bound by A65 mask decoding at score 0.001 (its time grows with kept mask crop area); stand-in calibration.
-          throughput_fps: 189.1
+          # Bound by A65 mask decoding at score 0.001 (its time grows with kept mask crop area).
+          throughput_fps: 179.4
