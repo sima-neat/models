@@ -1,4 +1,5 @@
-"""Measure YOLOE-26 COCO bounding-box AP and AR with its text encoder and detector MPKs on a Modalix board.
+"""Measure YOLOE-26 COCO bounding-box AP and AR on a Modalix board with its text encoder, visual prompt encoder and
+detector MPKs.
 
 See docs/getting-started.md for DevKit setup and accuracy commands.
 

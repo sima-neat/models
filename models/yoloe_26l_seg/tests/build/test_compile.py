@@ -26,6 +26,7 @@ from onnx.reference import ReferenceEvaluator
 OPSET = onnx_opset_version()
 FLOAT = onnx.TensorProto.FLOAT
 MIXED, BF16 = "w16a16_w8a8_mixed", "w16a16"
+W8A8, W8A16 = "w16a16_w8a8", "w16a16_w8a16"
 ENCODERS = ("text_encoder", "visual_prompt_encoder")
 
 
@@ -405,32 +406,57 @@ def afe_defines(load_script, monkeypatch):
     monkeypatch.setattr(defines, "quantization_scheme", lambda **values: ("int", values))
 
 
-@pytest.mark.parametrize("profile_id", [BF16, MIXED])
-def test_each_component_of_each_profile_has_its_quantization(load_script, afe_defines, profile_id):
-    quantize = load_script("quantize")
-    text = quantize.component_parameters(quantize.MODEL_DIR, profile_id, "text_encoder")
-    visual = quantize.component_parameters(quantize.MODEL_DIR, profile_id, "visual_prompt_encoder")
-    detector = quantize.component_parameters(quantize.MODEL_DIR, profile_id, "detector")
-    bf16 = {
+BF16_CONFIG = {
+    "activation_quantization_scheme": "bfloat16",
+    "weight_quantization_scheme": "bfloat16",
+    "calibration_method": "skip",
+}
+INT8_WEIGHTS = ("int", {"asymmetric": False, "per_channel": True, "bits": 8})
+INT8_CONFIG = {
+    "activation_quantization_scheme": ("int", {"asymmetric": True, "per_channel": False, "bits": 8}),
+    "weight_quantization_scheme": INT8_WEIGHTS,
+    "calibration_method": ("histogram_mse", 2048),
+}
+# Each profile's detector, at the precisions the YOLO26 siblings ship (models/yolo26n/scripts/quantize.py).
+DETECTOR_CONFIGS = {
+    BF16: BF16_CONFIG,
+    MIXED: INT8_CONFIG,
+    W8A8: INT8_CONFIG,
+    W8A16: {
         "activation_quantization_scheme": "bfloat16",
-        "weight_quantization_scheme": "bfloat16",
+        "weight_quantization_scheme": INT8_WEIGHTS,
         "calibration_method": "skip",
-    }
+        "per_token_quant": True,
+    },
+}
+
+
+@pytest.mark.parametrize("profile_id", list(DETECTOR_CONFIGS))
+def test_each_component_of_each_profile_has_its_quantization(load_script, afe_defines, profile_id):
+    """Profiles model.yaml does not declare skip."""
+    from model_registry.errors import ValidationError
+
+    quantize = load_script("quantize")
+    try:
+        text, visual, detector = [
+            quantize.component_parameters(quantize.MODEL_DIR, profile_id, component)
+            for component in ("text_encoder", "visual_prompt_encoder", "detector")
+        ]
+    except ValidationError:
+        pytest.skip(f"model.yaml does not declare {profile_id}")
 
     # Both encoders are BF16 in every profile: INT8 activations destroy MobileCLIP2's text features, and an earlier INT8
     # visual prompt encoder (Model Compiler 3.0.0) gave cosine 0 to the float embedding, likely because the finite
     # score outside an example region sets its softmax's INT8 range.
-    assert quantize.quantization_config(text) == quantize.quantization_config(visual) == bf16
-    if profile_id == BF16:
-        assert quantize.quantization_config(detector) == bf16
-    else:
-        assert quantize.quantization_config(detector) == {
-            "activation_quantization_scheme": ("int", {"asymmetric": True, "per_channel": False, "bits": 8}),
-            "weight_quantization_scheme": ("int", {"asymmetric": False, "per_channel": True, "bits": 8}),
-            "calibration_method": ("histogram_mse", 2048),
-        }
-    with pytest.raises(ValueError, match="unsupported precision: w8a16"):
-        quantize.quantization_config({"precision": "w8a16"})
+    assert quantize.quantization_config(text) == quantize.quantization_config(visual) == BF16_CONFIG
+    assert quantize.quantization_config(detector) == DETECTOR_CONFIGS[profile_id]
+    # Only a detector with INT8 activations calibrates.
+    assert ("calibration_samples" in detector) == (DETECTOR_CONFIGS[profile_id]["calibration_method"] != "skip")
+
+
+def test_quantization_rejects_an_unknown_precision(load_script, afe_defines):
+    with pytest.raises(ValueError, match="unsupported precision: w4a8"):
+        load_script("quantize").quantization_config({"precision": "w4a8"})
 
 
 def test_bf16_nodes_find_each_role_at_every_level(load_script, prepared_detector):
@@ -491,9 +517,15 @@ def test_mixed_profile_marks_the_heads_and_bf16_inputs_on_a_copy(load_script, pr
     assert [value.name for value in marked.graph.output] == [value.name for value in prepared_detector.graph.output]
 
 
-def test_a_profile_without_regions_compiles_the_unmarked_detector(load_script, prepared_detector):
+@pytest.mark.parametrize("profile_id,precision", [(BF16, "w16a16"), (W8A8, "w8a8"), (W8A16, "w8a16")])
+def test_a_profile_without_regions_compiles_the_unmarked_detector(
+    load_script, monkeypatch, prepared_detector, profile_id, precision
+):
     quantize = load_script("quantize")
-    assert quantize.apply_mixed_precision(prepared_detector, BF16) is prepared_detector
+    declared = {"text_encoder": {}, "visual_prompt_encoder": {}, "detector": {"precision": precision}}
+    monkeypatch.setattr(quantize, "component_parameters", lambda model_dir, profile, component: declared[component])
+
+    assert quantize.apply_mixed_precision(prepared_detector, profile_id) is prepared_detector
 
 
 @pytest.mark.parametrize(
@@ -501,6 +533,7 @@ def test_a_profile_without_regions_compiles_the_unmarked_detector(load_script, p
     [
         (MIXED, {}, {"precision": "w8a8", "bf16_regions": ["box_conv"] * 2}),
         (MIXED, {}, {"precision": "w16a16", "bf16_regions": ["box_conv"]}),
+        (MIXED, {}, {"precision": "w8a16", "bf16_regions": ["box_conv"]}),
         (MIXED, {}, {"precision": "w8a8"}),
         ("w16a16_w8a8", {}, {"precision": "w8a8", "bf16_regions": ["box_conv"]}),
         (MIXED, {"text_encoder": ["box_conv"]}, {"precision": "w8a8", "bf16_regions": ["box_conv"]}),
@@ -847,36 +880,85 @@ def test_compile_recipe_records_both_graphs_archives_and_prompt_assets(
     ]
 
 
-def test_bf16_profile_compiles_every_component_unmarked_without_calibration(
-    tmp_path, load_script, monkeypatch, afe_defines, prepared_detector
+def _declare_detector(monkeypatch, helpers, quantize, **detector):
+    """Declare each profile as w16a16 with these detector parameters, so a test needs no profile model.yaml lacks."""
+    declared = helpers.component_parameters
+
+    def parameters(model_dir, profile_id, component):
+        found = declared(model_dir, BF16, component)
+        return {**found, **detector} if component == "detector" else found
+
+    monkeypatch.setattr(helpers, "component_parameters", parameters)
+    monkeypatch.setattr(quantize, "component_parameters", parameters)
+
+
+class _RecordingBackend:
+    """A stand-in for the compiler's loaded model: it records each quantize call's graph and calibration data and
+    writes an MPK with the component's interface."""
+
+    def __init__(self, graph, helpers, quantized):
+        self.graph, self.helpers, self.quantized = Path(graph), helpers, quantized
+
+    def quantize(self, **options):
+        self.quantized.append((self.graph, options["calibration_data"]))
+        return self
+
+    def compile(self, *, output_path, **options):
+        directory = Path(output_path)
+        directory.mkdir(parents=True)
+        _component_mpk(directory / "fixture_mpk.tar.gz", self.helpers.INTERFACES[directory.name])
+
+
+@pytest.mark.parametrize("profile_id,precision", [(BF16, "w16a16"), (W8A16, "w8a16")])
+def test_a_profile_without_int8_activations_compiles_every_component_unmarked_without_calibration(
+    tmp_path, load_script, monkeypatch, afe_defines, prepared_detector, profile_id, precision
 ):
     compiler, helpers, surgery = load_script("compile"), load_script("utils.compile_helpers"), load_script("surgery")
+    _declare_detector(monkeypatch, helpers, load_script("quantize"), precision=precision)
     converted = _converted(tmp_path, compiler, surgery, prepared_detector)
     quantized = []
-
-    class Backend:
-        def __init__(self, graph):
-            self.graph = Path(graph)
-
-        def quantize(self, **options):
-            quantized.append((self.graph, options["calibration_data"]))
-            return self
-
-        def compile(self, *, output_path, **options):
-            directory = Path(output_path)
-            directory.mkdir(parents=True)
-            _component_mpk(directory / "fixture_mpk.tar.gz", helpers.INTERFACES[directory.name])
-
     monkeypatch.setattr(compiler, "onnx_source", lambda graph, **options: graph)
-    monkeypatch.setattr(compiler, "load_model", lambda graph, target: Backend(graph))
-    monkeypatch.setattr(compiler, "encode_calibration_prompts", lambda *arguments: pytest.fail("BF16 calibrates"))
+    monkeypatch.setattr(compiler, "load_model", lambda graph, target: _RecordingBackend(graph, helpers, quantized))
+    monkeypatch.setattr(
+        compiler, "encode_calibration_prompts", lambda *arguments: pytest.fail(f"{precision} calibrates")
+    )
 
-    compiler.compile_model(converted, tmp_path / "build", BF16)
+    compiler.compile_model(converted, tmp_path / "build", profile_id)
 
     assert quantized == [
         (converted["text_encoder.onnx"], None),
         (converted["visual_prompt_encoder.onnx"], None),
         (converted["detector.onnx"], None),
+    ]
+
+
+def test_w8a8_profile_calibrates_the_unmarked_detector(
+    tmp_path, load_script, monkeypatch, afe_defines, prepared_detector
+):
+    compiler, helpers, surgery = load_script("compile"), load_script("utils.compile_helpers"), load_script("surgery")
+    _declare_detector(
+        monkeypatch, helpers, load_script("quantize"), precision="w8a8", calibration_samples=20, calibration_bins=2048
+    )
+    converted = _converted(tmp_path, compiler, surgery, prepared_detector)
+    quantized = []
+    monkeypatch.setattr(compiler, "onnx_source", lambda graph, **options: graph)
+    monkeypatch.setattr(compiler, "load_model", lambda graph, target: _RecordingBackend(graph, helpers, quantized))
+    monkeypatch.setattr(compiler, "InputName", lambda name: ("input", name))
+    monkeypatch.setattr(compiler, "encode_calibration_prompts", lambda *arguments: "prompt vectors")
+    monkeypatch.setattr(
+        compiler,
+        "prepare_calibration_data",
+        lambda dataset, count, vectors: [{"images": count, "prompt_mask": vectors}],
+    )
+    monkeypatch.setattr(compiler, "require_mixed_precision", lambda *arguments: pytest.fail("no BF16 marks to check"))
+
+    compiler.compile_model(converted, tmp_path / "build", W8A8, dataset=tmp_path / "calibration.tgz")
+
+    # The converted detector, unmarked, calibrates on the encoded prompts; the encoders do not calibrate.
+    assert quantized == [
+        (converted["text_encoder.onnx"], None),
+        (converted["visual_prompt_encoder.onnx"], None),
+        (converted["detector.onnx"], [{("input", "images"): 20, ("input", "prompt_mask"): "prompt vectors"}]),
     ]
 
 

@@ -25,7 +25,9 @@ COMPONENT_ID = "detector"
 # everything from that embedding to the class logits (the contrast with the normalized text embeddings, the level's
 # scale and bias, and the prompt mask). One INT8 scale per output would otherwise cover box distances and logits.
 BF16_ROLES = ("box_conv", "class_conv", "class_logits")
-# The inputs the BF16 class logits read directly: the text encoder's BF16 class embeddings and the prompt mask.
+# The inputs the BF16 class logits read directly: the text encoder's BF16 class embeddings and the prompt mask. The
+# marks state the intent only: the compiled mixed MPK's manifest still quantizes both inputs to INT8 on the DSP
+# (skills/sima-compile-model/references/model-recipe.md, "A BF16 mark right behind a graph input").
 BF16_INPUTS = ("text_embeddings", "prompt_mask")
 
 
@@ -52,6 +54,15 @@ def quantization_config(parameters: dict[str, Any]) -> QuantizationParams:
             calibration_method=HistogramMSEMethod(int(parameters["calibration_bins"])),
             activation_quantization_scheme=quantization_scheme(asymmetric=True, per_channel=False, bits=8),
             weight_quantization_scheme=quantization_scheme(asymmetric=False, per_channel=True, bits=8),
+        )
+
+    if precision == "w8a16":
+        return QuantizationParams(
+            calibration_method=SkipCalibration(),
+            activation_quantization_scheme=bfloat16_scheme(),
+            weight_quantization_scheme=quantization_scheme(asymmetric=False, per_channel=True, bits=8),
+            # Each token's activations get their own INT8 scale before an INT8-weight operation.
+            per_token_quant=True,
         )
 
     raise ValueError(f"unsupported precision: {precision}")

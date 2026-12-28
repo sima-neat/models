@@ -25,7 +25,7 @@ from onnx.reference import ReferenceEvaluator
 
 OPSET = onnx_opset_version()
 FLOAT = onnx.TensorProto.FLOAT
-BF16, INT8, MIXED = "w16a16", "w8a8", "w8a8_mixed"
+BF16, INT8, MIXED, W8A16 = "w16a16", "w8a8", "w8a8_mixed", "w8a16"
 # The stand-in graph's class feature width, and the anchors its stand-in proposal filter keeps per level.
 FEATURES = 8
 KEPT = 6
@@ -344,7 +344,31 @@ def afe_defines(load_script, monkeypatch):
     monkeypatch.setattr(defines, "quantization_scheme", lambda **values: ("int", values))
 
 
-@pytest.mark.parametrize("profile_id", [BF16, INT8, MIXED])
+INT8_WEIGHTS = ("int", {"asymmetric": False, "per_channel": True, "bits": 8})
+INT8_CONFIG = {
+    "activation_quantization_scheme": ("int", {"asymmetric": True, "per_channel": False, "bits": 8}),
+    "weight_quantization_scheme": INT8_WEIGHTS,
+    "calibration_method": ("histogram_mse", 2048),
+}
+# Each profile's configuration, at the precisions the YOLO26 siblings ship (models/yolo26n/scripts/quantize.py).
+CONFIGS = {
+    BF16: {
+        "activation_quantization_scheme": "bfloat16",
+        "weight_quantization_scheme": "bfloat16",
+        "calibration_method": "skip",
+    },
+    INT8: INT8_CONFIG,
+    MIXED: INT8_CONFIG,
+    W8A16: {
+        "activation_quantization_scheme": "bfloat16",
+        "weight_quantization_scheme": INT8_WEIGHTS,
+        "calibration_method": "skip",
+        "per_token_quant": True,
+    },
+}
+
+
+@pytest.mark.parametrize("profile_id", list(CONFIGS))
 def test_each_profile_has_its_quantization(load_script, afe_defines, profile_id):
     """Profiles commented out in model.yaml skip."""
     quantize = load_script("quantize")
@@ -355,23 +379,15 @@ def test_each_profile_has_its_quantization(load_script, afe_defines, profile_id)
     except ValidationError:
         pytest.skip(f"model.yaml does not declare {profile_id}")
 
-    config = quantize.quantization_config(parameters)
+    assert quantize.quantization_config(parameters) == CONFIGS[profile_id]
+    # Only a model with INT8 activations calibrates, on 20 images.
+    calibrates = CONFIGS[profile_id]["calibration_method"] != "skip"
+    assert parameters.get("calibration_samples") == (20 if calibrates else None)
 
-    if profile_id == BF16:
-        assert config == {
-            "activation_quantization_scheme": "bfloat16",
-            "weight_quantization_scheme": "bfloat16",
-            "calibration_method": "skip",
-        }
-    else:
-        assert config == {
-            "activation_quantization_scheme": ("int", {"asymmetric": True, "per_channel": False, "bits": 8}),
-            "weight_quantization_scheme": ("int", {"asymmetric": False, "per_channel": True, "bits": 8}),
-            "calibration_method": ("histogram_mse", 2048),
-        }
-        assert parameters["calibration_samples"] == 20
-    with pytest.raises(ValueError, match="unsupported precision: w8a16"):
-        quantize.quantization_config({"precision": "w8a16"})
+
+def test_quantization_rejects_an_unknown_precision(load_script, afe_defines):
+    with pytest.raises(ValueError, match="unsupported precision: w4a8"):
+        load_script("quantize").quantization_config({"precision": "w4a8"})
 
 
 def test_bf16_nodes_find_each_role_at_every_level(load_script, prepared_graph):
@@ -428,10 +444,10 @@ def test_mixed_profile_marks_its_regions_on_a_copy(load_script, monkeypatch, pre
     assert [value.name for value in marked.graph.output] == [value.name for value in prepared_graph.graph.output]
 
 
-@pytest.mark.parametrize("profile_id", [BF16, INT8])
+@pytest.mark.parametrize("profile_id", [BF16, INT8, W8A16])
 def test_a_profile_without_regions_compiles_the_unmarked_graph(load_script, monkeypatch, prepared_graph, profile_id):
     quantize = load_script("quantize")
-    _profile(monkeypatch, quantize, {"precision": "w16a16" if profile_id == BF16 else "w8a8"})
+    _profile(monkeypatch, quantize, {"precision": profile_id})
 
     assert quantize.apply_mixed_precision(prepared_graph, profile_id) is prepared_graph
 
@@ -441,6 +457,7 @@ def test_a_profile_without_regions_compiles_the_unmarked_graph(load_script, monk
     [
         (MIXED, {"precision": "w8a8", "bf16_regions": ["box_conv", *ALL_ROLES]}),
         (MIXED, {"precision": "w16a16", "bf16_regions": ALL_ROLES}),
+        (MIXED, {"precision": "w8a16", "bf16_regions": ALL_ROLES}),
         (MIXED, {"precision": "w8a8"}),
         (INT8, {"precision": "w8a8", "bf16_regions": ALL_ROLES}),
         # A head left out would leave the model in INT8 while the others leave it in BF16.
@@ -711,17 +728,19 @@ def test_mixed_compile_records_the_marked_graph_the_archive_the_vocabulary_and_f
     assert report["reference"].startswith("Converted FP32") and "W8A8" in report["candidate"]
 
 
-def test_bf16_compile_needs_no_calibration_and_compiles_the_unmarked_graph(
-    tmp_path, load_script, monkeypatch, afe_defines, prepared
+@pytest.mark.parametrize("profile_id", [BF16, W8A16])
+def test_a_profile_without_int8_activations_needs_no_calibration_and_compiles_the_unmarked_graph(
+    tmp_path, load_script, monkeypatch, afe_defines, prepared, profile_id
 ):
     compiler, helpers, quantize, converted, record, output, manifest = _compile(
-        tmp_path, load_script, monkeypatch, prepared, BF16, {"precision": "w16a16"}, None
+        tmp_path, load_script, monkeypatch, prepared, profile_id, {"precision": profile_id}, None
     )
 
     (quantized,) = record["quantized"]
     assert quantized["calibration_data"] is None and quantized["graph"] == converted["model.onnx"]
     assert record["checked"] == []
-    assert json.loads((output / "fidelity.json").read_text())["build_profile_id"] == BF16
+    report = json.loads((output / "fidelity.json").read_text())
+    assert report["build_profile_id"] == profile_id and profile_id.upper() in report["candidate"]
 
 
 def test_compile_requires_a_calibration_dataset_before_writing(tmp_path, load_script, monkeypatch, prepared):
