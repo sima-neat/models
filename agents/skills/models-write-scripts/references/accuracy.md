@@ -61,9 +61,9 @@ Parse arguments and verified component paths → load and sample the dataset →
 the staged package → predict → evaluate → save. Reuse `model_report.accuracy`
 (`parse_accuracy_args`, `parse_mpk`, `parse_mpks`, `RunnerQueue`, `prefetched`, `log_progress`,
 `save_accuracy_report`) for generic CLI, `--mpk`, queue, prefetch, progress, and report plumbing,
-and pack only remaining task- or model-specific mechanics (format conversion such as `coco_rows`
+and move the remaining task- or model-specific mechanics (format conversion such as `coco_rows`
 and `coco_stats`, dataset file parsers, DOTA tiling, or low-level scoring geometry such as Shapely
-overlap lookups or camera intrinsics) into optional [`utils/accuracy_helpers.py`](accuracy-helpers.md).
+overlap lookups or camera intrinsics) to [`utils/accuracy_helpers.py`](accuracy-helpers.md).
 Keep these steps visible in `accuracy.py`:
 
 - `load_dataset(...)` builds the population the protocol scores, in a fixed order, and draws from

@@ -427,7 +427,8 @@ from models.superpoint_open.scripts.inference import SuperpointOpen
 with SuperpointOpen(
     "./superpoint_open",
     top_k=LightglueSima.KEYPOINTS,
-    profile=pyneat.SuperPointProfile.LightGlueV1,
+    profile=pyneat.SuperPointProfile.MagicLeapDemoV1,
+    score_threshold=LightglueSima.SCORE_THRESHOLD,
 ) as extractor:
     features_a = extractor.infer(image_a)
     features_b = extractor.infer(image_b)

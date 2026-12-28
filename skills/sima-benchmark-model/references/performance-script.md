@@ -139,7 +139,7 @@ The settings follow the published scripts:
   `--mpk` parsing and `model_inputs.frame.load_frame` for standard 720p frame
   loading. Put only remaining model- or pipeline-specific mechanics (such as
   custom package staging or overlapped runner and thread plumbing for dependent
-  components) into optional `scripts/utils/performance_helpers.py`, skipping
+  components) into `scripts/utils/performance_helpers.py`, skipping
   one-line forwarding wrappers. Editing that file reruns only the performance
   stage. Editing `inference.py` reruns every benchmark that imports it.
 
@@ -550,6 +550,14 @@ report.save(output)
   longer than the window, which the server would cut. Such a step sets nothing up, so the script passes
   `first_step_includes_setup=False` to `measure_transcription`, and every step
   counts toward the latency.
+- When the decoder stage dominates the latency, profile one decoder step on the
+  DevKit before changing the graph. Time the ONNX Runtime session alone at 1, 2,
+  4 and 8 intra-op threads, then run it with `SessionOptions.enable_profiling`
+  and sum each node's `kernel_time` by `op_name`. Cohere Transcribe 2.0 Nano's
+  step spent 55% of its time in `Einsum` and 9% in `Split`. The CPU decoder
+  layout in the `sima-compile-model` skill's model recipe took its RTFx on single
+  FLEURS recordings from 3.3 to 9.3. Name the thread count the script uses beside
+  the step times that chose it.
 - A streaming model's second audio window reaches back before the recording
   when the first call's mel frames times the hop are fewer samples than half
   the FFT size. Nemotron 3.5 ASR Streaming at 80 ms reads 1 frame of 160
