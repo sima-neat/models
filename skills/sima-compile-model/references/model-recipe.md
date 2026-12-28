@@ -310,6 +310,13 @@ calls `surgery.py` and publishes the graphs after surgery.
   import, because the conversion environment comes from that file.
   `requirements-convert-nodeps.txt` optionally pins packages to install without
   their dependencies.
+- A fresh conversion environment installs the newest release of every package
+  the file leaves unpinned, so a long-lived local environment can hide a break.
+  Pin a package that a pinned package imports without declaring it. setuptools
+  82 and later no longer ship `pkg_resources`, which `clip-anytorch` 2.6.0
+  imports: a fresh environment installed setuptools 84.2.1 and the conversion
+  failed at `import clip` until `setuptools==78.1.0` was pinned. Run
+  `scripts/run_model_conversion.sh` in a new environment before CI converts.
 
 `scripts/run_model_conversion.sh <model-dir> default <output-dir>` runs it in a
 fresh Python 3.12 environment. `default` names the model's one conversion.
