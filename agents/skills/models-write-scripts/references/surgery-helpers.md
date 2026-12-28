@@ -1,6 +1,6 @@
 # `utils/surgery_helpers.py`
 
-This optional helper holds architecture-specific ONNX graph plumbing behind [`surgery.py`](surgery.md)
+This helper holds architecture-specific ONNX graph plumbing behind [`surgery.py`](surgery.md)
 beyond `model_utils.onnx_graph` ([helpers.md](helpers.md#where-code-goes)): custom pattern
 matchers, subgraph extraction, splicing, and custom post-rewrite validation. `surgery.py` then
 reads cleanly as interface constants, `prepare_model`, `split_model` and named rewrites.
@@ -66,9 +66,8 @@ graph.validate_decoder(decoder, DECODER_LAYERS)
   dictionary such as `producers = {name: node for node in model.graph.node for name in node.output}`.
 - The code marks precision. That belongs to [`quantize.py`](quantize.md#apply_mixed_precision), which
   may import `model_utils.onnx_graph` or this helper for its lookups.
-- The rewrite runs in PyTorch before export. Keep its modules in `surgery.py`, or in a named domain
-  module when they are a component of their own, as [YOLO-World S](../../../../models/yolo_world_s/scripts/clip.py)
-  does for its text encoder.
+- The rewrite runs in PyTorch before export. Keep its modules in `surgery.py`, never in a new
+  file ([allowed files](helpers.md#allowed-files)).
 
 ## Checks
 
