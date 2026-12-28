@@ -163,7 +163,7 @@ selects inputs, runs inference and prints results. Keep buffer sizing and runner
 together in the step that runs inference.
 
 Reuse shared generic utilities from `tools/model_utils/` directly before adding local helper code,
-and pack any remaining model-specific support mechanics into that stage's optional
+and move any remaining model-specific support mechanics to that stage's
 `scripts/utils/<stage>_helpers.py` ([helpers.md](skills/models-write-scripts/references/helpers.md#when-to-extract)).
 Keep SiMa workflow calls (direct AFE calls, named graph rewrites, `Model.benchmark()`, clocks and
 `TelemetryMonitor`, `subset.sample`, and model or precision choices) visible in the stage script.

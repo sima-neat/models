@@ -98,11 +98,12 @@ Choose the path before step 2:
 
 3. **Repair incompatibilities.** Run this step when the audit reports an
    unsupported or unknown operator, when an entry's constraint fails for the
-   graph, or when outputs must match a BoxDecode contract.
+   graph, when the Model Compiler's log cannot assign a node to MLA, or when
+   outputs must match a BoxDecode contract.
    - Use a rewrite from [compatibility patterns](references/compatibility_patterns.md)
-     only after the database shows that the original operator form cannot run on
-     MLA. Keep a natively supported operator unless a separate, measured
-     optimization justifies changing it.
+     only after the database or the Model Compiler's log shows that the original
+     operator form cannot run on MLA. Keep a natively supported operator unless a
+     separate, measured optimization justifies changing it.
    - Prefer a maintainable source-model change. Otherwise make the smallest safe
      ONNX edit.
    - Preserve public tensor names, shapes, ordering, dtype, layout, and score
@@ -151,8 +152,11 @@ Choose the path before step 2:
 
    [Quantize and compile](references/quantize_compile.md) covers PyTorch, dynamic
    shapes, calibration images, precision, QAT QDQ exports, memory errors, and the
-   import API for other inputs. Done when `<build_dir>/<model_basename>/` holds
-   the compiled `*_mpk.tar.gz` archive and `quantization_manifest.json`.
+   import API for other inputs. When the compile log reports
+   `Cannot assign node ... to MLA` or splits the model into several segments
+   for MLA and APU, return to step 3 with that log. Done when
+   `<build_dir>/<model_basename>/` holds the compiled `*_mpk.tar.gz` archive and
+   `quantization_manifest.json`.
 
 6. **Verify.** Run each check that applies:
    - For a rewrite, run the ONNX checker and shape inference, then compare the
