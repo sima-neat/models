@@ -1,4 +1,4 @@
-"""Fuse each ViT-B/16 block's query, key and value projections into one, with the attention scale in its weights."""
+"""Fuse ViT-B/16 Q/K/V projections and fold attention scales into query weights for convert.py."""
 
 from __future__ import annotations
 
@@ -6,7 +6,9 @@ from pathlib import Path
 
 import numpy as np
 import onnx
+from model_utils.onnx_graph import finalize_graph, prune, shapes
 from onnx import numpy_helper
+from utils import surgery_helpers as graph
 
 INPUT = "pixel_values"
 OUTPUT = "logits"
@@ -18,57 +20,53 @@ ATTENTION_SCALE = np.float32(HEAD_SIZE**-0.5)
 PROJECTIONS = ("query", "key", "value")
 
 
-def _require(condition: bool, message: str) -> None:
-    if not condition:
-        raise ValueError(f"Unsupported ViT-B/16 graph: {message}")
+def prepare_model(source: Path, output_dir: Path) -> Path:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    model = onnx.load(source)
+    onnx.checker.check_model(model)
+    graph.require([value.name for value in model.graph.input] == [INPUT], f"inputs {shapes(model.graph.input)}")
+    graph.require([value.name for value in model.graph.output] == [OUTPUT], f"outputs {shapes(model.graph.output)}")
+
+    # No onnxsim fold first: the attention blocks hold no shape arithmetic, and the Model Compiler's onnxsim 0.4 folds
+    # only with its optimizer on, which also rewrites the projections matched here. The compiler takes the export's
+    # remaining batch-size arithmetic as it is.
+    for layer in range(LAYERS):
+        fuse_attention_projections(model, layer)
+    prune(model)
+
+    # Keep Constant and Shape nodes from the official export's batch-size arithmetic.
+    model = finalize_graph(model, forbidden_ops=())
+
+    path = output_dir / "vit_b_16_fused_qkv.onnx"
+    onnx.save(model, path)
+
+    return path
 
 
-def _shapes(values) -> dict[str, list[int]]:
-    return {value.name: [dimension.dim_value for dimension in value.type.tensor_type.shape.dim] for value in values}
-
-
-def _fuse_attention_projections(model: onnx.ModelProto, layer: int) -> None:
-    """Replace the block's three projections and two scale multiplies with one projection and a Split."""
+def fuse_attention_projections(model: onnx.ModelProto, layer: int) -> None:
     prefix = f"/vit/encoder/layer.{layer}/attention/attention"
-    nodes = {node.name: node for node in model.graph.node}
-    weights = {value.name: value for value in model.graph.initializer}
-    consumers: dict[str, list[onnx.NodeProto]] = {}
-    for node in model.graph.node:
-        for name in node.input:
-            consumers.setdefault(name, []).append(node)
+    indexed = graph.index(model)
 
-    matmuls = [nodes.get(f"{prefix}/{projection}/MatMul") for projection in PROJECTIONS]
-    adds = [nodes.get(f"{prefix}/{projection}/Add") for projection in PROJECTIONS]
-    _require(all(matmuls) and all(adds), f"layer {layer} lacks a query, key or value MatMul and Add")
-    _require(len({matmul.input[0] for matmul in matmuls}) == 1, f"layer {layer} projections read different inputs")
+    matmuls = [indexed.nodes.get(f"{prefix}/{projection}/MatMul") for projection in PROJECTIONS]
+    adds = [indexed.nodes.get(f"{prefix}/{projection}/Add") for projection in PROJECTIONS]
+    graph.require(all(matmuls) and all(adds), f"layer {layer} lacks a query, key or value MatMul and Add")
+    graph.require(len({matmul.input[0] for matmul in matmuls}) == 1, f"layer {layer} projections read different inputs")
+
     weight_arrays, bias_arrays = [], []
-    for matmul, add in zip(matmuls, adds):
-        _require(matmul.input[1] in weights, f"{matmul.name} has no constant weight")
-        (bias,) = [name for name in add.input if name != matmul.output[0]]
-        _require(bias in weights, f"{add.name} has no constant bias")
-        weight_arrays.append(numpy_helper.to_array(weights[matmul.input[1]]))
-        bias_arrays.append(numpy_helper.to_array(weights[bias]))
+    for matmul, add in zip(matmuls, adds, strict=True):
+        weight_arrays.append(graph.constant_array(indexed, matmul.input[1], matmul.name))
+        (bias_name,) = [name for name in add.input if name != matmul.output[0]]
+        bias_arrays.append(graph.constant_array(indexed, bias_name, add.name))
+
     width = weight_arrays[0].shape[1]
-    _require(all(w.shape == weight_arrays[0].shape for w in weight_arrays), f"layer {layer} projections differ")
+    graph.require(all(w.shape == weight_arrays[0].shape for w in weight_arrays), f"layer {layer} projections differ")
 
-    def only_consumer(value: str, op_type: str) -> onnx.NodeProto:
-        readers = consumers.get(value, [])
-        _require(len(readers) == 1 and readers[0].op_type == op_type, f"{value} does not feed one {op_type}")
-        return readers[0]
+    scales = match_attention_scales(indexed, adds[:2], layer)
 
-    # Each scale Mul follows the head split of the query or the key: Add -> Reshape -> Transpose -> Mul.
-    scales = []
-    for add in adds[:2]:
-        transpose = only_consumer(only_consumer(add.output[0], "Reshape").output[0], "Transpose")
-        scale = only_consumer(transpose.output[0], "Mul")
-        factor = [name for name in scale.input if name != transpose.output[0]]
-        _require(len(factor) == 1 and factor[0] in weights, f"{scale.name} has no constant factor")
-        scales.append((scale, transpose.output[0], float(numpy_helper.to_array(weights[factor[0]]).squeeze())))
-    product = scales[0][2] * scales[1][2]
-    _require(np.isclose(product, ATTENTION_SCALE, rtol=1e-6), f"layer {layer} scales attention by {product}")
-
+    # Fold the 1/8 attention scale into the query weights and bias.
     weight_arrays[0] = weight_arrays[0] * ATTENTION_SCALE
     bias_arrays[0] = bias_arrays[0] * ATTENTION_SCALE
+
     names = {kind: f"{prefix}/qkv/{kind}" for kind in ("weight", "bias", "sizes", "MatMul", "Add", "Split")}
     model.graph.initializer.extend(
         [
@@ -94,45 +92,31 @@ def _fuse_attention_projections(model: onnx.ModelProto, layer: int) -> None:
         ),
     ]
 
-    for scale, unscaled, _ in scales:
-        for consumer in consumers[scale.output[0]]:
+    for scale, unscaled in scales:
+        for consumer in indexed.consumers[scale.output[0]]:
             consumer.input[:] = [unscaled if name == scale.output[0] else name for name in consumer.input]
-    removed = {node.name for node in [*matmuls, *adds]} | {scale.name for scale, _, _ in scales}
-    rebuilt = []
-    for node in model.graph.node:
-        if node.name == matmuls[0].name:
-            rebuilt.extend(fused)
-        if node.name not in removed:
-            rebuilt.append(node)
-    del model.graph.node[:]
-    model.graph.node.extend(rebuilt)
+
+    removed = {node.name for node in [*matmuls, *adds]} | {scale.name for scale, _ in scales}
+    graph.replace_nodes(model, matmuls[0].name, fused, removed)
 
 
-def _prune_initializers(model: onnx.ModelProto) -> None:
-    """Drop the separate projection weights and scale constants the fused blocks no longer read."""
-    used = {name for node in model.graph.node for name in node.input}
-    kept = [value for value in model.graph.initializer if value.name in used]
-    del model.graph.initializer[:]
-    model.graph.initializer.extend(kept)
+def match_attention_scales(
+    indexed: graph.GraphIndex, qk_adds: list[onnx.NodeProto], layer: int
+) -> list[tuple[onnx.NodeProto, str]]:
+    """Match the query and key scale Muls (Add -> Reshape -> Transpose -> Mul) and verify their product."""
+    scales = []
+    factors = []
+    for add in qk_adds:
+        reshaped = graph.only_consumer(indexed, add.output[0], "Reshape")
+        transposed = graph.only_consumer(indexed, reshaped.output[0], "Transpose")
+        scale = graph.only_consumer(indexed, transposed.output[0], "Mul")
+        factor_names = [name for name in scale.input if name != transposed.output[0]]
+        graph.require(len(factor_names) == 1, f"{scale.name} has no constant factor")
+        factor = float(graph.constant_array(indexed, factor_names[0], scale.name).squeeze())
+        scales.append((scale, transposed.output[0]))
+        factors.append(factor)
 
+    product = factors[0] * factors[1]
+    graph.require(np.isclose(product, ATTENTION_SCALE, rtol=1e-6), f"layer {layer} scales attention by {product}")
 
-def prepare_model(source: Path, output_dir: Path) -> Path:
-    output_dir.mkdir(parents=True, exist_ok=True)
-    model = onnx.load(source)
-    onnx.checker.check_model(model)
-    _require([value.name for value in model.graph.input] == [INPUT], f"inputs {_shapes(model.graph.input)}")
-    _require([value.name for value in model.graph.output] == [OUTPUT], f"outputs {_shapes(model.graph.output)}")
-
-    # No onnxsim fold first: the attention blocks hold no shape arithmetic, and the Model Compiler's onnxsim 0.4 folds
-    # only with its optimizer on, which also rewrites the projections matched here. The compiler takes the export's
-    # remaining batch-size arithmetic as it is.
-    for layer in range(LAYERS):
-        _fuse_attention_projections(model, layer)
-    _prune_initializers(model)
-
-    del model.graph.value_info[:]
-    model = onnx.shape_inference.infer_shapes(model, strict_mode=True)
-    onnx.checker.check_model(model, full_check=True)
-    path = output_dir / "vit_b_16_fused_qkv.onnx"
-    onnx.save(model, path)
-    return path
+    return scales

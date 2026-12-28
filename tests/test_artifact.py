@@ -7,7 +7,8 @@ import tarfile
 from pathlib import Path
 
 import pytest
-from model_registry.artifact import validate_compile_outputs, verify_mpk
+from model_registry.artifact import record_compile_outputs, validate_compile_outputs, verify_mpk
+from model_registry.cli import main
 from model_registry.errors import ValidationError
 from model_registry.fetch import sha256_file
 
@@ -36,10 +37,7 @@ def _grouped_manifest(outputs: list[dict[str, str]]) -> dict[str, object]:
         "build_profile_id": "w8a8_w16a16",
         "compile_invocation_id": "w8a8_w16a16",
         "outputs": outputs,
-        "derived_graphs": [
-            {"component_id": component, "sha256": "a" * 64}
-            for component in ("backbone", "decoder")
-        ],
+        "derived_graphs": [{"component_id": component, "sha256": "a" * 64} for component in ("backbone", "decoder")],
     }
 
 
@@ -298,20 +296,31 @@ def _grouped_outputs_with_runtime_file(tmp_path: Path, runtime_files: list[dict[
         _archive(directory / f"{component}_mpk.tar.gz", [f"{component}/model.elf", f"{component}/model_mpk.json"])
     (tmp_path / "tables.npz").write_bytes(b"tables")
     manifest = tmp_path / "compile-outputs.json"
-    manifest.write_text(json.dumps({
-        **_grouped_manifest([
-            _output("backbone", tmp_path / "backbone" / "backbone_mpk.tar.gz"),
-            _output("decoder", tmp_path / "decoder" / "decoder_mpk.tar.gz"),
-        ]),
-        "runtime_files": runtime_files,
-    }), encoding="utf-8")
+    manifest.write_text(
+        json.dumps(
+            {
+                **_grouped_manifest(
+                    [
+                        _output("backbone", tmp_path / "backbone" / "backbone_mpk.tar.gz"),
+                        _output("decoder", tmp_path / "decoder" / "decoder_mpk.tar.gz"),
+                    ]
+                ),
+                "runtime_files": runtime_files,
+            }
+        ),
+        encoding="utf-8",
+    )
     return manifest
 
 
 def _validate_grouped(manifest: Path) -> dict[str, object]:
     return validate_compile_outputs(
-        manifest, manifest.parent, model_id="rf_detr_small", build_profile_id="w8a8_w16a16",
-        compile_invocation_id="w8a8_w16a16", component_ids=["backbone", "decoder"],
+        manifest,
+        manifest.parent,
+        model_id="rf_detr_small",
+        build_profile_id="w8a8_w16a16",
+        compile_invocation_id="w8a8_w16a16",
+        component_ids=["backbone", "decoder"],
     )
 
 
@@ -339,3 +348,70 @@ def test_validate_compile_outputs_rejects_unverified_runtime_files(
 
     with pytest.raises(ValidationError, match=message):
         _validate_grouped(manifest)
+
+
+IDENTITY = {"model_id": "rf_detr_small", "build_profile_id": "w8a8_w16a16", "compile_invocation_id": "w8a8_w16a16"}
+CLI_IDENTITY = [
+    "--model-id",
+    "rf_detr_small",
+    "--build-profile-id",
+    "w8a8_w16a16",
+    "--compile-invocation-id",
+    "w8a8_w16a16",
+    "--components",
+    "backbone,decoder",
+]
+
+
+@pytest.mark.parametrize("field", ["runtime_files", "derived_graphs"])
+def test_recording_again_keeps_a_recipe_manifest_it_cannot_reproduce(tmp_path: Path, field: str, capsys) -> None:
+    """A recipe that lists runtime files or derived graphs wrote fields record-compile-outputs cannot rebuild, so
+    recording over its manifest fails, leaves the file byte for byte, and points to validation."""
+    runtime_files = [{"path": "tables.npz", "sha256": hashlib.sha256(b"tables").hexdigest()}]
+    manifest = _grouped_outputs_with_runtime_file(tmp_path, runtime_files)
+    document = json.loads(manifest.read_text(encoding="utf-8"))
+    document.pop("derived_graphs" if field == "runtime_files" else "runtime_files")
+    document["sentinel"] = "kept"  # Any other field the recipe wrote survives too.
+    manifest.write_text(json.dumps(document), encoding="utf-8")
+    written = manifest.read_bytes()
+
+    with pytest.raises(ValidationError, match=f"{field}.*validate-compile-outputs"):
+        record_compile_outputs(tmp_path, **IDENTITY, component_ids=["backbone", "decoder"])
+    assert main(["record-compile-outputs", str(tmp_path), *CLI_IDENTITY]) == 2
+    assert "validate-compile-outputs" in capsys.readouterr().err
+    assert manifest.read_bytes() == written
+
+
+def test_a_recorded_manifest_is_recorded_again_after_a_recompile(tmp_path: Path) -> None:
+    """A manifest record-compile-outputs wrote holds nothing else, so recording again replaces it with the new
+    MPK digests, and a missing manifest is written."""
+    for component in ("backbone", "decoder"):
+        (tmp_path / component).mkdir()
+        _archive(tmp_path / component / f"{component}_mpk.tar.gz", [f"{component}/model.elf"])
+    manifest = tmp_path / "compile-outputs.json"
+    assert not manifest.exists()
+    assert main(["record-compile-outputs", str(tmp_path), *CLI_IDENTITY]) == 0
+    first = json.loads(manifest.read_text(encoding="utf-8"))
+
+    _archive(tmp_path / "decoder" / "decoder_mpk.tar.gz", ["decoder/model.elf", "decoder/model_mpk.json"])
+    record_compile_outputs(tmp_path, **IDENTITY, component_ids=["backbone", "decoder"])
+    second = json.loads(manifest.read_text(encoding="utf-8"))
+
+    assert set(first) == {"model_id", "build_profile_id", "compile_invocation_id", "outputs"}
+    assert first["outputs"][0] == second["outputs"][0]
+    assert second["outputs"][1] == _output("decoder", tmp_path / "decoder" / "decoder_mpk.tar.gz")
+    assert first["outputs"][1] != second["outputs"][1]
+
+
+@pytest.mark.parametrize("content", [b"{", b"[]", b"\xff"], ids=["truncated", "not-an-object", "not-utf8"])
+def test_recording_keeps_a_manifest_it_cannot_read(tmp_path: Path, content: bytes) -> None:
+    """A manifest that is not a readable JSON object may hold what a recipe wrote, so recording fails and leaves it."""
+    for component in ("backbone", "decoder"):
+        (tmp_path / component).mkdir()
+        _archive(tmp_path / component / f"{component}_mpk.tar.gz", [f"{component}/model.elf"])
+    manifest = tmp_path / "compile-outputs.json"
+    manifest.write_bytes(content)
+
+    with pytest.raises(ValidationError, match="would overwrite it"):
+        record_compile_outputs(tmp_path, **IDENTITY, component_ids=["backbone", "decoder"])
+    assert manifest.read_bytes() == content

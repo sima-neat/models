@@ -24,8 +24,11 @@ performance and accuracy on a Modalix DevKit. You can reproduce every step
 behind those numbers on your own machine, from the official model to the
 measurements, with the scripts in the model's folder.
 
-> **Start here:** [Getting started](docs/getting-started.md) shows the path
-> every model takes and walks through it once with real commands.
+> [Run inference on one image](docs/getting-started.md#run-inference-on-one-image),
+> [use the model in a Python loop](docs/getting-started.md#run-several-frames),
+> [try detection with prompts, segmentation or speech](docs/getting-started.md#try-another-model),
+> or [build and benchmark a model](docs/getting-started.md#before-you-start)
+> from the official checkpoint.
 
 Git holds the declaration and the code of each model, not its files. A
 declaration pins every input it downloads by URI, byte size, and SHA-256.
@@ -34,12 +37,16 @@ live in object storage.
 
 ## Use a Model
 
-List the published models and download one:
+List the published models and download one into a folder outside this
+repository:
 
 ```bash
-sima-cli models list
-sima-cli models download --id resnet_50 --variant w8a8
+sima-cli models list --output ~/neat-models
+sima-cli models download --id resnet_50 --variant w8a8 --output ~/neat-models
 ```
+
+Without `--output`, both commands write to `models/<model id>/` under the
+current folder, which inside a clone is the model's source folder.
 
 The [Model Browser](https://developer.sima.ai/models/) shows each model with
 its measured performance and accuracy. It needs your SiMa Developer Portal

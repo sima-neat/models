@@ -1,0 +1,39 @@
+conversion:
+  run_tests: true
+compile:
+  run_tests: true
+accuracy:
+  run_tests: true
+  expected:
+    w16a16:
+      yfcc100m-superpoint-open-val:
+        pose_auc_5: 0.1494
+        pose_auc_10: 0.2842
+        pose_auc_20: 0.4311
+    w8a8:
+      yfcc100m-superpoint-open-val:
+        pose_auc_5: 0.1449
+        pose_auc_10: 0.2752
+        pose_auc_20: 0.4217
+      drone-airfield-renders-superpoint-open-magicleapdemo-val:
+        pose_auc_5: 0.1525
+        pose_auc_10: 0.2632
+        pose_auc_20: 0.4015
+    w8a8_mixed:
+      yfcc100m-superpoint-open-val:
+        pose_auc_5: 0.1484
+        pose_auc_10: 0.2783
+        pose_auc_20: 0.4227
+      drone-airfield-renders-superpoint-open-magicleapdemo-val:
+        pose_auc_5: 0.1544
+        pose_auc_10: 0.2661
+        pose_auc_20: 0.4054
+performance:
+  run_tests: true
+  expected:
+    w16a16:
+      throughput_fps: 90.7
+    w8a8:
+      throughput_fps: 164.3
+    w8a8_mixed:
+      throughput_fps: 134.0

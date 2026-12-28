@@ -6,6 +6,7 @@ needs OpenCV and NumPy, which PyNeat's environment on a DevKit has.
 
 from __future__ import annotations
 
+import random
 from pathlib import Path
 
 import cv2
@@ -31,3 +32,12 @@ def letterbox_to_720p(image: np.ndarray) -> np.ndarray:
     frame = np.full((FRAME_HEIGHT, FRAME_WIDTH, 3), FILL, np.uint8)
     frame[top : top + height, left : left + width] = cv2.resize(image, (width, height), interpolation=cv2.INTER_LINEAR)
     return frame
+
+
+def load_frame(dataset: Path, subdir: str, pattern: str = "*.jpg") -> tuple[Path, np.ndarray]:
+    """Select a reproducible image under dataset/subdir and letterbox it into a 720p RGB frame."""
+    images = sorted((dataset / subdir).glob(pattern))
+    if not images:
+        raise SystemExit(f"{dataset} has no {pattern} images under {subdir}/")
+    image = random.Random(0).choice(images)
+    return image, letterbox_to_720p(read_rgb(image))

@@ -9,6 +9,7 @@ import onnx
 import pytest
 from model_registry.dependencies import onnx_opset_version
 from model_registry.model import load_model as load_metadata
+from model_utils.onnx_graph import validate_export
 
 OPSET = onnx_opset_version()
 ROOT = Path(__file__).resolve().parents[4]
@@ -19,12 +20,17 @@ def converter(load_script: Callable[[str], ModuleType]) -> ModuleType:
     return load_script("convert")
 
 
+@pytest.fixture
+def helpers(load_script: Callable[[str], ModuleType]) -> ModuleType:
+    return load_script("utils.convert_helpers")
+
+
 def _logits(seed=0):
     return np.random.RandomState(seed).normal(0, 4, (1, 150, 128, 128)).astype(np.float32)
 
 
 @pytest.mark.parametrize("case", ["valid", "shape", "nan", "drift"])
-def test_logits_agreement(case, converter: ModuleType):
+def test_logits_agreement(case, converter: ModuleType, helpers: ModuleType):
     expected = _logits()
     actual = expected + 1e-5
     error, match = ValueError, "Unexpected or non-finite"
@@ -36,10 +42,22 @@ def test_logits_agreement(case, converter: ModuleType):
         actual = _logits(1)
         error, match = AssertionError, "Not equal to tolerance"
     else:
-        converter.compare_logits(expected, actual)
+        helpers.compare_logits(
+            expected,
+            actual,
+            rtol=converter.RTOL,
+            atol=converter.ATOL,
+            min_class_agreement=converter.MIN_CLASS_AGREEMENT,
+        )
         return
     with pytest.raises(error, match=match):
-        converter.compare_logits(expected, actual)
+        helpers.compare_logits(
+            expected,
+            actual,
+            rtol=converter.RTOL,
+            atol=converter.ATOL,
+            min_class_agreement=converter.MIN_CLASS_AGREEMENT,
+        )
 
 
 @pytest.mark.parametrize("case", ["valid", "opset", "order", "dtype", "shape"])
@@ -67,11 +85,13 @@ def test_fixed_onnx_interface(tmp_path, case, converter: ModuleType):
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", opset)])
     path = tmp_path / "model.onnx"
     onnx.save(model, path)
+    inputs = {"pixel_values": converter.INTERFACE["pixel_values"]}
+    outputs = {"logits": converter.INTERFACE["logits"]}
     if case == "valid":
-        converter.validate_export(path)
+        validate_export(path, inputs, outputs)
     else:
         with pytest.raises(ValueError):
-            converter.validate_export(path)
+            validate_export(path, inputs, outputs)
 
 
 def test_source_must_be_the_pinned_checkpoint(converter: ModuleType):
@@ -85,7 +105,7 @@ def test_source_must_be_the_pinned_checkpoint(converter: ModuleType):
 
 def test_bf16_regions_match_the_converted_graph(converted: Path, load_script: Callable[[str], ModuleType]):
     # The mixed build's region walks must find exactly their declared operations in the exported graph.
-    surgery = load_script("surgery")
-    marks = surgery.precision_marks(onnx.load(converted), list(surgery.BF16_REGIONS))
+    quantize = load_script("quantize")
+    marks = quantize.precision_marks(onnx.load(converted), list(quantize.BF16_REGIONS))
 
-    assert sum(precision == "bfloat16" for precision in marks.values()) == sum(surgery.BF16_REGIONS.values())
+    assert sum(mark == "bfloat16" for mark in marks.values()) == sum(quantize.BF16_REGIONS.values())

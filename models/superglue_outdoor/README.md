@@ -24,10 +24,11 @@ Six float tensors: the positions, scores, and descriptors of 512 SuperPoint keyp
 
 Preprocessing:
 
-1. Resize each image to 640×480 without keeping the aspect ratio, and run SuperPoint on it.
-2. Decode its keypoints with suppression within 4 pixels, a score threshold of 0.0005, and no keypoints within 4 pixels of an edge.
-3. Keep the 512 highest-scoring keypoints, best first. Skip a pair when an image yields fewer than 512.
+1. Resize each image to 640×480 without keeping the aspect ratio, and run the original SuperPoint on it. SuperPoint Open uses different weights.
+2. Use the `LightGlueV1` profile with `top_k=512`. It suppresses nearby points within 4 pixels, keeps scores above 0.0005 and excludes the outer 4 pixels.
+3. Keep the points in descending score order. Skip the pair if either image yields fewer than 512 points.
 4. Normalize each position as ((x − 320) / 448, (y − 240) / 448).
+5. Pass the tensors in the order `keypoints0`, `scores0`, `descriptors0`, `keypoints1`, `scores1`, `descriptors1`.
 
 ## Outputs
 

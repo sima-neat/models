@@ -1,8 +1,7 @@
 from __future__ import annotations
 
+import contextlib
 import json
-import sys
-import types
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
@@ -11,16 +10,6 @@ from typing import Any
 import numpy as np
 import pytest
 from model_registry.model_tests import measured_shortfalls
-
-
-def test_mpk_argument_names_exactly_the_model_component(load_script: Callable[[str], ModuleType]) -> None:
-    accuracy = load_script("accuracy")
-
-    assert accuracy.parse_mpks(["model=/data/raft_stereo_realtime_mpk.tar.gz"]) == Path(
-        "/data/raft_stereo_realtime_mpk.tar.gz"
-    )
-    with pytest.raises(SystemExit, match="exactly model=<path>"):
-        accuracy.parse_mpks(["left=/data/raft_stereo_realtime_mpk.tar.gz"])
 
 
 def test_d1_all_counts_errors_over_both_3_px_and_5_percent(load_script: Callable[[str], ModuleType]) -> None:
@@ -36,12 +25,12 @@ def test_d1_all_counts_errors_over_both_3_px_and_5_percent(load_script: Callable
     assert accuracy.d1_all(disparity, np.zeros_like(truth)) == 0.0
 
 
-def _png(path: Path, value: int) -> None:
+def _png(path: Path, value: int, size: tuple[int, int] = (960, 540)) -> None:
     # Imported here: the DevKit's benchmark-test environment, which runs only the report test below, has no Pillow.
     from PIL import Image
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    Image.new("RGB", (960, 540), (value, value, value)).save(path)
+    Image.new("RGB", size, (value, value, value)).save(path)
 
 
 def _pfm(path: Path, disparity: np.ndarray) -> None:
@@ -68,69 +57,34 @@ def _test_list(dataset: Path, test_list: str) -> list[np.ndarray]:
     return [sparse, dense, dense]
 
 
-def _neat(disparities: list[np.ndarray], frames: list[np.ndarray]) -> types.SimpleNamespace:
-    """PyNeat for the script: its runner records each input frame and returns the next disparity, NHWC as Neat does."""
-    outputs = iter(disparities)
-
-    class Runner:
-        def run(self, tensors: list[np.ndarray], timeout_ms: int) -> list[types.SimpleNamespace]:
-            (frame,) = tensors
-            frames.append(frame)
-            disparity = next(outputs).reshape(1, 540, 960, 1)
-            return [types.SimpleNamespace(to_numpy=lambda copy=False: disparity)]
-
-    class Model:
-        def __init__(self, path: str, options: types.SimpleNamespace) -> None:
-            assert path == "raft_stereo_realtime_mpk.tar.gz"
-            # The frames arrive as model input: Neat must not resize, convert or normalize them again.
-            preprocess = options.preprocess
-            assert preprocess.kind == "tensor"
-            assert {preprocess.resize.enable, preprocess.color_convert.enable, preprocess.normalize.enable} == {"off"}
-
-        def build(self, tensors: list[np.ndarray]) -> Runner:
-            return Runner()
-
-    def model_options() -> types.SimpleNamespace:
-        stage = types.SimpleNamespace
-        return stage(preprocess=stage(kind=None, resize=stage(), color_convert=stage(), normalize=stage()))
-
-    return types.SimpleNamespace(
-        __version__="3.0.0",
-        build_info=lambda: {"version": "3.0.0"},
-        Model=Model,
-        ModelOptions=model_options,
-        InputKind=types.SimpleNamespace(Tensor="tensor"),
-        AutoFlag=types.SimpleNamespace(Off="off"),
-        Tensor=types.SimpleNamespace(from_numpy=lambda array, copy: array),
-    )
+def _pyneat(pyneat_runners: Callable, predict: Callable[[np.ndarray], list[np.ndarray]]) -> list:
+    """The shared PyNeat stand-in, accepting the image format inference.py names for the frame."""
+    runners = pyneat_runners(predict)
+    return runners
 
 
-def test_each_pair_runs_side_by_side_and_scores_average_over_pairs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+def test_each_pair_runs_through_the_model_class_and_scores_average_over_pairs(
+    tmp_path: Path, pyneat_runners: Callable, load_script: Callable[[str], ModuleType]
 ) -> None:
+    # The device tells the pairs apart by their left view's grey value.
+    runners = _pyneat(pyneat_runners, lambda frame: [disparities[int(frame[0, 0, 0])].reshape(1, 540, 960, 1)])
     accuracy = load_script("accuracy")
     dataset = tmp_path / "scene_flow"
     sparse, dense, _ = _test_list(dataset, accuracy.TEST_LIST)
-    frames: list[np.ndarray] = []
-    # The first pair's disparity is 4 px off its 10 counted pixels; the other two are 1 px off every pixel.
-    monkeypatch.setitem(sys.modules, "pyneat", _neat([sparse + 4, dense + 1, dense + 1], frames))
+    mpk = tmp_path / "model.tar.gz"
+    mpk.touch()
+    # The first pair's disparity is 4 px off its 10 counted pixels. The other two are 1 px off every pixel.
+    disparities = {60: sparse + 4, 30: dense + 1, 150: dense + 1}
 
     accuracy.main(
-        [
-            "--mpk",
-            "model=raft_stereo_realtime_mpk.tar.gz",
-            "--dataset",
-            f"scene-flow-val={dataset}",
-            "--output",
-            str(tmp_path / "output"),
-        ]
+        ["--mpk", f"model={mpk}", "--dataset", f"scene-flow-val={dataset}", "--output", str(tmp_path / "output")]
     )
 
-    # The left view fills the first 960 columns of the frame and the right view the rest, each ImageNet-normalized.
-    assert [(frame.shape, frame.dtype) for frame in frames] == [((540, 1920, 3), np.float32)] * 3
-    scene_flow = load_script("scene_flow")
-    np.testing.assert_allclose(frames[0][0, 959], (60 / 255 - scene_flow.MEAN) / scene_flow.STD, rtol=1e-6)
-    np.testing.assert_allclose(frames[0][0, 960], (90 / 255 - scene_flow.MEAN) / scene_flow.STD, rtol=1e-6)
+    # The left view fills the first 960 columns of each RGB frame and the right view the rest, in list order. Neat
+    # stretches and normalizes the frame, as performance.py measures it.
+    frames = [frame for (frame,) in runners[0].inputs]
+    assert [(frame.shape, frame.dtype) for frame in frames] == [((540, 1920, 3), np.uint8)] * 3
+    assert [(frame[0, 959, 0], frame[0, 960, 0]) for frame in frames] == [(60, 90), (30, 120), (150, 210)]
     report = json.loads((tmp_path / "output/model-report.json").read_text(encoding="utf-8"))
     result = report["datasets"]["scene-flow-val"]
     assert (result["split"], result["evaluated_samples"], result["available_samples"]) == ("test", 3, 3)
@@ -139,10 +93,43 @@ def test_each_pair_runs_side_by_side_and_scores_average_over_pairs(
     assert result["metrics"] == pytest.approx({"epe": 2.0, "d1_all": 100 / 3})
 
 
-def test_fp32_baseline_scores_the_onnx_as_accuracy_scores_the_mpk(
+def _disparity(frame: np.ndarray) -> list[np.ndarray]:
+    """What the device returns, NHWC: the difference of the left and right views, so every pixel of both shows."""
+    left, right = frame[:, :960].astype(np.float32), frame[:, 960:].astype(np.float32)
+    return [((left - right).sum(axis=-1) / 8).reshape(1, 540, 960, 1)]
+
+
+def test_queued_disparity_matches_synchronous_infer(
+    tmp_path: Path, pyneat_runners: Callable, load_script: Callable[[str], ModuleType]
+) -> None:
+    _pyneat(pyneat_runners, _disparity)
+    accuracy, inference = load_script("accuracy"), load_script("inference")
+    package = tmp_path / "package"
+    package.mkdir()
+    (package / "raft_stereo_realtime_w16a16_mpk.tar.gz").touch()
+    # Six textured pairs, two past the queue depth.
+    pairs = _textured_pairs(tmp_path, 6)
+
+    with inference.RaftStereoRealtime(package) as model:
+        with contextlib.closing(accuracy.predict(model, tmp_path, pairs)) as predictions:
+            queued = list(predictions)
+        expected = []
+        for pair in pairs:
+            left, right, truth = accuracy.read_pair(tmp_path, pair)
+            expected.append((model.infer(left, right), truth))
+
+    assert len(queued) == len(expected)
+    for (disparity, truth), (expected_disparity, expected_truth) in zip(queued, expected):
+        np.testing.assert_array_equal(disparity, expected_disparity, strict=True)
+        np.testing.assert_array_equal(truth, expected_truth, strict=True)
+    assert len({disparity.tobytes() for disparity, _ in queued}) == len(pairs)
+    assert accuracy.mean_errors(pairs, iter(queued)) == accuracy.mean_errors(pairs, iter(expected))
+
+
+def test_baseline_scores_the_onnx_as_accuracy_scores_the_mpk(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
 ) -> None:
-    baseline = load_script("fp32_baseline_accuracy")
+    baseline = load_script("baseline_accuracy")
     accuracy = baseline.accuracy
     dataset = tmp_path / "scene_flow"
     sparse, dense, _ = _test_list(dataset, accuracy.TEST_LIST)
@@ -150,26 +137,55 @@ def test_fp32_baseline_scores_the_onnx_as_accuracy_scores_the_mpk(
     feeds: list[np.ndarray] = []
 
     class Session:
-        def __init__(self, path: str, providers: list[str]) -> None:
-            assert path == "model.onnx"
+        def get_providers(self) -> list[str]:
+            return ["CPUExecutionProvider"]
 
         def run(self, names: None, inputs: dict[str, np.ndarray]) -> list[np.ndarray]:
             feeds.append(inputs["stereo"])
             return [next(outputs).reshape(1, 1, 540, 960)]
 
-    monkeypatch.setitem(sys.modules, "onnxruntime", types.SimpleNamespace(InferenceSession=Session))
-    output = tmp_path / "fp32-baseline.json"
+    converted = tmp_path / "converted"
+    converted.mkdir()
+    (converted / "model.onnx").touch()
+    opened = []
+    monkeypatch.setattr(baseline.onnx_baseline, "open_session", lambda graph: opened.append(graph.name) or Session())
+    output = tmp_path / "results"
 
-    baseline.main(["--onnx", "model.onnx", "--dataset", f"scene-flow-val={dataset}", "--output", str(output)])
+    baseline.main(["--model-dir", str(converted), "--dataset", f"scene-flow-val={dataset}", "--output", str(output)])
 
     # The ONNX takes the frame channels-first, the layout surgery.py exports: [1, 3, 540, 1920].
     assert [feed.shape for feed in feeds] == [(1, 3, 540, 1920)] * 3
     scene_flow = load_script("scene_flow")
-    np.testing.assert_allclose(feeds[0][0, :, 0, 960], (90 / 255 - scene_flow.MEAN) / scene_flow.STD, rtol=1e-6)
-    # The same disparities score as test_each_pair_runs_side_by_side_and_scores_average_over_pairs scores them.
-    result = json.loads(output.read_text(encoding="utf-8"))
-    assert result == {"pairs": 3, "metrics": {"epe": 2.0, "d1_all": round(100 / 3, 4)}}
+    # Each view is normalized exactly as calibration normalizes it, so the baseline keeps its published inputs.
+    views = [(dataset / name).read_bytes() for name in accuracy.listed_pairs(dataset)[0][:2]]
+    expected = np.concatenate([scene_flow.preprocess_image(view) for view in views], axis=1)
+    np.testing.assert_array_equal(feeds[0][0], expected.transpose(2, 0, 1), strict=True)
+    # The same disparities score as test_each_pair_runs_through_the_model_class_and_scores_average_over_pairs.
+    assert opened == ["model.onnx"]
+    result = json.loads((output / "reference.json").read_text(encoding="utf-8"))
+    assert (result["evaluated_samples"], result["available_samples"]) == (3, 3)
+    (reference,) = result["reference_metrics"]
+    assert reference["metrics"] == pytest.approx({"epe": 2.0, "d1_all": 100 / 3}, abs=1e-4)
 
 
 def test_accuracy_meets_its_expected_values(accuracy: dict[str, Any], model_dir: Path, build_profile: str) -> None:
+    assert accuracy["datasets"]["scene-flow-val"]["evaluated_samples"] == 4_370
     assert measured_shortfalls(model_dir, "accuracy", build_profile, accuracy) == []
+
+
+def _textured_pairs(dataset: Path, count: int) -> list[tuple[str, str, str]]:
+    """Listed pairs of textured 960x540 views, each pair different, with a true disparity of 50 px."""
+    from PIL import Image
+
+    rows, columns = np.indices((540, 960))
+    pairs = []
+    for index in range(count):
+        names = (f"left/{index:04}.png", f"right/{index:04}.png", f"disparity/{index:04}.pfm")
+        for offset, name in enumerate(names[:2]):
+            pattern = (rows * (index + 1) + columns * (offset + 2) + index * 17) % 256
+            view = np.stack([pattern, rows * 255 // 539, columns * 255 // 959], axis=-1).astype(np.uint8)
+            (dataset / name).parent.mkdir(parents=True, exist_ok=True)
+            Image.fromarray(view).save(dataset / name)
+        _pfm(dataset / names[2], np.full((540, 960), 50.0, np.float32))
+        pairs.append(names)
+    return pairs

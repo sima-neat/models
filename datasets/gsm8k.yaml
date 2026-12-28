@@ -1,0 +1,4 @@
+# What every model evaluating its accuracy on GSM8K must report, by the model's task.
+name: GSM8K
+required_metrics:
+  text_generation: [gsm8k_exact_match]

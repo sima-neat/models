@@ -1,122 +1,153 @@
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
 from typing import Any
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
 from model_registry.model_tests import measured_shortfalls
 
 
-def test_image_boxes_invert_the_letterbox_and_clip(load_script: Callable[[str], ModuleType]) -> None:
-    accuracy = load_script("accuracy")
-    gain, _, (left, top, _, _) = accuracy.letterbox_geometry(500, 375)
-    original = np.array([[10.0, 20.0, 110.0, 220.0], [-5.0, -1.0, 600.0, 400.0]])
-
-    mapped = accuracy.image_boxes(original * gain + [left, top, left, top], 500, 375)
-
-    np.testing.assert_allclose(mapped, [[10, 20, 110, 220], [0, 0, 500, 375]])
-
-
-def _board_outputs(accuracy: ModuleType) -> list[np.ndarray]:
-    outputs = [np.zeros(shape, np.float32) for shape in accuracy.OUTPUT_SHAPES]
-    for logits in outputs[3:]:
-        logits[:] = -20.0
-    return outputs
-
-
-def test_decode_selects_pairs_and_maps_boxes_like_ultralytics(load_script: Callable[[str], ModuleType]) -> None:
-    accuracy = load_script("accuracy")
-    outputs = _board_outputs(accuracy)
-    # Stride 16, row 3, column 5: the anchor centre is (5.5, 3.5) cells. Distances are left, top, right, bottom.
-    outputs[1][0, 3, 5] = [1, 2, 3, 4]
-    outputs[4][0, 3, 5, [2, 7]] = [3.0, 0.0]
-    categories = np.arange(80) + 1
-
-    rows = accuracy.decode(outputs, 42, 640, 640, categories)
-
-    expected_box = [(5.5 - 1) * 16, (3.5 - 2) * 16, 4 * 16, 6 * 16]
-    np.testing.assert_allclose(rows[:, :5], [[42, *expected_box], [42, *expected_box]])
-    np.testing.assert_allclose(rows[:, 5], [1 / (1 + np.exp(-3.0)), 0.5])
-    np.testing.assert_array_equal(rows[:, 6], [3, 8])
-
-
-def test_decode_keeps_at_most_the_top_300_pairs(load_script: Callable[[str], ModuleType]) -> None:
-    accuracy = load_script("accuracy")
-    outputs = _board_outputs(accuracy)
-    outputs[3][0, :5, :, 0] = 2.0
-
-    rows = accuracy.decode(outputs, 1, 640, 640, np.arange(80) + 1)
-
-    assert len(rows) == accuracy.TOP_K == 300
-
-
-def _full_selection_rows(accuracy: ModuleType, outputs: list[np.ndarray], categories: np.ndarray) -> np.ndarray:
-    """Decode with a sigmoid over every logit and two stable sorts, the straightforward form of the selection."""
-    distances = np.concatenate([output.reshape(-1, 4) for output in outputs[:3]])
-    scores = accuracy.sigmoid(np.concatenate([output.reshape(-1, 80) for output in outputs[3:]]))
-    anchors = np.argsort(-scores.max(axis=1), kind="stable")[:300]
-    pairs = scores[anchors].ravel()
-    order = np.argsort(-pairs, kind="stable")[:300]
-    order = order[pairs[order] > 0.001]
-    anchor, label = anchors[order // 80], order % 80
-    centres = accuracy.ANCHORS[anchor]
-    corners = np.hstack([centres - distances[anchor, :2], centres + distances[anchor, 2:]])
-    x1, y1, x2, y2 = accuracy.image_boxes(corners * accuracy.ANCHOR_STRIDES[anchor], 640, 427).T
-    return np.stack([np.full(order.shape, 9), x1, y1, x2 - x1, y2 - y1, pairs[order], categories[label]], axis=1)
-
-
-@pytest.mark.parametrize("seed", range(4))
-def test_decode_matches_the_full_sigmoid_selection(seed: int, load_script: Callable[[str], ModuleType]) -> None:
-    accuracy = load_script("accuracy")
-    rng = np.random.default_rng(seed)
-    outputs = [rng.uniform(0, 6, shape).astype(np.float32) for shape in accuracy.OUTPUT_SHAPES[:3]]
-    for shape in accuracy.OUTPUT_SHAPES[3:]:
-        logits = rng.normal(-10, 3, shape)
-        hot = rng.random(shape[:-1]) < 0.03
-        logits[hot] += rng.uniform(3, 30, (hot.sum(), 80))
-        # INT8 steps make ties; logits above about 17 all score exactly 1.0 in float32.
-        outputs.append((np.round(logits / 0.15) * 0.15).astype(np.float32))
-    categories = np.arange(80) + 1
-
-    rows = accuracy.decode(outputs, 9, 640, 427, categories)
-
-    np.testing.assert_array_equal(rows, _full_selection_rows(accuracy, outputs, categories))
-
-
-def test_top_cuts_a_stable_descending_sort(load_script: Callable[[str], ModuleType]) -> None:
-    accuracy = load_script("accuracy")
-    rng = np.random.default_rng(0)
-    for size, count in [(0, 5), (4, 5), (5, 5), (1000, 300), (1000, 1)]:
-        values = rng.integers(0, 7, size).astype(np.float32)
-        np.testing.assert_array_equal(accuracy.top(values, count), np.argsort(-values, kind="stable")[:count])
-
-
-def test_logit_floor_cannot_reach_the_score_threshold(load_script: Callable[[str], ModuleType]) -> None:
-    accuracy = load_script("accuracy")
-
-    assert accuracy.sigmoid(np.float32(accuracy.LOGIT_FLOOR)) < accuracy.SCORE_THRESHOLD
-
-
-@pytest.mark.parametrize(("output", "value"), [(0, np.nan), (0, np.inf), (4, np.nan), (4, np.inf)])
-def test_decode_rejects_non_finite_outputs(output: int, value: float, load_script: Callable[[str], ModuleType]) -> None:
-    accuracy = load_script("accuracy")
-    outputs = _board_outputs(accuracy)
-    outputs[output][0, 1, 2, 3] = value
-
-    with pytest.raises(ValueError, match="non-finite"):
-        accuracy.decode(outputs, 1, 640, 640, np.arange(80) + 1)
-
-
-def test_decode_rejects_another_output_layout(load_script: Callable[[str], ModuleType]) -> None:
-    accuracy = load_script("accuracy")
-    outputs = [output.transpose(0, 3, 1, 2) for output in _board_outputs(accuracy)]
-
-    with pytest.raises(ValueError, match="unexpected MPK outputs"):
-        accuracy.decode(outputs, 1, 640, 640, np.arange(80) + 1)
-
-
 def test_accuracy_meets_its_expected_values(accuracy: dict[str, Any], model_dir: Path, build_profile: str) -> None:
     assert measured_shortfalls(model_dir, "accuracy", build_profile, accuracy) == []
+    assert accuracy["datasets"]["coco-2017-val"]["evaluated_samples"] == 5000
+
+
+# Host checks for what the DevKit run cannot show: the queued loop matching infer(), a lost result, owned boxes
+# with invalid class indices rejected, and the standalone command a customer runs on one image.
+
+
+def boxes_for(frame: np.ndarray) -> list[np.ndarray]:
+    """Decoded detections that depend on the frame: as many boxes as its first red value, sized to the frame."""
+    height, width = frame.shape[:2]
+    count = int(frame[0, 0, 0])
+    boxes = np.array([[2, 4, width - 2, height - 4, count / 1024, 79]] * count, np.float32)
+
+    return [boxes.reshape(count, 6)]
+
+
+@pytest.fixture
+def runners(pyneat_runners: Callable) -> Callable[..., list[Any]]:
+    """The shared host runners, with YOLO26s's RGB tensors and Neat's box decode passed through."""
+
+    def running(predict: Callable[..., list[Any]]) -> list[Any]:
+        built = pyneat_runners(predict)
+        pyneat = sys.modules["pyneat"]
+        pyneat.decode_bbox.side_effect = lambda outputs, strict: outputs
+        return built
+
+    return running
+
+
+@pytest.fixture
+def write_images(tmp_path: Path) -> Callable[..., list[dict]]:
+    """Write one PNG per (height, width, red value) and return COCO image records numbered from 1."""
+    cv2 = pytest.importorskip("cv2")
+    image_dir = tmp_path / "val2017"
+    image_dir.mkdir()
+
+    def write(*shapes: tuple[int, int, int]) -> list[dict]:
+        records = []
+        for image_id, (height, width, red) in enumerate(shapes, start=1):
+            path = image_dir / f"{image_id:012d}.png"
+            rgb = np.full((height, width, 3), [red, 2, 1], np.uint8)
+            assert cv2.imwrite(str(path), rgb[:, :, ::-1])
+            records.append({"id": image_id, "file_name": path.name})
+        return records
+
+    return write
+
+
+@pytest.fixture
+def package(tmp_path: Path) -> Path:
+    """An unzipped single-build download."""
+    package = tmp_path / "yolo26s_w8a8"
+    package.mkdir()
+    (package / "yolo26s_w8a8_mpk.tar.gz").touch()
+    return package
+
+
+def test_queued_predictions_match_infer_through_the_partial_tail(
+    load_script: Callable[[str], ModuleType],
+    runners: Callable,
+    write_images: Callable,
+    package: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runners(boxes_for)
+    accuracy = load_script("accuracy")
+    helpers = load_script("utils.accuracy_helpers")
+    calibration, inference = load_script("calibration"), load_script("inference")
+    categories = np.array([*range(1, 80), 90])
+    # Mixed geometry and an image without detections; five images fill the queue of four and leave a tail.
+    records = write_images((32, 48, 1), (40, 24, 0), (20, 30, 7), (64, 16, 2), (33, 47, 5))
+    image_dir = package.parent / "val2017"
+
+    with inference.Yolo26s(package) as model:
+        rows, _ = accuracy.predict(model, image_dir, records, categories)
+        frames = [calibration.decode_image((image_dir / record["file_name"]).read_bytes()) for record in records]
+        expected = [
+            helpers.coco_rows(model.infer(frame), record["id"], categories) for record, frame in zip(records, frames)
+        ]
+
+    np.testing.assert_array_equal(rows, np.concatenate(expected), strict=True)
+    assert np.unique(rows[:, 0]).tolist() == [1, 3, 4, 5]
+    assert rows[0, 1:].tolist() == [2, 4, 44, 24, 1 / 1024, 90]
+
+    scorer = MagicMock()
+    scorer.params.maxDets = [1, 10, 100]
+    scorer.stats_as_dict = dict.fromkeys(accuracy.METRICS.values(), 0.5)
+    monkeypatch.setattr(accuracy, "COCOeval_faster", MagicMock(return_value=scorer))
+    accuracy.evaluate(MagicMock(), rows, [record["id"] for record in records])
+    # Image 2 has no detections and still counts against recall.
+    assert scorer.params.imgIds == [1, 2, 3, 4, 5]
+
+
+def test_predict_stops_on_a_lost_result(
+    load_script: Callable[[str], ModuleType], runners: Callable, write_images: Callable, package: Path
+) -> None:
+    runners(lambda frame: [] if frame[0, 0, 0] == 2 else boxes_for(frame))
+    accuracy, inference = load_script("accuracy"), load_script("inference")
+    records = write_images((16, 16, 1), (16, 16, 2), (16, 16, 3))
+
+    with inference.Yolo26s(package) as model, pytest.raises(RuntimeError):
+        accuracy.predict(model, package.parent / "val2017", records, np.arange(80))
+
+
+@pytest.mark.parametrize("invalid_class", [80, -1])
+def test_infer_returns_owned_boxes_and_rejects_an_invalid_class(
+    invalid_class: float, load_script: Callable[[str], ModuleType], runners: Callable, package: Path
+) -> None:
+    buffer = np.array([[5, 6, 70, 80, 0.5, 3]], np.float32)
+    runners(lambda frame: [buffer])
+    frame = np.zeros((32, 32, 3), np.uint8)
+
+    with load_script("inference").Yolo26s(package) as model:
+        boxes = model.infer(frame)
+        buffer.fill(0)  # The runner writes its next result into the same buffer.
+        buffer[0, 5] = invalid_class  # Past the last COCO class index or negative.
+        with pytest.raises(RuntimeError):
+            model.infer(frame)
+
+    np.testing.assert_array_equal(boxes, [[5, 6, 70, 80, 0.5, 3]])
+
+
+def test_inference_cli_prints_detections_for_an_image_above_720p(
+    load_script: Callable[[str], ModuleType],
+    runners: Callable,
+    write_images: Callable,
+    package: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    built = runners(boxes_for)
+    (record,) = write_images((800, 1400, 3))
+    image = package.parent / "val2017" / record["file_name"]
+
+    assert load_script("inference").main(["--model-package-dir", str(package), "--input", str(image)]) == 0
+
+    assert capsys.readouterr().out == "class=79 score=0.003 box=[2.0, 4.0, 1398.0, 796.0]\n" * 3
+    np.testing.assert_array_equal(built[0].inputs[0][0][0, 0], [3, 2, 1])

@@ -17,7 +17,7 @@ One 224×224×3 (height, width, channel) RGB image, normalized with the ImageNet
 
 Preprocessing:
 
-1. Resize straight to 224×224 with an antialiased bilinear filter, without cropping or keeping the aspect ratio.
+1. Resize straight to 224×224 with bilinear resampling, without cropping or keeping the aspect ratio.
 2. Divide by 255.
 3. Subtract the mean (0.485, 0.456, 0.406).
 4. Divide by the standard deviation (0.229, 0.224, 0.225).

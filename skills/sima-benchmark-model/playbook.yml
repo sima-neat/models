@@ -2,7 +2,7 @@ id: sima-benchmark-model
 name: SiMa Benchmark Model
 version: 0.1.0
 agents: [codex, claude]
-description: Measure a compiled model's performance and accuracy on a Modalix DevKit the way the Models repository does.
+description: Run standalone inference or measure a compiled model's performance and accuracy on a Modalix DevKit using the Models repository's scripts.
 compatibility:
   env_types: [sdk, board]
   env_subtypes: [palette, modalix]

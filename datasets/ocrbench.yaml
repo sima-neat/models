@@ -1,0 +1,4 @@
+# What every model evaluating its accuracy on OCRBench must report, by the model's task.
+name: OCRBench
+required_metrics:
+  visual_question_answering: [ocrbench_accuracy]

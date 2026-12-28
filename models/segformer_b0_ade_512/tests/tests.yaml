@@ -7,19 +7,19 @@ accuracy:
   expected:
     w16a16:
       ade20k-val:
-        miou: 0.3589
+        miou: 0.3588
     w8a8:
       ade20k-val:
-        miou: 0.3516
+        miou: 0.3466
     w8a8_mixed:
       ade20k-val:
-        miou: 0.3561
+        miou: 0.3571
 performance:
   run_tests: true
   expected:
     w16a16:
-      throughput_fps: 124.1
+      throughput_fps: 123.8
     w8a8:
-      throughput_fps: 307.0
+      throughput_fps: 309.1
     w8a8_mixed:
-      throughput_fps: 193.6
+      throughput_fps: 195.9

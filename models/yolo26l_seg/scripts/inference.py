@@ -1,0 +1,232 @@
+"""Segment objects in one image with YOLO26l-seg on a Modalix DevKit.
+
+See docs/getting-started.md for environment setup and package extraction.
+"""
+
+from __future__ import annotations
+
+import argparse
+import math
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import cv2
+import numpy as np
+
+# The host baseline restores masks with this class without loading a DevKit model.
+try:
+    import pyneat
+except ModuleNotFoundError as error:
+    if error.name != "pyneat" or __name__ == "__main__":
+        raise
+    pyneat = None
+
+# The CLI prints only confident detections. infer() returns every kept detection, as COCO scoring needs.
+DISPLAY_SCORE = 0.25
+
+
+class Yolo26lSeg:
+    """Runs YOLO26l-seg instance segmentation on a Modalix DevKit."""
+
+    NUM_CLASSES = 80
+    IMAGE_SIZE = 640
+    # The decoder's masks cover the letterboxed 640x640 input at a quarter of its resolution.
+    MASK_SIZE = 160
+    # Keep low-confidence detections for COCO precision-recall curves.
+    TOP_K = 300
+    SCORE_THRESHOLD = 0.001
+
+    def __init__(
+        self, model_package_dir: str | Path, *, max_frame_width: int = 1280, max_frame_height: int = 720
+    ) -> None:
+        if max_frame_width < 1:
+            raise ValueError(f"max_frame_width must be a positive integer, got {max_frame_width!r}")
+
+        if max_frame_height < 1:
+            raise ValueError(f"max_frame_height must be a positive integer, got {max_frame_height!r}")
+
+        mpk = self._find_mpk(Path(model_package_dir))
+
+        self.max_frame_width = max_frame_width
+        self.max_frame_height = max_frame_height
+
+        options = pyneat.ModelOptions()
+
+        options.preprocess.kind = pyneat.InputKind.Image
+        options.preprocess.input_max_width = max_frame_width
+        options.preprocess.input_max_height = max_frame_height
+        options.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
+        options.preprocess.resize.enable = pyneat.AutoFlag.On
+        # The default mean 0 and stddev 1, marked explicit, turn normalization on: pixels / 255.
+        options.preprocess.normalize.has_explicit_stats = True
+
+        options.decode_type = pyneat.BoxDecodeType.YoloV26Seg
+        options.top_k = self.TOP_K
+        options.score_threshold = self.SCORE_THRESHOLD
+
+        self.model = pyneat.Model(str(mpk), options)
+        self._runner: Any | None = None
+
+    def __enter__(self) -> Yolo26lSeg:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        runner, self._runner = self._runner, None
+        if runner is not None:
+            runner.close()
+
+    def infer(self, frame_rgb: np.ndarray, *, timeout_ms: int = 120_000) -> Segmentations:
+        """Segment objects in an HWC uint8 RGB frame, returning owned boxes and frame-pixel masks best score first."""
+        tensor = self.frame_tensor(frame_rgb)
+        # Neat sizes its preprocessing buffers to the frame capacity set in the constructor.
+        height, width = frame_rgb.shape[:2]
+        if width > self.max_frame_width or height > self.max_frame_height:
+            raise ValueError(
+                f"frame {width}x{height} exceeds the configured {self.max_frame_width}x{self.max_frame_height}"
+            )
+
+        if self._runner is None:
+            self._runner = self.model.build([tensor])
+
+        try:
+            outputs = self._runner.run([tensor], timeout_ms=timeout_ms)
+        except BaseException:
+            # A failed or timed-out run can leave the runner unusable, so the next call builds a new one.
+            self.close()
+            raise
+
+        boxes, input_masks = self.detections(outputs, width, height)
+        masks = self.restore_masks(boxes, input_masks, width, height)
+
+        return Segmentations(boxes, masks)
+
+    @staticmethod
+    def frame_tensor(frame_rgb: np.ndarray) -> Any:
+        # A cast would turn a float frame scaled to [0, 1] into a black one, so only uint8 RGB is accepted.
+        if frame_rgb.dtype != np.uint8 or frame_rgb.ndim != 3 or frame_rgb.shape[2] != 3 or 0 in frame_rgb.shape:
+            raise ValueError(f"expected an HxWx3 uint8 RGB frame, got {frame_rgb.dtype} {list(frame_rgb.shape)}")
+
+        # PyNeat rejects a read-only frame and a zero stride, and np.ascontiguousarray keeps both.
+        if not frame_rgb.flags.writeable or frame_rgb.strides != (frame_rgb.shape[1] * 3, 3, 1):
+            frame_rgb = frame_rgb.copy(order="C")
+
+        return pyneat.Tensor.from_numpy(frame_rgb, copy=True, image_format=pyneat.PixelFormat.RGB)
+
+    @classmethod
+    def detections(cls, outputs: list[Any], width: int, height: int) -> tuple[np.ndarray, np.ndarray]:
+        """Return owned float32 [N, 6] frame-pixel boxes and uint8 [N, 160, 160] letterbox probability masks."""
+        # Rounding a box can move its far corner one pixel past the frame.
+        decoded = pyneat.decode_segmentation(outputs, clamp_to=(width, height), strict=True)
+        if len(decoded) != 1:
+            raise RuntimeError(f"expected one segmentation result, got {len(decoded)}")
+
+        boxes = decoded[0].boxes.to_numpy(copy=True)
+        input_masks = decoded[0].masks.to_numpy(copy=True)
+        if boxes.ndim != 2 or boxes.shape[1] != 6 or input_masks.shape != (len(boxes), cls.MASK_SIZE, cls.MASK_SIZE):
+            raise RuntimeError(
+                f"expected [N, 6] boxes with [N, 160, 160] masks, got {boxes.shape}, {input_masks.shape}"
+            )
+
+        if not np.isfinite(boxes).all():
+            raise RuntimeError("YOLO26l-seg returned non-finite detections")
+
+        labels = boxes[:, 5]
+        if ((labels < 0) | (labels >= cls.NUM_CLASSES)).any():
+            raise RuntimeError("YOLO26l-seg returned an invalid class index")
+
+        return boxes, input_masks
+
+    @classmethod
+    def restore_masks(
+        cls, boxes: np.ndarray, input_masks: np.ndarray, width: int, height: int
+    ) -> tuple[np.ndarray, ...]:
+        """Undo the letterbox: resample each 160x160 mask at the frame pixels its box covers, then threshold it."""
+        # Neat rounds the short side up and puts an odd padding pixel on the right or bottom.
+        longest_side = max(width, height)
+        resized_width = math.ceil(width * cls.IMAGE_SIZE / longest_side)
+        resized_height = math.ceil(height * cls.IMAGE_SIZE / longest_side)
+        left = (cls.IMAGE_SIZE - resized_width) // 2
+        top = (cls.IMAGE_SIZE - resized_height) // 2
+
+        # Mask cells per frame pixel, and the mask position of the center of the frame's first pixel.
+        cell = cls.IMAGE_SIZE / cls.MASK_SIZE
+        step_x, step_y = resized_width / width / cell, resized_height / height / cell
+        first_x, first_y = left / cell + step_x / 2 - 0.5, top / cell + step_y / 2 - 0.5
+
+        masks = []
+        for (x1, y1, x2, y2), input_mask in zip(boxes[:, :4].astype(int), input_masks, strict=True):
+            mask = np.zeros((y2 - y1, x2 - x1), bool)
+            # A sliver at the frame's edge can round to an empty box, which OpenCV cannot resample.
+            if mask.size:
+                frame_to_mask = np.array([[step_x, 0, first_x + x1 * step_x], [0, step_y, first_y + y1 * step_y]])
+                probabilities = cv2.warpAffine(
+                    input_mask,
+                    frame_to_mask,
+                    (mask.shape[1], mask.shape[0]),
+                    flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+                    borderMode=cv2.BORDER_REPLICATE,
+                )
+                mask = probabilities > 127  # Half of 255.
+            masks.append(mask)
+
+        return tuple(masks)
+
+    @staticmethod
+    def _find_mpk(model_package_dir: Path) -> Path:
+        if not model_package_dir.is_dir():
+            raise FileNotFoundError(f"model package directory not found: {model_package_dir}")
+
+        mpks = [path for path in sorted(model_package_dir.glob("*_mpk.tar.gz")) if path.is_file()]
+        if len(mpks) != 1:
+            raise ValueError(f"expected one *_mpk.tar.gz in {model_package_dir}, found {len(mpks)}")
+
+        return mpks[0]
+
+
+@dataclass(frozen=True, eq=False)
+class Segmentations:
+    """Owned float32 [N, 6] boxes [x1, y1, x2, y2, score, class_id] in whole frame pixels and per-box bool masks."""
+
+    boxes: np.ndarray
+    masks: tuple[np.ndarray, ...]
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument(
+        "--model-package-dir", type=Path, required=True, help="directory created by unzipping the model package"
+    )
+    parser.add_argument("--input", type=Path, required=True, help="one image file")
+    args = parser.parse_args(argv)
+
+    bgr = cv2.imread(str(args.input), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+    if bgr is None:
+        raise SystemExit(f"could not read image: {args.input}")
+
+    image = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+    height, width = image.shape[:2]
+
+    try:
+        model = Yolo26lSeg(args.model_package_dir, max_frame_width=width, max_frame_height=height)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+
+    with model:
+        segmentations = model.infer(image)
+
+    for (x1, y1, x2, y2, score, class_id), mask in zip(segmentations.boxes, segmentations.masks, strict=True):
+        if score >= DISPLAY_SCORE:
+            print(
+                f"class={int(class_id)} score={score:.3f} box=[{x1:.1f}, {y1:.1f}, {x2:.1f}, {y2:.1f}] "
+                f"mask_pixels={mask.sum()}"
+            )
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

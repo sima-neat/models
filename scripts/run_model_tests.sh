@@ -72,7 +72,8 @@ case "$status" in
   5)
     # pytest deselected every test: none in the file takes this stage's output.
     echo "no $STAGE test of $(basename "$MODEL_DIR") takes the $STAGE output" >&2
-    echo passed
+    echo failed
+    exit 1
     ;;
   1)
     echo failed

@@ -263,7 +263,7 @@ jobs:
         with:
           aws-region: us-west-2
           role-session-name: models-promotion-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
-          role-to-assume: ${{ vars.VULCAN_ARTIFACT_REGISTRY_PUBLISHER_ROLE_ARN }}
+          role-to-assume: ${{ github.ref == 'refs/heads/develop' && vars.VULCAN_ARTIFACT_REGISTRY_DEVELOP_PUBLISHER_ROLE_ARN || vars.VULCAN_ARTIFACT_REGISTRY_PUBLISHER_ROLE_ARN }}
       - name: Resolve the promoted catalog's source revision
         id: benchmark_source
         run: python scripts/model_promotion.py benchmark-source

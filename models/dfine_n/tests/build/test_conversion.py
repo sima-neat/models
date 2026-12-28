@@ -1,13 +1,16 @@
 """Validate the static D-FINE Nano export and fail closed on incompatible source contracts."""
 
 import json
+from pathlib import Path
 
 import numpy as np
 import onnx
 import pytest
+from model_registry.conversion import conversion_outputs
 from model_registry.dependencies import onnx_opset_version
 
 OPSET = onnx_opset_version()
+ROOT = Path(__file__).resolve().parents[4]
 
 
 @pytest.fixture
@@ -15,9 +18,15 @@ def converter(load_script):
     return load_script("convert")
 
 
+@pytest.fixture
+def helpers(load_script):
+    return load_script("utils.convert_helpers")
+
+
 @pytest.mark.parametrize("case", ["valid", "permuted", "shape", "nan", "inf", "missing"])
-def test_raw_outputs(converter, case):
-    expected = [np.zeros(converter.INTERFACE[name], dtype=np.float32) for name in converter.OUTPUTS]
+def test_raw_outputs(converter, helpers, case):
+    tolerance = {"rtol": converter.RTOL, "atol": converter.ATOL}
+    expected = [np.zeros(helpers.INTERFACE[name], dtype=np.float32) for name in helpers.OUTPUTS]
     expected[0][0, 0, 0] = 0.5
     actual = [x.copy() for x in expected]
     if case == "permuted":
@@ -30,21 +39,20 @@ def test_raw_outputs(converter, case):
         actual.pop()
     else:
         actual[0] += 1e-5
-        assert converter.compare_outputs(expected, actual)["pred_boxes"] < 1e-4
+        assert helpers.compare_outputs(expected, actual, **tolerance)["pred_boxes"] < 1e-4
         return
     with pytest.raises((ValueError, AssertionError)):
-        converter.compare_outputs(expected, actual)
+        helpers.compare_outputs(expected, actual, **tolerance)
 
 
 @pytest.mark.parametrize(
     "case",
     ["valid", "opset", "order", "dtype", "shape", "dynamic", "model_id", "box_format", "class_output", "no_metadata"],
 )
-def test_fixed_onnx_interface(tmp_path, converter, case):
+def test_fixed_onnx_interface(tmp_path, helpers, case):
     helper = onnx.helper
     values = [
-        helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape)
-        for name, shape in converter.INTERFACE.items()
+        helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape) for name, shape in helpers.INTERFACE.items()
     ]
     if case == "order":
         values[1:] = values[:0:-1]
@@ -62,8 +70,8 @@ def test_fixed_onnx_interface(tmp_path, converter, case):
             value=helper.make_tensor(
                 v.name,
                 onnx.TensorProto.FLOAT,
-                converter.INTERFACE[v.name],
-                np.zeros(converter.INTERFACE[v.name], dtype=np.float32).ravel(),
+                helpers.INTERFACE[v.name],
+                np.zeros(helpers.INTERFACE[v.name], dtype=np.float32).ravel(),
             ),
         )
         for v in values[1:]
@@ -72,7 +80,7 @@ def test_fixed_onnx_interface(tmp_path, converter, case):
         helper.make_graph(nodes, "fixture", values[:1], values[1:]),
         opset_imports=[helper.make_opsetid("", OPSET + 1 if case == "opset" else OPSET)],
     )
-    metadata = dict(converter.METADATA)
+    metadata = dict(helpers.METADATA)
     if case == "model_id":
         metadata["model_id"] = "dfine_x"
     elif case == "box_format":
@@ -85,18 +93,18 @@ def test_fixed_onnx_interface(tmp_path, converter, case):
     path = tmp_path / "model.onnx"
     onnx.save(model, path)
     if case == "valid":
-        converter.validate_export(path)
+        helpers.validate_export(path)
     else:
         with pytest.raises(ValueError):
-            converter.validate_export(path)
+            helpers.validate_export(path)
 
 
 @pytest.mark.parametrize(
     "case",
     ["valid", "model_type", "width", "levels", "queries", "classes", "sampling", "normalize", "learned_query"],
 )
-def test_source_config(tmp_path, converter, case):
-    config = dict(converter.CONFIG, id2label={str(i): f"class{i}" for i in range(80)})
+def test_source_config(tmp_path, helpers, case):
+    config = dict(helpers.CONFIG, id2label={str(i): f"class{i}" for i in range(80)})
     processor = {
         "do_normalize": False,
         "do_pad": False,
@@ -124,10 +132,10 @@ def test_source_config(tmp_path, converter, case):
     (tmp_path / "config.json").write_text(json.dumps(config))
     (tmp_path / "preprocessor_config.json").write_text(json.dumps(processor))
     if case == "valid":
-        converter.validate_config(tmp_path)
+        helpers.validate_config(tmp_path)
     else:
         with pytest.raises(ValueError):
-            converter.validate_config(tmp_path)
+            helpers.validate_config(tmp_path)
 
 
 def test_source_requires_complete_file_set(converter):
@@ -142,21 +150,28 @@ def test_source_requires_complete_file_set(converter):
         converter.validate_source(source)
 
 
-def test_converted_interface(converter, converted):
-    converter.validate_export(converted)
+def _shapes(values):
+    return [(value.name, tuple(d.dim_value for d in value.type.tensor_type.shape.dim)) for value in values]
 
 
-def test_conversion_report_describes_the_upstream_export(converted):
-    report = json.loads((converted.parent / "conversion.json").read_text(encoding="utf-8"))
-    assert report["model_id"] == "dfine_n"
-    assert report["effective_refinement"] == {"reg_scale": 4.0, "up": 0.5}
-    assert report["static_position_embeddings"] == 1
-    assert "preparation" not in report
-    assert [list(check) for check in report["max_absolute_errors"]] == [["pred_boxes", "pred_logits"]] * 3
+def test_converted_graphs_are_the_backbone_and_decoder(converted, load_script):
+    surgery = load_script("surgery")
+    backbone_name, decoder_name = conversion_outputs(ROOT / "models/dfine_n")
+    assert converted.name == backbone_name
+    backbone, decoder = onnx.load(converted), onnx.load(converted.with_name(decoder_name))
+    for graph in (backbone, decoder):
+        onnx.checker.check_model(graph)
+        assert {opset.domain: opset.version for opset in graph.opset_import} == {"": OPSET}
+
+    assert _shapes(backbone.graph.input) == [("input", surgery.INPUT_SHAPE)]
+    assert _shapes(backbone.graph.output) == list(surgery.BACKBONE_OUTPUTS.items())
+    assert _shapes(decoder.graph.input) == list(surgery.DECODER_INPUTS.items())
+    assert _shapes(decoder.graph.output) == list(surgery.OUTPUTS.items())
 
 
 @pytest.mark.parametrize("case", ["same", "tie", "far", "different_set", "duplicate", "negative", "nan", "shape"])
-def test_proposal_alignment(converter, case):
+def test_proposal_alignment(converter, helpers, case):
+    tolerance = {"rtol": converter.RTOL, "atol": converter.ATOL}
     scores = np.linspace(1, 0, 350, dtype=np.float32)[None]
     actual_scores = scores.copy()
     expected = np.arange(300, dtype=np.int64)[None]
@@ -177,15 +192,15 @@ def test_proposal_alignment(converter, case):
     elif case == "shape":
         actual = actual[:, :1]
     if case in ("same", "tie"):
-        order = converter.proposal_alignment(scores, actual_scores, expected, actual)
+        order = helpers.proposal_alignment(scores, actual_scores, expected, actual, **tolerance)
         np.testing.assert_array_equal(actual[:, order], expected)
     else:
         with pytest.raises((ValueError, AssertionError)):
-            converter.proposal_alignment(scores, actual_scores, expected, actual)
+            helpers.proposal_alignment(scores, actual_scores, expected, actual, **tolerance)
 
 
 @pytest.mark.parametrize("proposal_nodes", [0, 1, 2])
-def test_selection_diagnostics_do_not_modify_published_graph(tmp_path, converter, proposal_nodes):
+def test_selection_diagnostics_do_not_modify_published_graph(tmp_path, helpers, proposal_nodes):
     helper = onnx.helper
     scores = helper.make_tensor_value_info("scores", onnx.TensorProto.FLOAT, [1, 350])
     nodes = []
@@ -214,10 +229,10 @@ def test_selection_diagnostics_do_not_modify_published_graph(tmp_path, converter
     onnx.save(model, path)
     before = path.read_bytes()
     if proposal_nodes == 1:
-        diagnostic, names = converter.selection_model(path)
+        diagnostic, names = helpers.selection_model(path)
         assert names == ["scores", "indices1"]
         assert len(onnx.load_from_string(diagnostic).graph.output) == 3
     else:
         with pytest.raises(ValueError, match="one 300-query"):
-            converter.selection_model(path)
+            helpers.selection_model(path)
     assert path.read_bytes() == before

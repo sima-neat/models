@@ -1,5 +1,4 @@
-#!/usr/bin/env python3
-"""Create the fixed-shape, MLA-oriented Supertonic vocoder graph.
+"""Create the fixed-shape, MLA-oriented Supertonic vocoder graph for surgery.py.
 
 The upstream graph uses rank-three Conv1D activations and expresses the
 144-channel-to-24-channel temporal expansion as Reshape/Transpose/Reshape.
@@ -21,7 +20,7 @@ from typing import Any
 
 import numpy as np
 import onnx
-from graph_tools import compare, prune
+from graph_tools import prune
 from onnx import TensorProto, helper, numpy_helper
 
 VOCODER_SOURCE_SHA256 = "085de76dd8e8d5836d6ca66826601f615939218f90e519f70ee8a36ed2a4c4ba"
@@ -57,6 +56,7 @@ def _replace_initializer(graph: onnx.GraphProto, name: str, value: np.ndarray) -
         if initializer.name == name:
             graph.initializer[index].CopyFrom(numpy_helper.from_array(np.ascontiguousarray(value), name=name))
             return
+
     raise KeyError(f"initializer not found: {name}")
 
 
@@ -129,8 +129,10 @@ def _replace_edge_pads(graph: onnx.GraphProto) -> int:
             ]
         )
         count += 1
+
     del graph.node[:]
     graph.node.extend(rewritten)
+
     return count
 
 
@@ -145,6 +147,7 @@ def staticize_and_simplify(source: Path) -> onnx.ModelProto:
     )
     if not check:
         raise RuntimeError("onnxsim did not validate the fixed vocoder graph")
+
     return simplified
 
 
@@ -170,6 +173,7 @@ def optimize(model: onnx.ModelProto, output: Path) -> dict[str, Any]:
 
     if len(graph.input) != 1 or graph.input[0].name != "latent":
         raise ValueError("expected one upstream input named 'latent'")
+
     _set_shape(graph.input[0], [BATCH_SIZE, LATENT_CHANNELS, 1, LATENT_LENGTH])
 
     # Replace the rank-changing input pixel shuffle with a native 4D operator.
@@ -199,6 +203,7 @@ def optimize(model: onnx.ModelProto, output: Path) -> dict[str, Any]:
         rewritten_nodes.append(node)
         if node.name == "/Div":
             rewritten_nodes.append(depth_to_space)
+
     del graph.node[:]
     graph.node.extend(rewritten_nodes)
 
@@ -294,7 +299,7 @@ def optimize(model: onnx.ModelProto, output: Path) -> dict[str, Any]:
         ]
     )
 
-    # The edge-pad rewrite leaves its replaced Slice nodes in place; only unused initializers go.
+    # The edge-pad rewrite leaves its replaced Slice nodes in place, so only unused initializers go.
     removed_initializers = prune(model, nodes=False)["initializers"]
     del graph.value_info[:]
     model = onnx.shape_inference.infer_shapes(model, strict_mode=True, data_prop=True)
@@ -306,6 +311,7 @@ def optimize(model: onnx.ModelProto, output: Path) -> dict[str, Any]:
         if not tensor_type.HasField("shape"):
             continue
         activation_shapes[value_info.name] = [int(dimension.dim_value) for dimension in tensor_type.shape.dim]
+
     node_outputs = {name for node in model.graph.node for name in node.output if name}
     non_4d = {
         name: activation_shapes[name]
@@ -318,6 +324,7 @@ def optimize(model: onnx.ModelProto, output: Path) -> dict[str, Any]:
     output.parent.mkdir(parents=True, exist_ok=True)
     onnx.save(model, output.as_posix())
     final_counts = Counter(node.op_type for node in model.graph.node)
+
     return {
         "status": "passed",
         "source_profile": {
@@ -338,61 +345,4 @@ def optimize(model: onnx.ModelProto, output: Path) -> dict[str, Any]:
         "unused_initializers_removed": removed_initializers,
         "all_data_activations_rank4": True,
         "output": str(output),
-    }
-
-
-def validate_equivalence(source: Path, optimized: Path, reference_cases: list[Path]) -> dict[str, Any]:
-    """Compare source waveform bytes with flattened HWC-order output frames."""
-
-    import onnxruntime as ort
-
-    options = ort.SessionOptions()
-    options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-    source_session = ort.InferenceSession(source.as_posix(), options, providers=["CPUExecutionProvider"])
-    optimized_session = ort.InferenceSession(optimized.as_posix(), options, providers=["CPUExecutionProvider"])
-
-    comparisons: list[dict[str, Any]] = []
-    for case_path in reference_cases:
-        with np.load(case_path) as case:
-            latent = np.asarray(case["final_latent_natural"], dtype=np.float32)
-        natural_length = int(latent.shape[-1])
-        if natural_length > LATENT_LENGTH:
-            raise ValueError(f"{case_path.name} latent length {natural_length} exceeds {LATENT_LENGTH}")
-        latent = np.pad(
-            latent,
-            ((0, 0), (0, 0), (0, LATENT_LENGTH - natural_length)),
-        ).astype(np.float32)
-
-        source_waveform = source_session.run(None, {"latent": latent})[0]
-        frames = optimized_session.run(None, {"latent": latent[:, :, None, :]})[0]
-        flat_waveform = frames.transpose(0, 2, 3, 1).reshape(BATCH_SIZE, -1)
-        comparison = {
-            "case": case_path.stem,
-            "natural_latent_length": natural_length,
-            "source_output_shape": list(source_waveform.shape),
-            "optimized_output_shape": list(frames.shape),
-            **compare(source_waveform, flat_waveform),
-        }
-        comparison["passed"] = bool(
-            comparison["shape_equal"]
-            and comparison["finite"]
-            and comparison["max_absolute_error"] <= 3e-5
-            and comparison["relative_l2"] <= 1e-5
-            and comparison["cosine_similarity"] >= 0.999999999
-        )
-        comparisons.append(comparison)
-
-    if not all(comparison["passed"] for comparison in comparisons):
-        raise ValueError(f"vocoder equivalence validation failed: {comparisons}")
-    return {
-        "status": "passed",
-        "thresholds": {
-            "max_absolute_error": 3e-5,
-            "relative_l2": 1e-5,
-            "min_cosine_similarity": 0.999999999,
-        },
-        "comparisons": comparisons,
-        "max_absolute_error": max(comparison["max_absolute_error"] for comparison in comparisons),
-        "max_relative_l2": max(comparison["relative_l2"] for comparison in comparisons),
-        "min_cosine_similarity": min(comparison["cosine_similarity"] for comparison in comparisons),
     }

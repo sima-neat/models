@@ -7,57 +7,58 @@ accuracy:
   expected:
     w16a16:
       coco-2017-val:
-        coco_mask_map: 0.3958
-        coco_mask_ap50: 0.6086
-        coco_mask_ap75: 0.4256
-        coco_mask_ap_small: 0.2003
-        coco_mask_ap_medium: 0.4443
-        coco_mask_ap_large: 0.5639
-        coco_mask_ar1: 0.3216
-        coco_mask_ar10: 0.5191
-        coco_mask_ar100: 0.5619
-        coco_mask_ar_small: 0.3628
-        coco_mask_ar_medium: 0.6199
-        coco_mask_ar_large: 0.7392
-        coco_box_map: 0.4730
-        coco_box_ap50: 0.6409
+        coco_mask_map: 0.3886
+        coco_mask_ap50: 0.5984
+        coco_mask_ap75: 0.4166
+        coco_mask_ap_small: 0.1884
+        coco_mask_ap_medium: 0.4332
+        coco_mask_ap_large: 0.5625
+        coco_mask_ar1: 0.3067
+        coco_mask_ar10: 0.4833
+        coco_mask_ar100: 0.521
+        coco_mask_ar_small: 0.3043
+        coco_mask_ar_medium: 0.5781
+        coco_mask_ar_large: 0.6907
+        coco_box_map: 0.4601
+        coco_box_ap50: 0.6263
     w8a8:
       coco-2017-val:
-        coco_mask_map: 0.3764
-        coco_mask_ap50: 0.5840
-        coco_mask_ap75: 0.4034
-        coco_mask_ap_small: 0.1861
-        coco_mask_ap_medium: 0.4290
-        coco_mask_ap_large: 0.5475
-        coco_mask_ar1: 0.3128
-        coco_mask_ar10: 0.5094
-        coco_mask_ar100: 0.5527
-        coco_mask_ar_small: 0.3461
-        coco_mask_ar_medium: 0.6142
-        coco_mask_ar_large: 0.7287
-        coco_box_map: 0.4477
-        coco_box_ap50: 0.6202
+        coco_mask_map: 0.3719
+        coco_mask_ap50: 0.5774
+        coco_mask_ap75: 0.3984
+        coco_mask_ap_small: 0.1742
+        coco_mask_ap_medium: 0.4172
+        coco_mask_ap_large: 0.5458
+        coco_mask_ar1: 0.3003
+        coco_mask_ar10: 0.4769
+        coco_mask_ar100: 0.5162
+        coco_mask_ar_small: 0.3014
+        coco_mask_ar_medium: 0.5763
+        coco_mask_ar_large: 0.6814
+        coco_box_map: 0.4346
+        coco_box_ap50: 0.6055
     w8a16:
       coco-2017-val:
-        coco_mask_map: 0.3918
-        coco_mask_ap50: 0.6025
-        coco_mask_ap75: 0.4213
-        coco_mask_ap_small: 0.1983
-        coco_mask_ap_medium: 0.4399
-        coco_mask_ap_large: 0.5583
-        coco_mask_ar1: 0.3184
-        coco_mask_ar10: 0.5139
-        coco_mask_ar100: 0.5563
-        coco_mask_ar_small: 0.3592
-        coco_mask_ar_medium: 0.6137
-        coco_mask_ar_large: 0.7318
-        coco_box_map: 0.4683
-        coco_box_ap50: 0.6345
+        coco_mask_map: 0.3853
+        coco_mask_ap50: 0.5953
+        coco_mask_ap75: 0.4134
+        coco_mask_ap_small: 0.1853
+        coco_mask_ap_medium: 0.4299
+        coco_mask_ap_large: 0.5563
+        coco_mask_ar1: 0.305
+        coco_mask_ar10: 0.4817
+        coco_mask_ar100: 0.52
+        coco_mask_ar_small: 0.3076
+        coco_mask_ar_medium: 0.5802
+        coco_mask_ar_large: 0.6858
+        coco_box_map: 0.4548
+        coco_box_ap50: 0.6231
 performance:
-  run_tests: false
-  skip_reason: The w8a16 build has no published report to expect values from yet.
+  run_tests: true
   expected:
-    w16a16:
-      throughput_fps: 146.7
     w8a8:
-      throughput_fps: 20.5
+      throughput_fps: 554.7
+    w16a16:
+      throughput_fps: 146.0
+    w8a16:
+      throughput_fps: 155.2

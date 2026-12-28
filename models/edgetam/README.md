@@ -17,8 +17,9 @@ One 1024×1024×3 (height, width, channel) RGB frame with ImageNet normalization
 
 Preprocessing:
 
-1. Stretch to 1024×1024 with bicubic resampling.
-2. Divide by 255, subtract (0.485, 0.456, 0.406), and divide by (0.229, 0.224, 0.225).
+1. Stretch to 1024×1024.
+2. Divide by 255.
+3. Subtract (0.485, 0.456, 0.406) and divide by (0.229, 0.224, 0.225).
 
 ## Between the components
 
@@ -32,7 +33,7 @@ On each frame:
 6. Resize the mask bilinearly to 1024×1024. Threshold it at 0 on the prompted frame, else apply a sigmoid.
 7. Run `memory_encoder` on it and step 1's `image_embeddings`.
 
-**Prompt:** on the first frame, a click, a click and a background click, or a box's two corners. `point_coords` holds (x + 0.5)/512 − 1 and (y + 0.5)/512 − 1, for x and y in 1024×1024 pixels. `point_types` is one-hot over padding, background, foreground, box top-left, and box bottom-right. Unused slots, and all slots on later frames, are padding.
+**Prompt:** On the first frame, a foreground click or a box. Encode each coordinate, scaled to 1024×1024, as (x + 0.5)/512 − 1. `point_types` is one-hot over padding, background, foreground, box top-left and box bottom-right. All other slots are padding. For a mask, resize it bilinearly to 1024×1024, threshold it at 0.5, prompt with its bounding box, and pass it to `memory_encoder` in place of step 6.
 
 **Memory bank:** `memories` holds seven `memory_encoder` `memory` outputs: the prompted frame's, then the latest six, newest first. `object_pointers` holds sixteen chosen pointers in that order. `memory_mask` and `object_pointer_mask` are 1 for a filled slot, else 0.
 

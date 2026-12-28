@@ -1,37 +1,87 @@
 from __future__ import annotations
 
+import json
+import sys
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
 from model_registry.model_tests import measured_shortfalls
 
 
-def test_image_boxes_invert_the_letterbox_and_clip(accuracy_script: ModuleType) -> None:
-    gain, _, (left, top, _, _) = accuracy_script.letterbox_geometry(500, 375)
-    original = np.array([[10.0, 20.0, 110.0, 220.0], [-5.0, -1.0, 600.0, 400.0]])
-
-    mapped = accuracy_script.image_boxes(original * gain + [left, top, left, top], 500, 375)
-
-    np.testing.assert_allclose(mapped, [[10, 20, 110, 220], [0, 0, 500, 375]])
+def test_accuracy_meets_its_expected_values(accuracy: dict[str, Any], model_dir: Path, build_profile: str) -> None:
+    assert measured_shortfalls(model_dir, "accuracy", build_profile, accuracy) == []
+    assert accuracy["datasets"]["coco-2017-val"]["evaluated_samples"] == 5000
 
 
-def _board_outputs(accuracy: ModuleType) -> list[np.ndarray]:
-    outputs = [np.zeros(shape, np.float32) for shape in accuracy.OUTPUT_SHAPES]
-    for logits in outputs[3:6]:
-        logits[:] = -20.0
-    return outputs
+# Host checks for what the DevKit run cannot show: masks placed on the image, the queued loop matching infer(), the
+# baseline's stand-in for BoxDecode, and the standalone command a customer runs on one image.
+
+
+def decoded_for(frame: np.ndarray) -> list[np.ndarray]:
+    """Native boxes and masks that depend on the frame: as many as its first red value, inset by 2 and 4 pixels."""
+    height, width = frame.shape[:2]
+    count = int(frame[0, 0, 0])
+    boxes = np.array([[2, 4, width - 2, height - 4, count / 1024, 79]] * count, np.float32).reshape(count, 6)
+    masks = np.zeros((count, 160, 160), np.uint8)
+    masks[:, :, :80] = 255
+
+    return [boxes, masks]
 
 
 @pytest.fixture
-def accuracy_script(monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]) -> ModuleType:
+def inference(pyneat_runners: Callable, load_script: Callable[[str], ModuleType]) -> ModuleType:
+    """inference.py on the shared host runners, whose two outputs pass through Neat's segmentation decode."""
+    pytest.importorskip("cv2")
+    pyneat_runners(decoded_for)
+    sys.modules["pyneat"].decode_segmentation.side_effect = lambda outputs, clamp_to, strict: [
+        SimpleNamespace(boxes=outputs[0], masks=outputs[1])
+    ]
+    return load_script("inference")
+
+
+@pytest.fixture
+def accuracy_script(
+    inference: ModuleType, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> ModuleType:
     module = load_script("accuracy")
     # Uncompressed RLEs stand in for faster_coco_eval's compressed ones.
     monkeypatch.setattr(module.mask_util, "frPyObjects", lambda rles, height, width: rles)
+    # Threads stand in for the spawned mask processes, which cannot see the PyNeat stand-in.
+    monkeypatch.setattr(module, "ProcessPoolExecutor", lambda workers, mp_context: ThreadPoolExecutor(workers))
     return module
+
+
+@pytest.fixture
+def model_package_dir(tmp_path: Path) -> Path:
+    """An unzipped single-build download."""
+    package = tmp_path / "yolo26n_seg_w16a16"
+    package.mkdir()
+    (package / "yolo26n_seg_w16a16_mpk.tar.gz").touch()
+    return package
+
+
+@pytest.fixture
+def coco_images(tmp_path: Path) -> Callable[..., list[dict]]:
+    """Write one PNG per (height, width, first channel) to tmp_path/val2017 and return COCO records with IDs from 1."""
+    cv2 = pytest.importorskip("cv2")
+    image_dir = tmp_path / "val2017"
+    image_dir.mkdir()
+
+    def write(*shapes: tuple[int, int, int]) -> list[dict]:
+        records = []
+        for image_id, (height, width, value) in enumerate(shapes, start=1):
+            name = f"{image_id:012d}.png"
+            assert cv2.imwrite(str(image_dir / name), np.full((height, width, 3), [1, 2, value], np.uint8))
+            records.append({"id": image_id, "file_name": name, "width": width, "height": height})
+        return records
+
+    return write
 
 
 def _rle_image(rle: dict) -> np.ndarray:
@@ -41,114 +91,86 @@ def _rle_image(rle: dict) -> np.ndarray:
     return values.reshape(width, height).T
 
 
-def test_decode_selects_pairs_and_maps_boxes_like_ultralytics(accuracy_script: ModuleType) -> None:
-    outputs = _board_outputs(accuracy_script)
-    # Stride 16, row 3, column 5: the anchor centre is (5.5, 3.5) cells. Distances are left, top, right, bottom.
-    outputs[1][0, 3, 5] = [1, 2, 3, 4]
-    outputs[4][0, 3, 5, [2, 7]] = [3.0, 0.0]
-    categories = np.arange(80) + 1
+def test_restored_masks_undo_the_letterbox_inside_each_box(inference: ModuleType) -> None:
+    # A 1280x722 image fills 640x361 input pixels below 139 rows of padding, so one mask cell spans 8 image pixels.
+    width, height = 1280, 722
+    columns, rows = np.meshgrid(np.arange(160) + 0.5, np.arange(160) + 0.5)
+    # Half probability falls on image column 400 in the first mask and on image row 200 in the second.
+    ramps = np.stack([127.5 + 8 * (columns - 400 / 8), 127.5 + 8 * (rows - (200 / 2 + 139) / 4)])
+    ramps = np.concatenate([ramps, np.full((2, 160, 160), 255)]).clip(0, 255).astype(np.uint8)
+    boxes = np.array(
+        [[300, 100, 500, 110, 0.9, 0], [10, 150, 20, 250, 0.8, 0], [0, 0, width, height, 0.7, 0], [9, 5, 9, 8, 0.6, 0]],
+        np.float32,
+    )
 
-    results = accuracy_script.decode(outputs, 42, 640, 640, categories)
+    first, second, whole, empty = inference.Yolo26nSeg.restore_masks(boxes, ramps, width, height)
 
-    expected_box = [(5.5 - 1) * 16, (3.5 - 2) * 16, 4 * 16, 6 * 16]
-    assert [item["image_id"] for item in results] == [42, 42]
-    np.testing.assert_allclose([item["bbox"] for item in results], [expected_box, expected_box])
-    np.testing.assert_allclose([item["score"] for item in results], [1 / (1 + np.exp(-3.0)), 0.5])
-    assert [item["category_id"] for item in results] == [3, 8]
-
-
-def test_decode_keeps_at_most_the_top_300_pairs(accuracy_script: ModuleType) -> None:
-    outputs = _board_outputs(accuracy_script)
-    outputs[3][0, :5, :, 0] = 2.0
-
-    results = accuracy_script.decode(outputs, 1, 640, 640, np.arange(80) + 1)
-
-    assert len(results) == accuracy_script.TOP_K == 300
+    assert (first.shape, second.shape, empty.shape) == ((10, 200), (100, 10), (3, 0))
+    assert {mask.dtype for mask in (first, second, whole, empty)} == {np.dtype(bool)}
+    np.testing.assert_allclose(first.sum(axis=1), 100, atol=1)
+    assert first[:, -1].all() and not first[:, 0].any()
+    np.testing.assert_allclose(second.sum(axis=0), 50, atol=1)
+    assert whole.shape == (height, width) and whole.all()
 
 
-def _full_selection(accuracy: ModuleType, outputs: list[np.ndarray]) -> tuple[np.ndarray, ...]:
-    """Select with a sigmoid over every logit and two stable sorts, the straightforward form of the selection."""
-    distances = np.concatenate([output.reshape(-1, 4) for output in outputs[:3]])
-    scores = accuracy.sigmoid(np.concatenate([output.reshape(-1, 80) for output in outputs[3:6]]))
-    coefficients = np.concatenate([output.reshape(-1, 32) for output in outputs[6:9]])
-    anchors = np.argsort(-scores.max(axis=1), kind="stable")[:300]
-    pairs = scores[anchors].ravel()
-    order = np.argsort(-pairs, kind="stable")[:300]
-    order = order[pairs[order] > 0.001]
-    anchor, label = anchors[order // 80], order % 80
-    centres = accuracy.ANCHORS[anchor]
-    corners = np.hstack([centres - distances[anchor, :2], centres + distances[anchor, 2:]])
-    return corners * accuracy.ANCHOR_STRIDES[anchor], pairs[order], label, coefficients[anchor]
+def test_baseline_decodes_heads_as_the_native_decoder_does(inference: ModuleType) -> None:
+    pytest.importorskip("onnxruntime")
+    pytest.importorskip("faster_coco_eval")
+    from model_report import boxdecode, yolo_instance_baseline
+
+    heads = [np.zeros((1, channels, size, size), np.float32) for channels in (4, 80, 32) for size in (80, 40, 20)]
+    prototypes = np.zeros((1, 32, 160, 160), np.float32)
+    prototypes[0, 5] = 1.0
+    for logits in heads[3:6]:
+        logits[:] = -20.0
+    # Stride 16, row 15, column 20: distances of 1, 2, 3 and 4 cells around (20.5, 15.5) give (312, 216, 376, 312).
+    heads[1][0, :, 15, 20] = [1, 2, 3, 4]
+    # Both classes pass the threshold, and the cell keeps only the better one.
+    heads[4][0, [2, 7], 15, 20] = [3.0, 2.0]
+    heads[7][0, 5, 15, 20] = 1.0
+    selection = boxdecode.Selection(300, 0.001)
+
+    boxes, masks = yolo_instance_baseline.decode_yolo26_segmentation(
+        [*heads, prototypes], (8, 16, 32), selection, 640, 480
+    )
+
+    np.testing.assert_allclose(boxes, [[312, 136, 376, 232, 1 / (1 + np.exp(-3)), 2]], rtol=1e-6)
+    expected = np.zeros((1, 160, 160), np.uint8)
+    expected[0, 54:78, 78:94] = int(255 / (1 + np.exp(-1)))
+    np.testing.assert_array_equal(masks, expected, strict=True)
 
 
-@pytest.mark.parametrize("seed", range(4))
-def test_select_matches_the_full_sigmoid_selection(accuracy_script: ModuleType, seed: int) -> None:
-    rng = np.random.default_rng(seed)
-    outputs = [rng.uniform(0, 6, shape).astype(np.float32) for shape in accuracy_script.OUTPUT_SHAPES[:3]]
-    for shape in accuracy_script.OUTPUT_SHAPES[3:6]:
-        logits = rng.normal(-10, 3, shape)
-        hot = rng.random(shape[:-1]) < 0.03
-        logits[hot] += rng.uniform(3, 30, (hot.sum(), 80))
-        # INT8 steps make ties; logits above about 17 all score exactly 1.0 in float32.
-        outputs.append((np.round(logits / 0.15) * 0.15).astype(np.float32))
-    outputs += [rng.normal(0, 1, shape).astype(np.float32) for shape in accuracy_script.OUTPUT_SHAPES[6:]]
-
-    for actual, expected in zip(accuracy_script.select(outputs), _full_selection(accuracy_script, outputs)):
-        np.testing.assert_array_equal(actual, expected)
-
-
-def test_top_cuts_a_stable_descending_sort(accuracy_script: ModuleType) -> None:
-    rng = np.random.default_rng(0)
-    for size, count in [(0, 5), (4, 5), (5, 5), (1000, 300), (1000, 1)]:
-        values = rng.integers(0, 7, size).astype(np.float32)
-        np.testing.assert_array_equal(accuracy_script.top(values, count), np.argsort(-values, kind="stable")[:count])
-
-
-def test_logit_floor_cannot_reach_the_score_threshold(accuracy_script: ModuleType) -> None:
-    assert accuracy_script.sigmoid(np.float32(accuracy_script.LOGIT_FLOOR)) < accuracy_script.SCORE_THRESHOLD
-
-
-@pytest.mark.parametrize("output", [0, 4, 7, 9])
-@pytest.mark.parametrize("value", [np.nan, np.inf])
-def test_decode_rejects_non_finite_outputs(accuracy_script: ModuleType, output: int, value: float) -> None:
-    outputs = _board_outputs(accuracy_script)
-    outputs[output][0, 1, 2, 3] = value
-
-    with pytest.raises(ValueError, match="non-finite"):
-        accuracy_script.decode(outputs, 1, 640, 640, np.arange(80) + 1)
-
-
-def test_decode_rejects_another_output_layout(accuracy_script: ModuleType) -> None:
-    outputs = [output.transpose(0, 3, 1, 2) for output in _board_outputs(accuracy_script)]
-
-    with pytest.raises(ValueError, match="unexpected MPK outputs"):
-        accuracy_script.decode(outputs, 1, 640, 640, np.arange(80) + 1)
-
-
-def test_resize_sources_follow_torch_bilinear_without_corner_alignment(accuracy_script: ModuleType) -> None:
-    lower, upper, weight = accuracy_script.resize_sources(160, 640)
-
-    # Target pixel i samples source position (i + 0.5) / 4 - 0.5, clamped to the first and last pixel.
-    position = np.clip((np.arange(640) + 0.5) / 4 - 0.5, 0, 159)
-    np.testing.assert_allclose((1 - weight) * lower + weight * upper, position)
-    assert (upper - lower <= 1).all() and (upper[weight == 0] == lower[weight == 0]).all()
-    lower, upper, weight = accuracy_script.resize_sources(426, 333)
-    position = np.clip((np.arange(333) + 0.5) * 426 / 333 - 0.5, 0, 425)
-    np.testing.assert_allclose((1 - weight) * lower + weight * upper, position, atol=1e-4)
-
-
-def test_crop_bounds_round_and_wrap_like_slices_below_fifty_masks_and_use_exact_bounds_above(
-    accuracy_script: ModuleType,
+def test_cli_prints_detections_above_the_display_score(
+    inference: ModuleType,
+    model_package_dir: Path,
+    coco_images: Callable[..., list[dict]],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    boxes = np.array([[10.4, 10.6, 100.5, 639.7], [-0.6, -0.4, 700.0, 50.2]])
+    (record,) = coco_images((800, 1400, 3))
+    image = model_package_dir.parent / "val2017" / record["file_name"]
+    argv = ["--model-package-dir", str(model_package_dir), "--input", str(image)]
 
-    # Rounded slice ends: -0.6 rounds to -1, which a slice reads as 639.
-    np.testing.assert_array_equal(accuracy_script.crop_bounds(boxes), [[10, 11, 100, 640], [639, 0, 640, 50]])
-    many = np.repeat(boxes, 25, axis=0)
-    np.testing.assert_array_equal(accuracy_script.crop_bounds(many)[[0, -1]], [[11, 11, 101, 640], [0, 0, 640, 51]])
+    assert inference.main(argv) == 0
+    assert capsys.readouterr().out == ""
+
+    monkeypatch.setattr(inference, "DISPLAY_SCORE", 0.002)
+    assert inference.main(argv) == 0
+    # The left half of the image, columns 2 to 700, over rows 4 to 796.
+    assert capsys.readouterr().out == "class=79 score=0.003 box=[2.0, 4.0, 1398.0, 796.0] mask_pixels=552816\n" * 3
 
 
-@pytest.mark.parametrize(("rows", "columns"), [((2, 6), (3, 8)), ((3, 7), (2, 6)), ((0, 7), (0, 9)), ((3, 7), (6, 9))])
+@pytest.mark.parametrize("bad_limit", [0, -1])
+def test_constructor_rejects_invalid_frame_limits(
+    inference: ModuleType, model_package_dir: Path, bad_limit: int
+) -> None:
+    with pytest.raises(ValueError, match="max_frame_width"):
+        inference.Yolo26nSeg(model_package_dir, max_frame_width=bad_limit)
+    with pytest.raises(ValueError, match="max_frame_height"):
+        inference.Yolo26nSeg(model_package_dir, max_frame_height=bad_limit)
+
+
+@pytest.mark.parametrize(("rows", "columns"), [((2, 6), (3, 8)), ((3, 7), (6, 9))])
 def test_run_lengths_encode_column_major_with_background_first(
     accuracy_script: ModuleType, rows: tuple[int, int], columns: tuple[int, int]
 ) -> None:
@@ -163,15 +185,59 @@ def test_run_lengths_encode_column_major_with_background_first(
 
     assert sum(counts) == 63 and all(counts[1:])
     np.testing.assert_array_equal(_rle_image({"size": [7, 9], "counts": counts}), image)
+    assert accuracy_script.run_lengths(np.zeros((0, 0), bool), 0, 0, 7, 9) == [63]
 
 
-def test_a_positive_mask_over_the_whole_frame_sets_every_image_pixel(accuracy_script: ModuleType) -> None:
-    proto = np.ones((160, 160, 32), np.float32)
+def test_queued_coco_results_match_infer_and_score_images_without_detections(
+    inference: ModuleType,
+    accuracy_script: ModuleType,
+    coco_images: Callable[..., list[dict]],
+    model_package_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Mixed geometry, an image without detections, and one image past the queue depth.
+    records = coco_images((32, 48, 1), (40, 24, 0), (20, 30, 7), (64, 16, 2), (33, 47, 5))
+    (mpk,) = model_package_dir.glob("*_mpk.tar.gz")
+    categories = np.array([*range(1, 80), 90])
 
-    (rle,) = accuracy_script.instance_masks(proto, np.array([[0.0, 0.0, 640.0, 640.0]]), np.ones((1, 32)), 640, 427)
+    truth = MagicMock()
+    truth.getImgIds.return_value = [record["id"] for record in records]
+    truth.getCatIds.return_value = categories
+    truth.loadImgs.return_value = records
+    monkeypatch.setattr(accuracy_script, "VAL2017_IMAGES", len(records))
+    monkeypatch.setattr(accuracy_script, "COCO", lambda annotations: truth)
+    scored = {}
 
-    assert rle["counts"] == [0, 640 * 427]
+    def scorer(ground_truth, results, iou_type, print_function):
+        evaluator = MagicMock()
+        evaluator.params.maxDets = [1, 10, 100]
+        evaluator.stats_as_dict = dict.fromkeys(accuracy_script.METRICS[iou_type].values(), 0.5)
+        evaluator.evaluate.side_effect = lambda: scored.update({iou_type: evaluator.params.imgIds})
+        return evaluator
 
+    monkeypatch.setattr(accuracy_script, "COCOeval_faster", scorer)
+    argv = ["--mpk", f"model={mpk}", "--dataset", f"coco-2017-val={tmp_path}", "--output", str(tmp_path / "report")]
 
-def test_accuracy_meets_its_expected_values(accuracy: dict[str, Any], model_dir: Path, build_profile: str) -> None:
-    assert measured_shortfalls(model_dir, "accuracy", build_profile, accuracy) == []
+    assert accuracy_script.main(argv) == 0
+
+    # Image 2 has no detections, and both scorers still count it against recall.
+    assert scored == {"segm": [1, 2, 3, 4, 5], "bbox": [1, 2, 3, 4, 5]}
+    report = json.loads((tmp_path / "report" / "model-report.json").read_text())
+    assert report["datasets"]["coco-2017-val"]["evaluated_samples"] == 5
+
+    (results,) = truth.loadRes.call_args.args
+    rows = iter(results)
+    with inference.Yolo26nSeg(model_package_dir) as model:
+        for record in records:
+            image = accuracy_script.decode_image((tmp_path / "val2017" / record["file_name"]).read_bytes())
+            segmentations = model.infer(image)
+            for (x1, y1, x2, y2, score, _), mask in zip(segmentations.boxes, segmentations.masks, strict=True):
+                row = next(rows)
+                assert (row["image_id"], row["category_id"], row["score"]) == (record["id"], 90, score)
+                assert row["bbox"] == [x1, y1, x2 - x1, y2 - y1]
+                expected = np.zeros(image.shape[:2], bool)
+                expected[int(y1) : int(y2), int(x1) : int(x2)] = mask
+                assert expected.any()
+                np.testing.assert_array_equal(_rle_image(row["segmentation"]), expected)
+    assert next(rows, None) is None

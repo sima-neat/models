@@ -4,6 +4,7 @@ The layer order follows Tencent's GPL-3.0 YOLO-World and MMYOLO implementations.
 Keeping this adapter in PyTorch avoids MMCV's unrelated compiled training ops.
 Surgery fuses evaluation batch norms and exposes the six YOLOv8 decoder heads.
 """
+
 from __future__ import annotations
 
 import torch
@@ -30,8 +31,10 @@ class Weights:
         shape = self.state[prefix + ".weight"].shape
         if len(shape) != 4 or shape[2] != shape[3]:
             raise ValueError(f"unexpected convolution: {prefix} {shape}")
-        return self.load(nn.Conv2d(shape[1], shape[0], shape[2], stride, shape[2] // 2,
-                                   bias=prefix + ".bias" in self.state), prefix)
+
+        return self.load(
+            nn.Conv2d(shape[1], shape[0], shape[2], stride, shape[2] // 2, bias=prefix + ".bias" in self.state), prefix
+        )
 
     def batch_norm(self, prefix, channels):
         return self.load(nn.BatchNorm2d(channels, eps=0.001, momentum=0.03), prefix)
@@ -80,21 +83,29 @@ class Attention(nn.Module):
         self.bias = nn.Parameter(weights.take(prefix + ".bias"))
         self.num_heads = self.bias.numel()
         self.head_channels = self.guide_fc.out_features // self.num_heads
-        self.embed_conv = (Conv(weights, prefix + ".embed_conv", activate=False)
-                           if prefix + ".embed_conv.conv.weight" in weights.state else None)
+        self.embed_conv = (
+            Conv(weights, prefix + ".embed_conv", activate=False)
+            if prefix + ".embed_conv.conv.weight" in weights.state
+            else None
+        )
         self.project_conv = Conv(weights, prefix + ".project_conv", activate=False)
 
     def forward(self, x, guide_and_mask):
         guide, mask = guide_and_mask
         b, _, h, w = x.shape
+
         projected = self.guide_fc(guide).reshape(b, -1, self.num_heads, self.head_channels).permute(0, 2, 3, 1)
+
         image = self.embed_conv(x) if self.embed_conv is not None else x
         image = image.reshape(b, self.num_heads, self.head_channels, h * w)
+
         similarity = torch.matmul(image.transpose(-1, -2), projected)
         # For a nonempty binary mask, sigmoid(max_valid(z)) == max(sigmoid(z) * mask).
         weight = torch.sigmoid(similarity / self.head_channels**0.5 + self.bias[None, :, None, None])
         weight = (weight * mask[:, None, None, :]).amax(dim=-1).reshape(b, self.num_heads, h, w)
+
         output = self.project_conv(x).reshape(b, self.num_heads, -1, h, w)
+
         return (output * weight.unsqueeze(2)).reshape(b, -1, h, w)
 
 
@@ -104,10 +115,12 @@ class CSP(nn.Module):
         self.main_conv = Conv(weights, prefix + ".main_conv")
         self.final_conv = Conv(weights, prefix + ".final_conv")
         self.mid_channels = self.main_conv.conv.out_channels // 2
-        blocks = {name[len(prefix + ".blocks."):].split(".", 1)[0] for name in weights.state
-                  if name.startswith(prefix + ".blocks.")}
-        self.blocks = nn.ModuleList(Bottleneck(weights, prefix + f".blocks.{i}", shortcut)
-                                    for i in range(len(blocks)))
+        blocks = {
+            name[len(prefix + ".blocks.") :].split(".", 1)[0]
+            for name in weights.state
+            if name.startswith(prefix + ".blocks.")
+        }
+        self.blocks = nn.ModuleList(Bottleneck(weights, prefix + f".blocks.{i}", shortcut) for i in range(len(blocks)))
         self.attn_block = Attention(weights, prefix + ".attn_block") if attention else None
 
     def forward(self, x, guide=None):
@@ -115,6 +128,7 @@ class CSP(nn.Module):
         parts.extend(block(parts[-1]) for block in self.blocks)
         if self.attn_block is not None:
             parts.append(self.attn_block(parts[-1], guide))
+
         return self.final_conv(torch.cat(parts, 1))
 
 
@@ -129,6 +143,7 @@ class SPPF(nn.Module):
         x = self.conv1(x)
         a = self.poolings(x)
         b = self.poolings(a)
+
         return self.conv2(torch.cat((x, a, b, self.poolings(b)), 1))
 
 
@@ -148,6 +163,7 @@ class Backbone(nn.Module):
         x = self.stage1(self.stem(x))
         a = self.stage2(x)
         b = self.stage3(a)
+
         return a, b, self.stage4(b)
 
 
@@ -163,8 +179,10 @@ class Neck(nn.Module):
         a, b, c = features
         b = self.top_down_layers[0](torch.cat((self.upsample_layers[0](c), b), 1), guide)
         a = self.top_down_layers[1](torch.cat((self.upsample_layers[1](b), a), 1), guide)
+
         b = self.bottom_up_layers[0](torch.cat((self.downsample_layers[0](a), b), 1), guide)
         c = self.bottom_up_layers[1](torch.cat((self.downsample_layers[1](b), c), 1), guide)
+
         return a, b, c
 
 
@@ -174,10 +192,12 @@ class Detector(nn.Module):
         weights = Weights(state)
         self.image_model = Backbone(weights)
         self.neck = Neck(weights)
+
         self.reg_preds = nn.ModuleList()
         self.cls_preds = nn.ModuleList()
         self.logit_scales = nn.ParameterList()
         self.biases = nn.ParameterList()
+
         for i in range(3):
             prefix = "bbox_head.head_module"
             for name, target in (("reg_preds", self.reg_preds), ("cls_preds", self.cls_preds)):
@@ -187,8 +207,10 @@ class Detector(nn.Module):
                     bn = weights.batch_norm(prefix + f".cls_contrasts.{i}.norm", layers[-1].out_channels)
                     layers[-1] = torch.nn.utils.fusion.fuse_conv_bn_eval(layers[-1], bn)
                 target.append(nn.Sequential(*layers))
+
             self.logit_scales.append(nn.Parameter(weights.take(prefix + f".cls_contrasts.{i}.logit_scale")))
             self.biases.append(nn.Parameter(weights.take(prefix + f".cls_contrasts.{i}.bias")))
+
         weights.check_detector()
         self.requires_grad_(False)
         self.eval()
@@ -196,12 +218,15 @@ class Detector(nn.Module):
     def forward(self, images, text_embeddings, prompt_mask):
         features = self.neck(self.image_model(images), (text_embeddings, prompt_mask))
         text = F.normalize(text_embeddings, p=2, dim=-1).transpose(1, 2)
+
         boxes, probabilities = [], []
         for i, feature in enumerate(features):
             boxes.append(self.reg_preds[i](feature))
             image = self.cls_preds[i](feature)
             b, _, h, w = image.shape
+
             score = torch.matmul(image.flatten(2).transpose(1, 2), text).transpose(1, 2).reshape(b, -1, h, w)
             score = score * self.logit_scales[i].exp() + self.biases[i]
             probabilities.append(torch.sigmoid(score) * prompt_mask[:, :, None, None])
+
         return tuple(boxes + probabilities)

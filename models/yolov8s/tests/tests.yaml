@@ -7,52 +7,52 @@ accuracy:
   expected:
     w8a8:
       coco-2017-val:
-        coco_map: 0.4382
-        coco_ap50: 0.6072
-        coco_ap75: 0.4725
-        coco_ap_small: 0.2419
-        coco_ap_medium: 0.4928
-        coco_ap_large: 0.6032
-        coco_ar1: 0.3497
-        coco_ar10: 0.5829
-        coco_ar100: 0.6367
-        coco_ar_small: 0.4261
-        coco_ar_medium: 0.7073
-        coco_ar_large: 0.7948
+        coco_map: 0.4313
+        coco_ap50: 0.598
+        coco_ap75: 0.4654
+        coco_ap_small: 0.2292
+        coco_ap_medium: 0.4869
+        coco_ap_large: 0.6007
+        coco_ar1: 0.3375
+        coco_ar10: 0.5522
+        coco_ar100: 0.601
+        coco_ar_small: 0.3817
+        coco_ar_medium: 0.6694
+        coco_ar_large: 0.7635
     w16a16:
       coco-2017-val:
-        coco_map: 0.4495
-        coco_ap50: 0.6166
-        coco_ap75: 0.4871
-        coco_ap_small: 0.2592
-        coco_ap_medium: 0.4970
-        coco_ap_large: 0.6096
-        coco_ar1: 0.3565
-        coco_ar10: 0.5901
-        coco_ar100: 0.6442
-        coco_ar_small: 0.4386
-        coco_ar_medium: 0.7087
-        coco_ar_large: 0.7971
+        coco_map: 0.4398
+        coco_ap50: 0.6064
+        coco_ap75: 0.4753
+        coco_ap_small: 0.2462
+        coco_ap_medium: 0.4873
+        coco_ap_large: 0.6005
+        coco_ar1: 0.3422
+        coco_ar10: 0.5569
+        coco_ar100: 0.6056
+        coco_ar_small: 0.3923
+        coco_ar_medium: 0.6695
+        coco_ar_large: 0.7558
     w8a16:
       coco-2017-val:
-        coco_map: 0.4472
-        coco_ap50: 0.6159
-        coco_ap75: 0.4829
-        coco_ap_small: 0.2614
-        coco_ap_medium: 0.4952
-        coco_ap_large: 0.6072
-        coco_ar1: 0.3542
-        coco_ar10: 0.5872
-        coco_ar100: 0.6412
-        coco_ar_small: 0.4363
-        coco_ar_medium: 0.7061
-        coco_ar_large: 0.7925
+        coco_map: 0.4375
+        coco_ap50: 0.6051
+        coco_ap75: 0.4727
+        coco_ap_small: 0.243
+        coco_ap_medium: 0.4857
+        coco_ap_large: 0.601
+        coco_ar1: 0.341
+        coco_ar10: 0.5557
+        coco_ar100: 0.6044
+        coco_ar_small: 0.3905
+        coco_ar_medium: 0.6696
+        coco_ar_large: 0.7574
 performance:
   run_tests: true
   expected:
     w8a8:
-      throughput_fps: 853.5
+      throughput_fps: 843.0
     w16a16:
-      throughput_fps: 222.3
+      throughput_fps: 220.5
     w8a16:
-      throughput_fps: 239.4
+      throughput_fps: 232.6

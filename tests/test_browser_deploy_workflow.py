@@ -38,6 +38,7 @@ def test_manual_frontend_deployment_is_independent_and_gated():
     assert publish['s3_prefix'] == 'models'
     assert publish['cloudfront_paths'] == '/models /models/*'
     assert publish['delete_removed'] == 'false'
+    assert publish['artifact_pattern'] == 'model-browser-site-${{ inputs.environment }}'
     assert jobs['publish']['concurrency']['group'] == '${{ github.repository }}-model-browser-${{ inputs.environment }}'
 
 

@@ -1,4 +1,5 @@
-"""Checks of the conversion's source, its reference export interface, and the converted weights and reference."""
+"""Checks of the conversion's source, the export interface, the comparison with the upstream network, and the
+converted graph."""
 
 import json
 from collections.abc import Callable
@@ -20,15 +21,25 @@ def converter(load_script: Callable[[str], ModuleType]) -> ModuleType:
     return load_script("convert")
 
 
-def interface_fixture(converter: ModuleType, case: str) -> onnx.ModelProto:
+@pytest.fixture
+def convert_helpers(load_script: Callable[[str], ModuleType]) -> ModuleType:
+    return load_script("utils.convert_helpers")
+
+
+@pytest.fixture
+def surgery(load_script: Callable[[str], ModuleType]) -> ModuleType:
+    return load_script("surgery")
+
+
+def interface_fixture(surgery: ModuleType, case: str) -> onnx.ModelProto:
     """A graph with the declared interface, or one broken in the named way; each output is a constant."""
     helper = onnx.helper
-    shapes = {name: list(shape) for name, shape in converter.INTERFACE.items()}
+    shapes = {name: list(shape) for name, shape in surgery.INTERFACE.items()}
     names = list(shapes)
     if case == "names":
         names[2] = "last_hidden_state"
     elif case == "shape":
-        shapes["patch_embeddings"][1] = converter.PATCHES + 1
+        shapes["patch_embeddings"][1] = surgery.PATCHES + 1
     values = [
         helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape)
         for name, shape in zip(names, shapes.values())
@@ -48,24 +59,17 @@ def interface_fixture(converter: ModuleType, case: str) -> onnx.ModelProto:
     return helper.make_model(graph, opset_imports=[helper.make_opsetid("", OPSET + 1 if case == "opset" else OPSET)])
 
 
-def test_the_interface_is_the_one_surgery_exports(
-    converter: ModuleType, load_script: Callable[[str], ModuleType]
-) -> None:
-    surgery = load_script("surgery")
-
-    assert converter.INTERFACE == surgery.INTERFACE
-    assert (converter.HIDDEN_SIZE, converter.PATCHES) == (surgery.HIDDEN_SIZE, surgery.PATCHES)
-
-
 @pytest.mark.parametrize("case", ["valid", "opset", "names", "dtype", "shape"])
-def test_fixed_onnx_interface(tmp_path: Path, case: str, converter: ModuleType) -> None:
-    path = tmp_path / "reference.onnx"
-    onnx.save(interface_fixture(converter, case), path)
+def test_fixed_onnx_interface(tmp_path: Path, case: str, surgery: ModuleType) -> None:
+    path = tmp_path / "model.onnx"
+    onnx.save(interface_fixture(surgery, case), path)
+    inputs = {surgery.INPUT: surgery.INTERFACE[surgery.INPUT]}
+    outputs = {name: surgery.INTERFACE[name] for name in surgery.OUTPUTS}
     if case == "valid":
-        converter.validate_export(path)
+        surgery.validate_export(path, inputs, outputs)
     else:
         with pytest.raises(ValueError):
-            converter.validate_export(path)
+            surgery.validate_export(path, inputs, outputs)
 
 
 def test_source_must_be_the_hugging_face_file_set(converter: ModuleType) -> None:
@@ -77,7 +81,7 @@ def test_source_must_be_the_hugging_face_file_set(converter: ModuleType) -> None
 
 @pytest.mark.parametrize("case", ["valid", "architecture", "classifier", "features"])
 def test_config_must_name_the_architecture_without_a_classifier(
-    tmp_path: Path, case: str, converter: ModuleType
+    tmp_path: Path, case: str, converter: ModuleType, convert_helpers: ModuleType
 ) -> None:
     config = {"architecture": converter.ARCHITECTURE, "num_classes": 0, "num_features": converter.HIDDEN_SIZE}
     if case == "architecture":
@@ -88,52 +92,52 @@ def test_config_must_name_the_architecture_without_a_classifier(
         config["num_features"] = 2 * converter.HIDDEN_SIZE
     (tmp_path / "config.json").write_text(json.dumps(config))
     if case == "valid":
-        converter.validate_config(tmp_path)
+        convert_helpers.validate_config(tmp_path, converter.ARCHITECTURE, converter.HIDDEN_SIZE)
     else:
         with pytest.raises(ValueError, match="config.json declares"):
-            converter.validate_config(tmp_path)
+            convert_helpers.validate_config(tmp_path, converter.ARCHITECTURE, converter.HIDDEN_SIZE)
 
 
-@pytest.mark.parametrize("case", ["valid", "shape", "nan", "different"])
-def test_output_comparison_rejects_shape_nan_and_excess_error(case: str, converter: ModuleType) -> None:
-    expected = [np.ones(converter.INTERFACE[name], dtype=np.float32) for name in converter.OUTPUTS]
-    actual = [value + converter.TOLERANCE / 2 for value in expected]
-    if case == "shape":
-        actual[1] = actual[1][:, 1:]
-    elif case == "nan":
-        actual[0][0, 0] = np.nan
-    elif case == "different":
-        actual[1][0, 3, 7] += 10 * converter.TOLERANCE
-    if case == "valid":
-        converter.compare_outputs(expected, actual)
-    else:
-        with pytest.raises((ValueError, AssertionError)):
-            converter.compare_outputs(expected, actual)
-
-
-def test_converted_weights_are_the_timm_convnext_state_dict(
-    converted: Path, load_script: Callable[[str], ModuleType]
+@pytest.mark.parametrize("case", ["valid", "shape", "nan", "low cosine"])
+def test_output_comparison_rejects_shape_nan_and_a_low_cosine(
+    case: str, converter: ModuleType, convert_helpers: ModuleType
 ) -> None:
-    """The conversion stage's real output: a float32 state dict that surgery.py's network loads strictly."""
-    torch = pytest.importorskip("torch")
-    surgery = load_script("surgery")
-    weights = torch.load(converted, weights_only=True)
+    expected = np.random.default_rng(0).normal(size=converter.INTERFACE["class_embedding"])
+    actual, message = {
+        "valid": (2 * expected, None),
+        "shape": (expected[:, :1], "Unexpected shape"),
+        "nan": (np.full_like(expected, np.nan), "Non-finite"),
+        "low cosine": (expected + np.random.default_rng(1).normal(size=expected.shape), "cosine similarity"),
+    }[case]
+    if message is None:
+        assert convert_helpers.compare_outputs(
+            "class_embedding", expected, actual, interface=converter.INTERFACE, min_cosine=converter.MIN_COSINE
+        ) == pytest.approx(1.0)
+    else:
+        with pytest.raises(ValueError, match=message):
+            convert_helpers.compare_outputs(
+                "class_embedding", expected, actual, interface=converter.INTERFACE, min_cosine=converter.MIN_COSINE
+            )
 
-    assert all(value.dtype == torch.float32 for value in weights.values())
-    surgery.build_network().load_state_dict(weights, strict=True)
 
-
-def test_converted_reference_returns_finite_class_and_patch_embeddings(converted: Path, converter: ModuleType) -> None:
+def test_converted_graph_has_the_embedding_interface_and_tanh_gelus(converted: Path, surgery: ModuleType) -> None:
     import onnxruntime as ort
 
-    _, reference = converter.conversion_outputs(MODEL_DIR)
-    path = converted.with_name(reference)
-    converter.validate_export(path)
-    session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
-    image = np.random.default_rng(0).normal(size=converter.INTERFACE["pixel_values"]).astype(np.float32)
-    class_embedding, patch_embeddings = session.run(list(converter.OUTPUTS), {"pixel_values": image})
+    model = onnx.load(converted)
+    image = np.random.default_rng(0).normal(size=surgery.INTERFACE[surgery.INPUT]).astype(np.float32)
+
+    def shapes(values: list[onnx.ValueInfoProto]) -> dict[str, list[int]]:
+        return {value.name: [d.dim_value for d in value.type.tensor_type.shape.dim] for value in values}
+
+    session = ort.InferenceSession(str(converted), providers=["CPUExecutionProvider"])
+    class_embedding, patch_embeddings = session.run(list(surgery.OUTPUTS), {surgery.INPUT: image})
+
+    onnx.checker.check_model(model, full_check=True)
+    assert [(opset.domain, opset.version) for opset in model.opset_import] == [("", OPSET)]
+    assert shapes(model.graph.input) == {surgery.INPUT: surgery.INTERFACE[surgery.INPUT]}
+    assert list(shapes(model.graph.output).items()) == [(name, surgery.INTERFACE[name]) for name in surgery.OUTPUTS]
     assert np.isfinite(class_embedding).all() and np.isfinite(patch_embeddings).all()
-    # The reference keeps the exact GELU.
-    assert "Erf" in {node.op_type for node in onnx.load(path).graph.node}
+    # surgery.py writes each GELU in its tanh form, so the published graph has no Erf.
+    assert "Erf" not in {node.op_type for node in model.graph.node}
     # Different patches of a varied image get different embeddings.
     assert np.std(patch_embeddings[0], axis=0).mean() > 0

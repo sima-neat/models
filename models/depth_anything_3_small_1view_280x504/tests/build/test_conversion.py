@@ -1,4 +1,4 @@
-"""Conversion exports the original forward pass; compiler rewrites belong to surgery.py."""
+"""Conversion exports the original forward pass and publishes it as surgery.py rewrites it."""
 
 from pathlib import Path
 
@@ -7,7 +7,7 @@ import onnx
 import pytest
 from model_registry.dependencies import onnx_opset_version
 from model_registry.model import load_model
-from onnx import helper, numpy_helper
+from onnx import numpy_helper
 from onnx.reference import ReferenceEvaluator
 
 OPSET = onnx_opset_version()
@@ -48,17 +48,19 @@ def test_cartesian_product_export_preserves_pair_order(load_script, tmp_path):
     np.testing.assert_array_equal(actual, [[2, 4], [2, 8], [5, 4], [5, 8], [9, 4], [9, 8]])
 
 
-def test_conversion_exports_original_static_onnx(converted: Path, load_script):
-    assert converted.name == "model.onnx"
-    load_script("convert").validate_export(converted)
+def test_converted_graph_is_the_rewritten_static_onnx(converted: Path, load_script):
+    surgery = load_script("surgery")
     model = onnx.load(converted)
-    # The source retains upstream camera assignment, packed QKV and the learned two-channel projection.
-    assert sum(node.op_type == "ScatterND" for node in model.graph.node) == 1
-    assert (
-        sum(
-            node.op_type == "Transpose" and helper.get_attribute_value(node.attribute[0]) == [2, 0, 3, 1, 4]
-            for node in model.graph.node
-        )
-        == 12
-    )
-    assert sum(numpy_helper.to_array(value).shape == (2, 32, 1, 1) for value in model.graph.initializer) == 1
+
+    def shapes(values):
+        return {value.name: [d.dim_value for d in value.type.tensor_type.shape.dim] for value in values}
+
+    assert converted.name == "model.onnx"
+    surgery.validate_export(converted)
+    assert [(opset.domain, opset.version) for opset in model.opset_import] == [("", OPSET)]
+    assert shapes(model.graph.input) == surgery.INPUT_SHAPES
+    assert list(shapes(model.graph.output).items()) == list(surgery.OUTPUT_SHAPES.items())
+    # The rewrites replace upstream camera assignment, packed QKV and the learned two-channel projection.
+    assert not any(node.op_type == "ScatterND" for node in model.graph.node)
+    assert sum(node.op_type == "Split" for node in model.graph.node) == surgery.BLOCKS
+    assert not any(numpy_helper.to_array(value).shape == (2, 32, 1, 1) for value in model.graph.initializer)

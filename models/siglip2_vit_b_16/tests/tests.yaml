@@ -1,5 +1,3 @@
-# Historical gates from before the embedding-only graph and compiled-text
-# evaluation. Replace both stages with this revision's published CI results.
 conversion:
   run_tests: true
 compile:
@@ -9,25 +7,24 @@ accuracy:
   expected:
     w16a16:
       imagenet-2012-val:
-        top1_accuracy: 0.7770
-        top5_accuracy: 0.9541
+        top1_accuracy: 0.7846
+        top5_accuracy: 0.9577
     w8a16:
       imagenet-2012-val:
-        top1_accuracy: 0.7733
-        top5_accuracy: 0.9528
+        top1_accuracy: 0.7828
+        top5_accuracy: 0.9570
 performance:
   run_tests: true
-  # Historical manual measurements on bd3c4a3 packages, not registry benchmark runs.
   expected:
     w16a16:
       components:
         image_encoder:
-          throughput_fps: 115.6
+          throughput_fps: 116.1
         text_encoder:
-          throughput_fps: 261.4
+          throughput_fps: 263.8
     w8a16:
       components:
         image_encoder:
-          throughput_fps: 180.6
+          throughput_fps: 189.3
         text_encoder:
-          throughput_fps: 397.7
+          throughput_fps: 401.9

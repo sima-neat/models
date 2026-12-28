@@ -19,6 +19,7 @@ on:
       - "conftest.py"
       - "packaging/model-registry/**"
       - "tools/model_registry/**"
+      - "tools/model_utils/**"
       - "tools/model_report/**"
       - "tools/model_inputs/**"
       - "pyproject.toml"

@@ -16,7 +16,7 @@ for every image.
 
 | Input | Size | Holds |
 |---|---|---|
-| image | 224×224×3 (height, width, channel) | a normalized RGB image, for the image encoder |
+| `pixel_values` | 224×224×3 (height, width, channel) | a normalized RGB image, for the image encoder |
 | `token_embeds` | 1×77×512 | the prompt's token embeddings, for the text encoder |
 
 Image preprocessing:

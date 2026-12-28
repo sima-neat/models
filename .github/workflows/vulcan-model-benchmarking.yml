@@ -238,8 +238,7 @@ jobs:
       - name: Require the measured revision's board-stage tooling
         run: scripts/require_source_board_tooling.sh _source "${{ steps.settings.outputs.backend }}"
 
-      - name: Configure authenticated production registry reads
-        if: (inputs.environment != 'default' && inputs.environment || vars.VULCAN_ENV || 'staging') == 'production'
+      - name: Configure read-only benchmark registry access
         id: registry-reader-credentials
         uses: aws-actions/configure-aws-credentials@v6
         with:
@@ -248,6 +247,8 @@ jobs:
           role-session-name: models-benchmark-input-${{ github.run_id }}
           output-credentials: true
           output-env-credentials: false
+          inline-session-policy: >-
+            {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"execute-api:Invoke","Resource":"arn:aws:execute-api:${{ fromJSON(inputs.vulcan_config || toJSON(needs.resolve-vulcan-config.outputs)).aws_region }}:*:*/*/GET/v1/runs/*/artifacts/*"}]}
 
       # Only the build's receipts and file list are staged: the DevKit downloads its files by compile run.
       - name: Stage the current immutable compilation from the registry
@@ -256,7 +257,7 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ steps.registry-reader-credentials.outputs.aws-secret-access-key }}
           AWS_SESSION_TOKEN: ${{ steps.registry-reader-credentials.outputs.aws-session-token }}
           AWS_REGION: ${{ fromJSON(inputs.vulcan_config || toJSON(needs.resolve-vulcan-config.outputs)).aws_region }}
-          MODEL_REGISTRY_IAM_READ_API_URL: ${{ (inputs.environment != 'default' && inputs.environment || vars.VULCAN_ENV || 'staging') == 'production' && vars.VULCAN_ARTIFACT_REGISTRY_API_URL || '' }}
+          MODEL_REGISTRY_IAM_READ_API_URL: ${{ vars.VULCAN_ARTIFACT_REGISTRY_API_URL }}
           REGISTRY_API_URL: ${{ vars.VULCAN_ARTIFACT_REGISTRY_PUBLIC_READ_URL || vars.VULCAN_ARTIFACT_REGISTRY_API_URL }}
           SOURCE_BRANCH: ${{ steps.source.outputs.branch }}
           DEPLOYMENT_BRANCH: ${{ inputs.deployment_branch }}
@@ -389,16 +390,35 @@ jobs:
           echo "Verified DevKit platform $actual_platform."
           echo "BENCHMARK_RUNTIME=$runtime" >> "$GITHUB_ENV"
 
-      # The public registry serves each file by compile run with a fresh link, so the board needs no credentials.
+      - name: Configure read-only benchmark registry access
+        if: steps.stages.outputs.performance == 'true' || steps.stages.outputs.accuracy == 'true'
+        id: board-reader
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-region: ${{ fromJSON(needs.stage.outputs.vulcan_config).aws_region }}
+          role-to-assume: ${{ vars.VULCAN_ARTIFACT_REGISTRY_PUBLISHER_ROLE_ARN }}
+          role-session-name: models-board-${{ github.run_id }}
+          output-credentials: true
+          output-env-credentials: false
+          inline-session-policy: >-
+            {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"execute-api:Invoke","Resource":"arn:aws:execute-api:${{ fromJSON(needs.stage.outputs.vulcan_config).aws_region }}:*:*/*/GET/v1/runs/*/artifacts/*"}]}
+
       - name: Download the build files from the registry
         id: build
         if: steps.stages.outputs.performance == 'true' || steps.stages.outputs.accuracy == 'true'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ steps.board-reader.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.board-reader.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.board-reader.outputs.aws-session-token }}
+          AWS_REGION: ${{ fromJSON(needs.stage.outputs.vulcan_config).aws_region }}
+          MODEL_REGISTRY_IAM_READ_API_URL: ${{ vars.VULCAN_ARTIFACT_REGISTRY_API_URL }}
         run: >-
           "$REGISTRY_PYTHON" -m model_registry download-build _compiled --model "$MODEL_ID" --build-profile "$BUILD_PROFILE_ID"
 
       - name: Install trusted dataset tooling
-        # Both stages read the accuracy dataset: accuracy scores it, and performance benchmarks a sample of it.
-        if: env.BENCHMARK_RUNNER == 'pyneat' && (steps.stages.outputs.accuracy == 'true' || steps.stages.outputs.performance == 'true')
+        # Accuracy scores the accuracy dataset. Performance benchmarks a sample of it, except on a model that MoLE
+        # measures, whose performance reads its own datasets.
+        if: steps.stages.outputs.accuracy == 'true' || (env.BENCHMARK_RUNNER == 'pyneat' && steps.stages.outputs.performance == 'true')
         env:
           DATASET_REGISTRY_ENVIRONMENT: ${{ inputs.environment != 'default' && inputs.environment || vars.VULCAN_ENV || 'staging' }}
         run: |
@@ -406,7 +426,7 @@ jobs:
 
       - name: Configure dataset reader credentials
         id: dataset-credentials
-        if: env.BENCHMARK_RUNNER == 'pyneat' && (steps.stages.outputs.accuracy == 'true' || steps.stages.outputs.performance == 'true')
+        if: steps.stages.outputs.accuracy == 'true' || (env.BENCHMARK_RUNNER == 'pyneat' && steps.stages.outputs.performance == 'true')
         uses: aws-actions/configure-aws-credentials@v6
         with:
           aws-region: ${{ fromJSON(needs.stage.outputs.vulcan_config).dataset_aws_region }}
@@ -417,7 +437,7 @@ jobs:
 
       - name: Cache the accuracy dataset on NVMe
         id: dataset-cache
-        if: env.BENCHMARK_RUNNER == 'pyneat' && (steps.stages.outputs.accuracy == 'true' || steps.stages.outputs.performance == 'true')
+        if: steps.stages.outputs.accuracy == 'true' || (env.BENCHMARK_RUNNER == 'pyneat' && steps.stages.outputs.performance == 'true')
         env:
           AWS_ACCESS_KEY_ID: ${{ steps.dataset-credentials.outputs.aws-access-key-id }}
           AWS_SECRET_ACCESS_KEY: ${{ steps.dataset-credentials.outputs.aws-secret-access-key }}
@@ -447,7 +467,8 @@ jobs:
         id: performance
         if: >-
           ${{ !cancelled() && steps.build.outcome == 'success' && steps.core.outcome == 'success' &&
-          (steps.dataset-cache.outcome == 'success' || steps.mole.outcome == 'success') &&
+          (env.BENCHMARK_RUNNER == 'mole' && steps.mole.outcome == 'success' ||
+          env.BENCHMARK_RUNNER != 'mole' && steps.dataset-cache.outcome == 'success') &&
           steps.stages.outputs.performance == 'true' }}
         run: scripts/run_model_performance.sh "_source/models/$MODEL_ID" "$BUILD_PROFILE_ID" _compiled _performance
 
@@ -464,7 +485,8 @@ jobs:
         id: accuracy
         if: >-
           ${{ !cancelled() && steps.build.outcome == 'success' && steps.core.outcome == 'success' &&
-          steps.dataset-cache.outcome == 'success' && steps.stages.outputs.accuracy == 'true' }}
+          steps.dataset-cache.outcome == 'success' && (env.BENCHMARK_RUNNER != 'mole' || steps.mole.outcome == 'success') &&
+          steps.stages.outputs.accuracy == 'true' }}
         run: scripts/run_model_accuracy.sh "_source/models/$MODEL_ID" "$BUILD_PROFILE_ID" _compiled _accuracy
 
       - name: Test the accuracy report with the model's accuracy tests

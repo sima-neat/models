@@ -89,6 +89,8 @@ def registered_build(root: Path, model_id: str, profile_id: str, components: lis
 
 
 def performance_report(components: list[str], **changes: object) -> dict:
+    """A whole-model performance report; a model of several components also measures each one alone, at 100 and
+    200 inferences per second in order."""
     return {
         "schema": "sima.model-report", "schema_version": 1, "stage": "performance",
         "runtime": {"pyneat": "3.0.0", "build": {}}, "workload": "MPK default", "metrics": dict(PERFORMANCE_METRICS),
@@ -97,7 +99,9 @@ def performance_report(components: list[str], **changes: object) -> dict:
             "execution_plan": {},
             "mla_layer_stats": {"status": "not requested", "layers": []},
             "mla_stage_stats": {"status": "not requested", "stages": []},
-        } for component in components},
+            **({"metrics": {**PERFORMANCE_METRICS, "throughput_fps": 100.0 * index}, "workload": f"{component} alone",
+                "telemetry": {}} if len(components) > 1 else {}),
+        } for index, component in enumerate(components, 1)},
         **changes,
     }  # fmt: skip
 
@@ -110,6 +114,23 @@ def dataset_result(**changes: object) -> dict:
 
 
 IMAGENET = "imagenet-2012-val"
+
+
+def without_alone(report: dict, component: str, *fields: str) -> dict:
+    """The report without the given fields, by default all three, of the component measured alone."""
+    for field in fields or ("metrics", "workload", "telemetry"):
+        del report["components"][component][field]
+    return report
+
+
+def measured_alone(report: dict, component: str) -> dict:
+    report["components"][component].update(metrics=dict(PERFORMANCE_METRICS), workload="alone", telemetry={})
+    return report
+
+
+def alone_without(report: dict, component: str, metric: str) -> dict:
+    del report["components"][component]["metrics"][metric]
+    return report
 
 
 def accuracy_report(datasets: dict | None = None) -> dict:
@@ -202,6 +223,14 @@ def test_publication_requires_each_recorded_mpk_digest(tmp_path: Path, digest: s
          "is not valid under any of the given schemas"),
         ("rf_detr_nano", "w8a8_mixed_w16a16", "performance", performance_report(["decoder", "backbone"]),
          r"must describe the components \['backbone', 'decoder'\], in order"),
+        ("rf_detr_nano", "w8a8_mixed_w16a16", "performance", without_alone(performance_report(["backbone", "decoder"]),
+         "decoder"), r"each component must also be measured alone; missing \['decoder'\]"),
+        ("rf_detr_nano", "w8a8_mixed_w16a16", "performance", without_alone(performance_report(["backbone", "decoder"]),
+         "decoder", "telemetry"), "is not valid under any of the given schemas"),
+        ("rf_detr_nano", "w8a8_mixed_w16a16", "performance", alone_without(performance_report(["backbone", "decoder"]),
+         "decoder", "avg_power_watts"), "decoder: required performance metrics were not measured: avg_power_watts"),
+        ("resnet_50", "w8a8", "performance", measured_alone(performance_report(["model"]), "model"),
+         "a single-component model is measured only as the whole model"),
     ],
 )  # fmt: skip
 def test_check_report_holds_the_report_to_model_yaml(
@@ -230,6 +259,24 @@ def test_accuracy_scores_must_lie_in_their_units_range(metric: str, value: float
 
 def test_an_accuracy_score_in_its_units_range_passes() -> None:
     _check_metrics("report", "accuracy", {"coco_map": 0.5, "d1_all": 53.0, "epe": 2.5}, ["coco_map"])
+
+
+SPEECH_MODEL = "nemotron_3_5_asr_streaming_0_6b_320ms"
+
+
+def test_a_speech_performance_report_needs_rtfx_and_no_throughput(tmp_path: Path) -> None:
+    measured = {"rtfx": 8.2, "latency_avg_ms": 60.0, "encoder_latency_ms": 40.0, "avg_power_watts": 8.0}
+    write_json(tmp_path / REPORT_FILE, performance_report(["model"], metrics=measured))
+
+    check_report(tmp_path / REPORT_FILE, ROOT, SPEECH_MODEL, "w8a16", "performance")
+
+
+def test_a_speech_performance_report_without_rtfx_is_rejected(tmp_path: Path) -> None:
+    # What every other model must report does not make a speech report complete.
+    write_json(tmp_path / REPORT_FILE, performance_report(["model"]))
+
+    with pytest.raises(ValidationError, match="required performance metrics were not measured: rtfx"):
+        check_report(tmp_path / REPORT_FILE, ROOT, SPEECH_MODEL, "w8a16", "performance")
 
 
 def test_check_report_rejects_a_stage_the_profile_does_not_measure(tmp_path: Path) -> None:
@@ -315,13 +362,34 @@ def test_publish_report_publishes_one_whole_model_run_under_the_package_run(tmp_
     assert create["environment"]["properties"]["som_memory_gb"] == 16
     assert test_result["report_artifact_id"] and test_result["log_artifact_id"]
     measurements = next(body for _, path, body in calls if path.endswith("/measurements/batch"))["measurements"]
-    assert {item["name"]: item["value"] for item in measurements} == {
-        METRICS[name]["registry_name"]: value for name, value in PERFORMANCE_METRICS.items()
-    }
-    assert all(
-        item["measurement_key"].startswith(f"{fingerprint}-") and item["sample_count"] == 1 for item in measurements
-    )
+    subject = {"model_id": "rf_detr_nano", "build_profile_id": "w8a8_mixed_w16a16"}
+    # The whole model's measurements keep their keys and carry no component; each component's, measured alone,
+    # carries its component_id.
+    by_key = {item["measurement_key"]: item for item in measurements}
+    assert len(by_key) == len(measurements)
+    for name, value in PERFORMANCE_METRICS.items():
+        whole = by_key[f"{fingerprint}-{name}"]
+        assert (whole["name"], whole["value"], whole["dimensions"]) == (METRICS[name]["registry_name"], value, subject)
+        for component, rate in (("backbone", 100.0), ("decoder", 200.0)):
+            item = by_key[f"{fingerprint}-{component}-{name}"]
+            assert item["dimensions"] == {**subject, "component_id": component}
+            assert item["value"] == (rate if name == "throughput_fps" else value)
+    assert len(measurements) == 3 * len(PERFORMANCE_METRICS)
+    assert all(item["sample_count"] == 1 for item in measurements)
     assert paths[-1] == f"/v1/runs/{BENCHMARK_RUN}/finalize"
+
+
+def test_whole_model_publication_keeps_each_components_core_evidence(tmp_path: Path) -> None:
+    registered_build(tmp_path / "_compiled", "rf_detr_nano", "w8a8_mixed_w16a16", ["backbone", "decoder"])
+    output = tmp_path / "_performance"
+    for name in ("benchmark-report.json", "backbone-benchmark-report.json", "decoder-benchmark-report.json"):
+        write_json(output / name, {"fps": 1})
+
+    calls, _ = publish(tmp_path, "rf_detr_nano", "w8a8_mixed_w16a16", "performance",
+                       performance_report(["backbone", "decoder"]))
+
+    artifacts = {path.rsplit("/", 1)[1] for _, path, _ in calls if "/artifacts/" in path}
+    assert {"core-benchmark-report", "core-benchmark-report-backbone", "core-benchmark-report-decoder"} <= artifacts
 
 
 def test_publish_report_counts_each_evaluated_accuracy_sample(tmp_path: Path) -> None:

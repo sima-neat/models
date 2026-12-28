@@ -1,0 +1,64 @@
+conversion:
+  run_tests: true
+compile:
+  run_tests: true
+accuracy:
+  run_tests: true
+  expected:
+    w16a16:
+      coco-2017-val:
+        coco_mask_map: 0.4257
+        coco_mask_ap50: 0.6579
+        coco_mask_ap75: 0.4542
+        coco_mask_ap_small: 0.2412
+        coco_mask_ap_medium: 0.4799
+        coco_mask_ap_large: 0.5938
+        coco_mask_ar1: 0.3301
+        coco_mask_ar10: 0.5211
+        coco_mask_ar100: 0.5529
+        coco_mask_ar_small: 0.353
+        coco_mask_ar_medium: 0.6199
+        coco_mask_ar_large: 0.7133
+        coco_box_map: 0.5213
+        coco_box_ap50: 0.688
+    w8a8:
+      coco-2017-val:
+        coco_mask_map: 0.4167
+        coco_mask_ap50: 0.6465
+        coco_mask_ap75: 0.444
+        coco_mask_ap_small: 0.2288
+        coco_mask_ap_medium: 0.4773
+        coco_mask_ap_large: 0.5827
+        coco_mask_ar1: 0.3256
+        coco_mask_ar10: 0.5171
+        coco_mask_ar100: 0.5496
+        coco_mask_ar_small: 0.3518
+        coco_mask_ar_medium: 0.6174
+        coco_mask_ar_large: 0.7121
+        coco_box_map: 0.5076
+        coco_box_ap50: 0.6749
+    w8a16:
+      coco-2017-val:
+        coco_mask_map: 0.4247
+        coco_mask_ap50: 0.6559
+        coco_mask_ap75: 0.4535
+        coco_mask_ap_small: 0.2411
+        coco_mask_ap_medium: 0.4798
+        coco_mask_ap_large: 0.5904
+        coco_mask_ar1: 0.3293
+        coco_mask_ar10: 0.5197
+        coco_mask_ar100: 0.5514
+        coco_mask_ar_small: 0.3527
+        coco_mask_ar_medium: 0.6179
+        coco_mask_ar_large: 0.7112
+        coco_box_map: 0.5193
+        coco_box_ap50: 0.6858
+performance:
+  run_tests: true
+  expected:
+    w16a16:
+      throughput_fps: 25.8
+    w8a8:
+      throughput_fps: 103.2
+    w8a16:
+      throughput_fps: 45.9

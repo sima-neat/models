@@ -8,10 +8,10 @@ accuracy:
   expected:
     w8a16:
       nyu-depth-v2-default:
-        abs_rel: 0.079016
-        delta1: 0.930770
+        abs_rel: 0.0787
+        delta1: 0.9312
 performance:
   run_tests: true
   expected:
     w8a16:
-      throughput_fps: 81.53
+      throughput_fps: 81.5

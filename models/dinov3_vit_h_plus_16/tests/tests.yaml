@@ -2,6 +2,19 @@ conversion:
   run_tests: true
 compile:
   run_tests: true
+accuracy:
+  run_tests: true
+  expected:
+    w16a16:
+      imagenet-2012-val:
+        knn_top1_accuracy: 0.9464
+    w8a16:
+      imagenet-2012-val:
+        knn_top1_accuracy: 0.9472
 performance:
-  run_tests: false
-  skip_reason: CI does not benchmark on-demand builds, so no build has a published report to expect values from.
+  run_tests: true
+  expected:
+    w8a16:
+      throughput_fps: 36.2
+    w16a16:
+      throughput_fps: 13.9

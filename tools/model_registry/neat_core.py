@@ -17,9 +17,13 @@ from .errors import ValidationError
 
 PRODUCTION_ARTIFACTS = "https://artifacts.neat.sima.ai/core"
 ENVIRONMENTS = {
-    "production": "prod", "prod": "prod", "prd": "prod",
-    "staging": "stg", "stg": "stg",
-    "development": "dev", "dev": "dev",
+    "production": "prod",
+    "prod": "prod",
+    "prd": "prod",
+    "staging": "stg",
+    "stg": "stg",
+    "development": "dev",
+    "dev": "dev",
 }
 INSTALL_ENVIRONMENTS = {"prod": "production", "stg": "staging", "dev": "dev"}
 DEPENDENCY_PACKAGES = {"runner": "simaai-runner", "scheduler": "simaai-scheduler"}
@@ -56,7 +60,12 @@ def _shown(value: Any) -> str:
 
 
 def installed_mismatch(
-    status: Any, metadata: Any, branch: str, tag: str, environment: str, dependencies: Any,
+    status: Any,
+    metadata: Any,
+    branch: str,
+    tag: str,
+    environment: str,
+    dependencies: Any,
 ) -> str | None:
     """Name the first difference between the installed Core and the selected artifact, or None on a complete match.
 
@@ -70,15 +79,21 @@ def installed_mismatch(
     provenance = core.get("provenance") if isinstance(core.get("provenance"), dict) else {}
     channel, installed_tag, installed_environment, ref = (
         value.strip() if isinstance(value, str) else None
-        for value in (core.get("channel"), core.get("tag"), provenance.get("vulcanEnvironment"),
-                      provenance.get("vulcanRef"))
+        for value in (
+            core.get("channel"),
+            core.get("tag"),
+            provenance.get("vulcanEnvironment"),
+            provenance.get("vulcanRef"),
+        )
     )
     if core.get("channelAssumed") is True:
         # A release package records its ref and no commit, so `neat` reports an assumed channel and no tag. With no
         # tag to compare, the recorded ref must be the pinned channel and name the installed version.
         if not ref == branch == f"v{core.get('version')}":
-            return (f"installed Core {_shown(core.get('version'))} names no channel and tag, and its build record "
-                    f"names ref {_shown(ref)}, pinned {branch}")
+            return (
+                f"installed Core {_shown(core.get('version'))} names no channel and tag, and its build record "
+                f"names ref {_shown(ref)}, pinned {branch}"
+            )
     elif channel not in {branch, branch.replace("/", "-").replace(" ", "-")}:
         return f"installed Core channel is {_shown(channel)} and tag is {_shown(installed_tag)}, pinned {branch}"
     elif installed_tag != tag:
@@ -102,6 +117,10 @@ def installed_mismatch(
         installed_version = _component(status, component).get("version")
         if installed_version != version:
             return f"installed {package} is {_shown(installed_version)}, pinned {version}"
+    # Another repository's job can leave its own LLiMa on the board, and Core links to LLiMa's library.
+    llima_version = _component(status, "llima").get("version")
+    if f"sima-lmm-{llima_version}-Linux-core.deb" not in names:
+        return f"installed sima-lmm-core is {_shown(llima_version)}, which the pinned Core does not ship"
     return None
 
 
@@ -129,7 +148,11 @@ def _check_installed_core(selected_index: str, branch: str, tag: str, environmen
     """
     try:
         result = subprocess.run(
-            ["neat", "--json"], check=True, capture_output=True, text=True, timeout=STATUS_TIMEOUT_S,
+            ["neat", "--json"],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=STATUS_TIMEOUT_S,
         )
         status = json.loads(result.stdout)
     except subprocess.TimeoutExpired:
@@ -153,13 +176,21 @@ def _check_installed_core(selected_index: str, branch: str, tag: str, environmen
     return installed_mismatch(status, metadata, branch, tag, environment, dependencies)
 
 
+def _runs(command: list[str]) -> bool:
+    """Whether the command starts and exits with status 0."""
+    try:
+        return subprocess.run(command, check=False).returncode == 0
+    except OSError:
+        return False
+
+
 def ensure_neat_core(
     repository: Path,
     *,
     environment: str = "production",
     artifacts_base_url: str | None = None,
 ) -> None:
-    """Resolve one artifact, verify Core/Runner/Scheduler, install if needed, then report the runner."""
+    """Resolve one artifact, verify its packages and that Core imports, install if needed, then report."""
     normalized_environment = ENVIRONMENTS.get(environment)
     if normalized_environment is None:
         raise ValidationError(f"unknown Core artifact environment: {environment}")
@@ -187,17 +218,30 @@ def ensure_neat_core(
         reason = "no NEAT_ARTIFACTS_BASE_URL to compare the installed Core with"
     else:
         reason = _check_installed_core(f"{index}/{tag}", branch, tag, normalized_environment)
+    python = os.environ.get("PYNEAT_PYTHON", str(Path.home() / "pyneat/bin/python"))
+    import_core = [python, "-c", 'import pyneat; print("Core:", pyneat.__version__, pyneat.__file__)']
+    # Matching versions do not prove that Core loads.
+    if reason is None and not _runs(import_core):
+        reason = "the installed Core matches the pin, but pyneat cannot be imported"
     try:
         if reason is None:
             print(f"NEAT core already installed ({branch}/{tag}). Skipping install.", flush=True)
         else:
             print(f"Installing NEAT core ({branch}/{tag}): {reason}.", flush=True)
-            subprocess.run([
-                "sima-cli", "neat", "install", "--env", INSTALL_ENVIRONMENTS[normalized_environment],
-                "--type", "minimal", f"core@{branch}:{tag}",
-            ], check=True)
-        python = os.environ.get("PYNEAT_PYTHON", str(Path.home() / "pyneat/bin/python"))
-        subprocess.run([python, "-c", 'import pyneat; print("Core:", pyneat.__version__, pyneat.__file__)'], check=True)
+            subprocess.run(
+                [
+                    "sima-cli",
+                    "neat",
+                    "install",
+                    "--env",
+                    INSTALL_ENVIRONMENTS[normalized_environment],
+                    "--type",
+                    "minimal",
+                    f"core@{branch}:{tag}",
+                ],
+                check=True,
+            )
+            subprocess.run(import_core, check=True)
         subprocess.run(["dpkg-query", "-W", "*neat*", "simaai-*"], check=True)
     except (OSError, subprocess.SubprocessError) as exc:
         raise ValidationError(f"Neat Core benchmark setup failed: {exc}") from exc

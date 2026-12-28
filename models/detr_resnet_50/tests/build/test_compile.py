@@ -1,17 +1,20 @@
 from __future__ import annotations
 
+import copy
 import io
-import json
+import sys
 import tarfile
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
+from unittest.mock import MagicMock
 
 import numpy as np
 import onnx
 import onnx.reference
 import pytest
 from model_registry.dependencies import onnx_opset_version
+from model_utils.compile import audit_float32_single_mla_mpk
 from PIL import Image
 
 OPSET = onnx_opset_version()
@@ -102,7 +105,7 @@ def test_batch_norms_fold_into_the_convolution_without_changing_outputs(
     source = _batch_norm_graph()
     feeds = {"x": np.random.default_rng(1).standard_normal((1, 3, 8, 8), dtype=np.float32)}
 
-    folded = surgery._fold_frozen_batch_norms(onnx.ModelProto.FromString(source.SerializeToString()), 1)
+    folded = surgery.fold_frozen_batch_norms(onnx.ModelProto.FromString(source.SerializeToString()), 1)
 
     assert [node.op_type for node in folded.graph.node] == ["Conv", "Relu"]
     np.testing.assert_allclose(_run(folded, feeds)[0], _run(source, feeds)[0], rtol=1e-5, atol=1e-5)
@@ -111,9 +114,9 @@ def test_batch_norms_fold_into_the_convolution_without_changing_outputs(
 def test_batch_norm_folding_rejects_an_unexpected_count_or_shape(load_script: Callable[[str], ModuleType]) -> None:
     surgery = load_script("surgery")
     with pytest.raises(ValueError, match="expected 2 frozen batch norms, found 1"):
-        surgery._fold_frozen_batch_norms(_batch_norm_graph(), 2)
+        surgery.fold_frozen_batch_norms(_batch_norm_graph(), 2)
     with pytest.raises(ValueError, match="per-channel batch norm"):
-        surgery._fold_frozen_batch_norms(_batch_norm_graph(scale_shape=(1, 1, 1, 1)), 1)
+        surgery.fold_frozen_batch_norms(_batch_norm_graph(scale_shape=(1, 1, 1, 1)), 1)
 
 
 def _attention_graph(queries: int, keys: int, mask: np.ndarray | None = None) -> onnx.ModelProto:
@@ -172,7 +175,7 @@ def test_attention_rewrite_keeps_outputs_with_the_softmax_over_channels(
         "kv_in": rng.standard_normal((1, keys, 8), dtype=np.float32),
     }
 
-    rewritten = surgery._optimize_attention(onnx.ModelProto.FromString(source.SerializeToString()), 1)
+    rewritten = surgery.optimize_attention(onnx.ModelProto.FromString(source.SerializeToString()), 1)
 
     operations = [node.op_type for node in rewritten.graph.node]
     assert operations.count("Einsum") == 2 and "Conv" in operations and operations.count("MatMul") == 3
@@ -183,13 +186,13 @@ def test_attention_rewrite_keeps_outputs_with_the_softmax_over_channels(
 
 def test_only_an_all_zero_attention_mask_is_removed(load_script: Callable[[str], ModuleType]) -> None:
     surgery = load_script("surgery")
-    removed = surgery._remove_zero_masks(_attention_graph(3, 7, np.zeros((1, 1, 3, 7))), 1)
+    removed = surgery.remove_zero_masks(_attention_graph(3, 7, np.zeros((1, 1, 3, 7))), 1)
     assert "mask" not in {node.input[1] for node in removed.graph.node if node.op_type == "Add"}
 
     excluding = np.zeros((1, 1, 3, 7))
     excluding[..., -1] = -np.inf
     with pytest.raises(ValueError, match="excludes positions"):
-        surgery._remove_zero_masks(_attention_graph(3, 7, excluding), 1)
+        surgery.remove_zero_masks(_attention_graph(3, 7, excluding), 1)
 
 
 def test_surgery_requires_the_folded_interface(tmp_path: Path, load_script: Callable[[str], ModuleType]) -> None:
@@ -208,54 +211,6 @@ def test_surgery_requires_the_folded_interface(tmp_path: Path, load_script: Call
     onnx.save(_model(nodes, {surgery.INPUT: [1, 3, 800, 800]}, outputs, {}), source)
     with pytest.raises(ValueError, match="unexpected input interface"):
         surgery.prepare_model(source, tmp_path / "out")
-
-
-def _mpk_manifest(compile_module: ModuleType) -> dict:
-    return {
-        "input_nodes": [{"name": "input", "size": 1 * 3 * 640 * 640 * 4}],
-        "plugins": [
-            {"sequence": 0, "processor": "EV74", "config_params": {"kernel": "quantize"}},
-            {"sequence": 1, "processor": "MLA", "config_params": {}},
-            {
-                "sequence": 2,
-                "processor": "EV74",
-                "config_params": {"kernel": "pass_through"},
-                "output_nodes": [{"size": size} for size in compile_module.OUTPUT_BYTES],
-            },
-        ],
-    }
-
-
-def _write_mpk(path: Path, manifest: dict) -> None:
-    with tarfile.open(path, "w:gz") as stream:
-        for name, content in (("model.elf", b"elf"), ("model_mpk.json", json.dumps(manifest).encode())):
-            info = tarfile.TarInfo(name)
-            info.size = len(content)
-            stream.addfile(info, io.BytesIO(content))
-
-
-@pytest.mark.parametrize("case", ["valid", "reordered", "two_mla", "host"])
-def test_mpk_audit_requires_one_mla_segment_and_the_declared_interface(
-    tmp_path: Path, case: str, load_script: Callable[[str], ModuleType]
-) -> None:
-    compile_module = load_script("compile")
-    manifest = _mpk_manifest(compile_module)
-    plugins = manifest["plugins"]
-    if case == "reordered":
-        outputs = plugins[-1]["output_nodes"]
-        outputs[0], outputs[1] = outputs[1], outputs[0]
-    elif case == "two_mla":
-        plugins.insert(2, {"sequence": 1, "processor": "MLA", "config_params": {}})
-    elif case == "host":
-        plugins.insert(2, {"sequence": 1, "processor": "A65", "config_params": {}})
-    archive = tmp_path / "model_mpk.tar.gz"
-    _write_mpk(archive, manifest)
-
-    if case == "valid":
-        compile_module.audit_mpk(archive)
-    else:
-        with pytest.raises(RuntimeError):
-            compile_module.audit_mpk(archive)
 
 
 @pytest.mark.parametrize(
@@ -282,9 +237,9 @@ def test_compile_reads_the_declared_build_parameters(
 
 
 def test_bf16_regions_belong_to_a_w8a8_profile_marked_mixed(load_script: Callable[[str], ModuleType]) -> None:
-    recipe = load_script("compile")
-    assert recipe._bf16_regions("w8a8_mixed", {"precision": "w8a8", "bf16_regions": ["heads"]}) == ["heads"]
-    assert recipe._bf16_regions("w16a16", {"precision": "w16a16"}) == []
+    quantize = load_script("quantize")
+    assert quantize.bf16_regions("w8a8_mixed", {"precision": "w8a8", "bf16_regions": ["heads"]}) == ["heads"]
+    assert quantize.bf16_regions("w16a16", {"precision": "w16a16"}) == []
 
     for profile_id, parameters, error in [
         ("w8a8", {"precision": "w8a8", "bf16_regions": ["heads"]}, "mixed token"),
@@ -294,20 +249,27 @@ def test_bf16_regions_belong_to_a_w8a8_profile_marked_mixed(load_script: Callabl
         ("w8a8_mixed", {"precision": "w8a8", "bf16_regions": ["decoder"]}, "unknown BF16 regions"),
     ]:
         with pytest.raises(ValueError, match=error):
-            recipe._bf16_regions(profile_id, parameters)
+            quantize.bf16_regions(profile_id, parameters)
 
 
 @pytest.mark.parametrize(("precision", "calibrates"), [("w8a8", True), ("w16a16", False)])
 def test_quantization_calibrates_only_int8_activations(
     load_script: Callable[[str], ModuleType], precision: str, calibrates: bool
 ) -> None:
-    recipe = load_script("compile")
+    quantize = load_script("quantize")
+    defines = sys.modules["afe.apis.defines"]
+    if not isinstance(defines, MagicMock):
+        pytest.skip("afe is installed; this check reads its conftest stand-in")
 
-    recipe._quantization(precision, 2048 if calibrates else None)
+    quantize.quantization_config({"precision": precision, "calibration_bins": 2048})
 
-    arguments = recipe.QuantizationParams.call_args.kwargs
-    calibration = recipe.HistogramMSEMethod.return_value if calibrates else recipe.SkipCalibration.return_value
+    arguments = defines.QuantizationParams.call_args.kwargs
+    calibration = defines.HistogramMSEMethod.return_value if calibrates else defines.SkipCalibration.return_value
     assert arguments["calibration_method"] is calibration
+    if calibrates:
+        defines.HistogramMSEMethod.assert_called_once_with(2048)
+    with pytest.raises(ValueError, match="unsupported precision: w8a16"):
+        quantize.quantization_config({"precision": "w8a16"})
 
 
 def _heads_graph(extra_relu: bool = False) -> onnx.ModelProto:
@@ -353,7 +315,7 @@ def _heads_graph(extra_relu: bool = False) -> onnx.ModelProto:
 def test_box_sigmoid_is_cut_so_the_package_returns_the_box_logits(load_script: Callable[[str], ModuleType]) -> None:
     surgery = load_script("surgery")
     source = _heads_graph()
-    rewritten = surgery._cut_box_sigmoid(onnx.ModelProto.FromString(source.SerializeToString()))
+    rewritten = surgery.cut_box_sigmoid(onnx.ModelProto.FromString(source.SerializeToString()))
 
     assert [value.name for value in rewritten.graph.output] == ["logits", "box_logits"]
     assert "Sigmoid" not in {node.op_type for node in rewritten.graph.node}
@@ -371,23 +333,33 @@ def test_box_sigmoid_cut_rejects_logits_read_elsewhere(load_script: Callable[[st
     model.graph.node.append(onnx.helper.make_node("Relu", [sigmoid.input[0]], ["side"], name="side"))
     model.graph.output.append(onnx.helper.make_tensor_value_info("side", onnx.TensorProto.FLOAT, [1, 3, 4]))
     with pytest.raises(ValueError, match="box logits read outside"):
-        surgery._cut_box_sigmoid(model)
+        surgery.cut_box_sigmoid(model)
+
+
+def _mark(quantize: ModuleType, helpers: ModuleType, model: onnx.ModelProto, regions: list[str]) -> onnx.ModelProto:
+    """Mark the regions on a copy, as apply_mixed_precision does for a profile that declares them."""
+    marked = copy.deepcopy(model)
+    helpers.annotate_precision(marked, quantize.precision_marks(marked, regions))
+    onnx.checker.check_model(marked)
+    return marked
 
 
 def test_heads_annotation_marks_each_head_operation_bf16_and_keeps_the_outputs(
-    tmp_path: Path, load_script: Callable[[str], ModuleType]
+    load_script: Callable[[str], ModuleType],
 ) -> None:
     surgery = load_script("surgery")
-    rewritten = surgery._cut_box_sigmoid(_heads_graph())
-    graph = tmp_path / "rewritten.onnx"
-    onnx.save(rewritten, graph)
+    quantize = load_script("quantize")
+    helpers = load_script("utils.compile_helpers")
+    rewritten = surgery.cut_box_sigmoid(_heads_graph())
 
-    assert surgery.annotate_bf16_regions(graph, ["heads"]) == {"bfloat16": surgery.BF16_REGIONS["heads"], "int8": 0}
+    marks = quantize.precision_marks(rewritten, ["heads"])
+    assert list(marks.values()).count("bfloat16") == quantize.BF16_REGIONS["heads"]
+    assert "int8" not in marks.values()
 
-    annotated = onnx.load(graph)
+    annotated = _mark(quantize, helpers, rewritten, ["heads"])
     producers = {output: node for node in annotated.graph.node for output in node.output}
     marks = [node for node in annotated.graph.node if node.op_type == "AnnotatePrecision"]
-    assert len(marks) == surgery.BF16_REGIONS["heads"]
+    assert len(marks) == quantize.BF16_REGIONS["heads"]
     assert all(node.domain == "ai.sima" and node.attribute[0].s == b"bfloat16" for node in marks)
     assert {producers[node.input[0]].name for node in marks} == {
         node.name for node in rewritten.graph.node if node.op_type != "LayerNormalization"
@@ -396,12 +368,34 @@ def test_heads_annotation_marks_each_head_operation_bf16_and_keeps_the_outputs(
     assert ("ai.sima", 1) in {(opset.domain, opset.version) for opset in annotated.opset_import}
 
 
-def test_heads_annotation_rejects_an_unexpected_head(tmp_path: Path, load_script: Callable[[str], ModuleType]) -> None:
+def test_heads_annotation_rejects_an_unexpected_head(load_script: Callable[[str], ModuleType]) -> None:
     surgery = load_script("surgery")
-    graph = tmp_path / "rewritten.onnx"
-    onnx.save(surgery._cut_box_sigmoid(_heads_graph(extra_relu=True)), graph)
+    quantize = load_script("quantize")
+    rewritten = surgery.cut_box_sigmoid(_heads_graph(extra_relu=True))
     with pytest.raises(ValueError, match="expected 10 heads operations, found 11"):
-        surgery.annotate_bf16_regions(graph, ["heads"])
+        quantize.precision_marks(rewritten, ["heads"])
+
+
+@pytest.mark.parametrize("profile_id", ["w16a16", "w8a8_mixed"])
+def test_mixed_precision_marks_only_a_copy_for_a_profile_with_regions(
+    profile_id: str, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    surgery = load_script("surgery")
+    quantize = load_script("quantize")
+    model = surgery.cut_box_sigmoid(surgery.optimize_attention(_layer_graph(), 1))
+    monkeypatch.setattr(quantize, "BF16_REGIONS", LAYER_REGIONS)
+    original = model.SerializeToString()
+
+    marked = quantize.apply_mixed_precision(model, profile_id)
+
+    assert model.SerializeToString() == original
+    if profile_id == "w16a16":
+        assert marked is model
+        return
+    computing = {node.name for node in model.graph.node if node.op_type not in quantize.LAYOUT_OPS}
+    annotations = [node for node in marked.graph.node if node.op_type == "AnnotatePrecision"]
+    assert {node.name.removesuffix("/AnnotatePrecision") for node in annotations} >= computing
+    assert [output.name for output in marked.graph.output] == [output.name for output in model.graph.output]
 
 
 def _layer_graph() -> onnx.ModelProto:
@@ -473,18 +467,19 @@ def _layer_graph() -> onnx.ModelProto:
 LAYER_REGIONS = {"attention": 19, "residual": 5, "ffn": 5, "heads": 10}
 
 
-def _rewritten_layer(surgery: ModuleType, monkeypatch: pytest.MonkeyPatch) -> onnx.ModelProto:
-    monkeypatch.setattr(surgery, "BF16_REGIONS", LAYER_REGIONS)
-    return surgery._cut_box_sigmoid(surgery._optimize_attention(_layer_graph(), 1))
+def _rewritten_layer(surgery: ModuleType, quantize: ModuleType, monkeypatch: pytest.MonkeyPatch) -> onnx.ModelProto:
+    monkeypatch.setattr(quantize, "BF16_REGIONS", LAYER_REGIONS)
+    return surgery.cut_box_sigmoid(surgery.optimize_attention(_layer_graph(), 1))
 
 
 def test_attention_and_residual_marks_end_at_the_feed_forward_network(
     load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     surgery = load_script("surgery")
-    model = _rewritten_layer(surgery, monkeypatch)
+    quantize = load_script("quantize")
+    model = _rewritten_layer(surgery, quantize, monkeypatch)
 
-    marks = surgery.precision_marks(model, ["attention", "residual", "heads"])
+    marks = quantize.precision_marks(model, ["attention", "residual", "heads"])
 
     assert {name for name, precision in marks.items() if precision == "int8"} == {"fc1/MatMul"}
     kinds = {node.name: node.op_type for node in model.graph.node}
@@ -497,11 +492,12 @@ def test_whole_transformer_marks_every_computing_operation_bf16(
     load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     surgery = load_script("surgery")
-    model = _rewritten_layer(surgery, monkeypatch)
+    quantize = load_script("quantize")
+    model = _rewritten_layer(surgery, quantize, monkeypatch)
 
-    marks = surgery.precision_marks(model, ["attention", "residual", "ffn", "heads"])
+    marks = quantize.precision_marks(model, ["attention", "residual", "ffn", "heads"])
 
-    computing = {node.name for node in model.graph.node if node.op_type not in surgery.LAYOUT_OPS}
+    computing = {node.name for node in model.graph.node if node.op_type not in quantize.LAYOUT_OPS}
     assert computing <= set(marks)
     assert set(marks.values()) == {"bfloat16"}
 
@@ -510,12 +506,13 @@ def test_precision_marks_reject_an_unknown_region_or_count(
     load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     surgery = load_script("surgery")
-    model = _rewritten_layer(surgery, monkeypatch)
+    quantize = load_script("quantize")
+    model = _rewritten_layer(surgery, quantize, monkeypatch)
     with pytest.raises(ValueError, match="unknown BF16 regions"):
-        surgery.precision_marks(model, ["decoder"])
+        quantize.precision_marks(model, ["decoder"])
     monkeypatch.setitem(LAYER_REGIONS, "ffn", 4)
     with pytest.raises(ValueError, match="expected 4 ffn operations, found 5"):
-        surgery.precision_marks(model, ["ffn"])
+        quantize.precision_marks(model, ["ffn"])
 
 
 def test_bf16_check_requires_every_attention_softmax_and_head_split_and_merge(
@@ -523,14 +520,14 @@ def test_bf16_check_requires_every_attention_softmax_and_head_split_and_merge(
 ) -> None:
     from collections import Counter
 
-    recipe = load_script("compile")
-    recipe._require_bf16_regions(Counter(SoftmaxOp=17, SliceConcatOp=67, LayerNormOp=30), ["attention", "residual"])
-    recipe._require_bf16_regions(Counter(MatMulOp=4), ["heads"])
+    quantize = load_script("quantize")
+    quantize.require_mixed_precision(Counter(SoftmaxOp=17, SliceConcatOp=67, LayerNormOp=30), ["attention", "residual"])
+    quantize.require_mixed_precision(Counter(MatMulOp=4), ["heads"])
     # The head splits and merges stayed INT8: AFE requantizes every attention's Q, K, V and values.
     with pytest.raises(RuntimeError, match="expected BF16 attention operations"):
-        recipe._require_bf16_regions(Counter(SoftmaxOp=17), ["attention", "heads"])
+        quantize.require_mixed_precision(Counter(SoftmaxOp=17), ["attention", "heads"])
     with pytest.raises(RuntimeError, match="expected BF16 attention operations"):
-        recipe._require_bf16_regions(Counter(), ["heads"])
+        quantize.require_mixed_precision(Counter(), ["heads"])
 
 
 @pytest.mark.parametrize(
@@ -565,22 +562,78 @@ def test_only_int8_builds_calibrate_and_fp32_layer_norms_need_every_layer_norm_b
 
     recipe = load_script("compile")
     monkeypatch.setattr(recipe, "component_parameters", lambda model_dir, profile_id, component_id: parameters)
-    monkeypatch.setattr(recipe, "calibration_images", lambda dataset, count: np.zeros((count, 640, 640, 3), np.float32))
-    monkeypatch.setattr(recipe, "prepare_model", lambda source, output_dir: output_dir / "rewritten.onnx")
+    calibration = []
+    monkeypatch.setattr(
+        recipe,
+        "prepare_calibration_data",
+        lambda dataset, count: calibration.append(count) or "images",
+    )
+    # The compiler's data wrappers pass the {input name: batch} mapping through.
+    monkeypatch.setattr(recipe, "InputName", str)
+    monkeypatch.setattr(recipe, "DataGenerator", dict)
+    monkeypatch.setattr(recipe, "convert_data_generator_to_iterable", dict)
     annotated, checked = [], []
-    monkeypatch.setattr(recipe, "annotate_bf16_regions", lambda graph, regions: annotated.append(regions) or {})
+
+    def apply_mixed_precision(model: onnx.ModelProto, profile: str) -> onnx.ModelProto:
+        annotated.append(parameters["bf16_regions"])
+        return copy.deepcopy(model)
+
+    monkeypatch.setattr(recipe, "apply_mixed_precision", apply_mixed_precision)
     bf16 = Counter(LayerNormOp=30 - int8_layer_norms, SoftmaxOp=17)
-    monkeypatch.setattr(recipe, "_operation_counts", lambda quantized: (Counter(LayerNormOp=30, SoftmaxOp=17), bf16))
-    monkeypatch.setattr(recipe, "_require_bf16_regions", lambda counts, regions: checked.append(regions))
+    monkeypatch.setattr(recipe, "operation_counts", lambda quantized: (Counter(LayerNormOp=30, SoftmaxOp=17), bf16))
+    monkeypatch.setattr(recipe, "require_mixed_precision", lambda counts, regions: checked.append(regions))
+    source = tmp_path / "model.onnx"
+    onnx.save(_heads_graph(), source)
+    source_bytes = source.read_bytes()
 
     with pytest.raises(RuntimeError, match="expected one MPK"):
-        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "out", profile_id, tmp_path / "coco.tgz")
+        recipe.compile_model(source, tmp_path / "out", profile_id, tmp_path / "coco.tgz")
 
     int8 = parameters["precision"] == "w8a8"
     quantize = recipe.load_model.return_value.quantize
     data = quantize.call_args.kwargs["calibration_data"]
-    assert (data is recipe.convert_data_generator_to_iterable.return_value) is int8
+    assert data == ({"input": "images"} if int8 else None)
+    assert calibration == ([2] if int8 else [])
+    assert quantize.call_args.kwargs["model_name"] == f"detr_resnet_50_{profile_id}"
     regions = parameters.get("bf16_regions")
     assert annotated == checked == ([regions] if regions else [])
+    # A mixed profile compiles a marked copy; the converted graph stays as published.
+    assert source.read_bytes() == source_bytes
+    imported = Path(recipe.onnx_source.call_args.args[0])
+    assert (imported == source) is not bool(regions)
+    assert recipe.onnx_source.call_args.kwargs == {
+        "shape_dict": {"input": (1, 3, 640, 640)},
+        "layout": "NCHW",
+        "flexible_batch_size": True,
+    }
     compile_options = quantize.return_value.compile.call_args.kwargs
     assert compile_options["layer_norm_use_fp32_intermediates"] is fp32_layer_norms
+    assert set(compile_options) == {"output_path", "log_level", "layer_norm_use_fp32_intermediates"}
+
+
+def test_compile_rejects_undeclared_regions_before_reading_data(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    recipe = load_script("compile")
+    parameters = {"precision": "w8a8", "calibration_bins": 2048, "calibration_samples": 2, "bf16_regions": ["decoder"]}
+    monkeypatch.setattr(recipe, "component_parameters", lambda model_dir, profile_id, component_id: parameters)
+    read = []
+    monkeypatch.setattr(recipe, "prepare_calibration_data", lambda *arguments: read.append(arguments))
+
+    with pytest.raises(ValueError, match="unknown BF16 regions"):
+        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "out", "w8a8_mixed", tmp_path / "coco.tgz")
+
+    assert read == []
+    assert not (tmp_path / "out").exists()
+
+
+def test_compiled_build_holds_one_audited_mpk(
+    compiled: Path, model_dir: Path, build_profile: str, load_script: Callable[[str], ModuleType]
+) -> None:
+    archives = sorted((compiled / "model").glob("*_mpk.tar.gz"))
+
+    assert [archive.name for archive in archives] == [f"{model_dir.name}_{build_profile}_mpk.tar.gz"]
+    surgery = load_script("surgery")
+    audit_float32_single_mla_mpk(
+        archives[0], {surgery.INPUT: surgery.INPUT_SHAPE}, [surgery.OUTPUT_SHAPES[name] for name in surgery.OUTPUTS]
+    )

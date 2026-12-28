@@ -102,11 +102,13 @@ Before enabling the request on a branch that CI compiles:
    evidence and explain why recipe improvements are insufficient. For on-demand,
    provide observed durations and interruption evidence; a canceled GitHub job
    alone does not establish Spot reclamation.
-2. Open a PR against the shared
-   [Vulcan approval catalog](https://github.com/sima-neat/vulcan/blob/develop/config/model-runner-approvals.json).
-   Give exact model folder IDs, an owner, reason, evidence links, expected build
-   frequency, the requested class/market, and the cost tradeoff. Measure size
-   upgrades separately instead of assuming a larger runner is cheaper overall.
+2. Open a PR against the shared Vulcan approval catalog,
+   `config/model-runner-approvals.json` in the Vulcan repository. That
+   repository is not public. If you cannot open it, give the details below to a
+   maintainer and ask them to open the PR. Give exact model folder IDs, an
+   owner, reason, evidence links, expected build frequency, the requested
+   class/market, and the cost tradeoff. Measure size upgrades separately instead
+   of assuming a larger runner is cheaper overall.
 3. Have the infrastructure owner review and deploy the grant. A model PR cannot
    approve itself. Existing size grants do not permit on-demand; an on-demand
    grant needs published policy v3 with `allow_on_demand: true`. Ask the owner
@@ -147,8 +149,7 @@ publishes it to both admission and provisioning. For size-only access, the grant
 sets `maximum_runner_class` high enough for the request. For on-demand it must
 also explicitly allow the market, including when the maximum class is `default`.
 The owner handles any required policy-version migration; existing size-only
-grants must not silently acquire on-demand permission. Infrastructure details
-belong in [Vulcan's approval documentation](https://github.com/sima-neat/vulcan/blob/develop/docs/model-runner-approvals.md).
+grants must not silently acquire on-demand permission.
 
 The grant identity is `sima-neat/models:<model_id>`, where `model_id` is the exact
 folder name, without `models/`. It covers every current and future profile and
@@ -174,7 +175,8 @@ access or read the deployed approvals, and neither do the pull request checks.
 After a push, CI checks each request against the deployed approvals before it
 starts a compile, and Vulcan checks it again before it launches a runner.
 
-A push compiles each build whose compile fingerprint has no published result.
+A push compiles each build whose compile fingerprint has no published result,
+for the [models the push builds](contributing.md#which-models-a-push-builds).
 To select a build yourself, run **Vulcan Model Orchestrator** with the model ID
 and profile ID. For example, from this repository with GitHub CLI access:
 
@@ -213,7 +215,7 @@ prove that a runner started or that compilation succeeded.
 | Unsupported schema or malformed grant | Ask the infrastructure owner to check reader compatibility and policy publication. Do not bypass admission. |
 | Job waits for a runner | Check that the deployed scaler supports the requested market label and that pool capacity is available. |
 | Runner market mismatch | Stop and investigate runner registration versus EC2 lifecycle; the job fails before recording identity. |
-| No new compile job | Check fingerprint reuse and `build-on-demand`; an approval never forces a rebuild. |
+| No new compile job | Check fingerprint reuse, `build-on-demand`, and whether the push builds the model. An approval never forces a rebuild. |
 
 There is no silent downgrade. On-demand avoids Spot reclamation but not
 cancellation, compiler errors, workflow timeouts, or Vulcan cleanup. The job timeout

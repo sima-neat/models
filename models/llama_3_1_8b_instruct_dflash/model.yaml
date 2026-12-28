@@ -20,6 +20,7 @@ license:
 upstream:
   repository: https://huggingface.co/simaai/Llama-3.1-8B-Instruct-GPTQ-Safetensors
   revision: 0d200c7702b5197600c94a58895642c19c870d84
+  paper_url: https://arxiv.org/abs/2407.21783
   derived_from: https://huggingface.co/meta-llama/Llama-3.1-8B-Instruct
 compilation:
   format: huggingface

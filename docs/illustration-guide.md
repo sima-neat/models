@@ -36,7 +36,7 @@ or a defect needs the relevant parts.
 ## Shared rules
 
 - Build broad facets from horizontal, vertical and repeated 45-degree diagonals,
-  inspired by the supplied SiMa.ai references. Allow circles, arcs and small
+  as in the [reference heroes](#reference-heroes). Allow circles, arcs and small
   curves where anatomy or mechanical function needs them.
 - Use expressive eyes and a contrasting mouth where faces matter.
 - Use a muted natural skin tone for each person's face, ears, neck, hands and
@@ -57,7 +57,7 @@ or a defect needs the relevant parts.
 Use these ten brand colors for objects, clothing, backgrounds and annotations.
 Exposed human skin has the narrow exception below; do not add other colors,
 shades or tints.
-Background/text combinations follow the supplied brand table; prefer black on
+Background/text combinations follow the table below; prefer black on
 a neutral background for small copy. These are brand pairings, not a blanket
 accessibility claim.
 
@@ -197,7 +197,8 @@ Export model heroes as regular, metadata-stripped 1200×480 PNGs no larger than
 compilation or benchmark fingerprints.
 
 Normalize opaque artwork and lettering to the palette after the final resize,
-without dithering. From the repository root:
+without dithering. These commands need ImageMagick. In ImageMagick 7, write
+`magick` in place of `convert`. From the repository root:
 
 ```sh
 convert docs/assets/illustration-guide/palette.svg -alpha off /tmp/hero-palette.png

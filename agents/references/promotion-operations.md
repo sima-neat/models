@@ -32,7 +32,7 @@ environment. It does not compile, copy files, or change the candidate's source p
 | `prepare` | selected Vulcan environment | publisher | builds or restores the request plan, creates the request issue |
 | `request` | selected Vulcan environment | publisher | submits, inspects, or cancels the request, then updates the issue |
 | `approve` | `<environment>-promote-<target_branch>` | promotion | approves, rejects, or withdraws after a reviewer approves the gate |
-| `report` | selected Vulcan environment | publisher | reads the final state, refreshes benchmark references, notifies |
+| `report` | selected Vulcan environment | develop publisher, or publisher while its variable is unset | reads the final state, refreshes benchmark references, notifies |
 
 The `operation` input decides which job changes the request:
 
@@ -54,6 +54,7 @@ Each value lives in GitHub settings, so this repository cannot check it.
 | `VULCAN_ARTIFACT_REGISTRY_API_URL` | variable of the `staging` or `production` environment. The signed writer origin. |
 | `VULCAN_ARTIFACT_REGISTRY_PUBLIC_READ_URL` | variable of the same environment. The public catalog reader. |
 | `VULCAN_ARTIFACT_REGISTRY_PUBLISHER_ROLE_ARN` | variable of the same environment. The publisher role. |
+| `VULCAN_ARTIFACT_REGISTRY_DEVELOP_PUBLISHER_ROLE_ARN` | variable of the same environment. The role that may update the `develop` catalog, for the `report` job's benchmark refresh. |
 | `VULCAN_ARTIFACT_REGISTRY_PROMOTION_ROLE_ARN` | variable of the `<environment>-promote-<target_branch>` environment. The promotion role for that target. |
 | `SLACK_VULCAN_EVENT_CHANNEL_ID` | variable visible to the selected environment. The channel other Vulcan notifications use. |
 | `SLACK_BOT_TOKEN` | secret visible to the `request` and `report` jobs. |
@@ -87,7 +88,9 @@ this repository enforces or checks.
    The `approve` job uses it to inspect, approve, reject, and withdraw. Its OIDC trust is
    scoped to that environment.
 4. Set `VULCAN_ARTIFACT_REGISTRY_PROMOTION_ROLE_ARN` in the new environment to that role.
-   Leave the publisher role and both URLs in the `staging` or `production` environment.
+   Leave the publisher role, the develop publisher role
+   (`VULCAN_ARTIFACT_REGISTRY_DEVELOP_PUBLISHER_ROLE_ARN`), and both URLs in the `staging` or
+   `production` environment.
 5. Protect `develop`, and review every change to the workflow and its tooling.
 6. Keep `model-promotion.yml` and `model-main-catalog.yml` on the default branch, `main`,
    with the same inputs as on `develop`. GitHub lists a manual trigger only from the
@@ -233,10 +236,19 @@ Dispatch **Promote model** from `develop` with the operation, the existing
 
 ### When a promoted profile leaves `model.yaml`
 
-When a change comments out or removes a profile that has a promoted build, `withdraw` each
-of its promotions, on `develop` and on `main`, with that promotion's environment and
-`target_branch`. Do it before the customer portal is deployed, because the customer view
-lists `main`'s promoted builds and nothing else takes this one out:
+A promotion belongs to a profile that `model.yaml` declares, of a model that sets
+`build-on-demand: true`. When a change comments out or removes such a profile, or makes
+its model build automatically, `withdraw` each of its promotions, on `develop` and on
+`main`, with that promotion's environment and `target_branch`.
+
+- For a model that becomes automatic, withdraw before the commit reaches the branch. The
+  registry rejects a branch's whole catalog while the branch promotes a build of a model
+  without the flag (the comment in `find_main_merge_blockers`).
+- For a profile that leaves `model.yaml`, withdraw before the merge into `main`, because the
+  customer view lists `main`'s promoted builds and the merge's run deploys it.
+  `check-main-merge` blocks the merge until then.
+
+Nothing else takes a promoted build out of a catalog:
 
 - The repository never writes or removes an approval. A catalog snapshot carries no
   `approved_deployments` or `branch_deployments` of its own (`SERVER_OWNED_SELECTIONS` in
@@ -248,7 +260,8 @@ lists `main`'s promoted builds and nothing else takes this one out:
   (`deploymentCatalog` in `artifact-browser/branch-builds.js`).
 
 `check-main-merge` fails a pull request into `main` while `develop`'s or `main`'s catalog
-still promotes such a profile, and names the branch to withdraw on
+still promotes a profile the merge result no longer builds on demand, and names the branch
+to withdraw on
 ([the merge check for main](ci-flow.md#the-merge-check-for-main)). Nothing checks a merge
 into `develop`.
 

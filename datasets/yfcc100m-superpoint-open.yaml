@@ -1,0 +1,6 @@
+# What every model evaluating its accuracy on the YFCC100M pairs with SuperPoint Open keypoints must report, by task.
+# The name adds the detector to YFCC100M's: yfcc100m-keypoints holds the same pairs as "YFCC100M", and the model
+# browser labels results by name, so two datasets of one name would be indistinguishable.
+name: YFCC100M (SuperPoint Open keypoints)
+required_metrics:
+  feature_matching: [pose_auc_5, pose_auc_10, pose_auc_20]

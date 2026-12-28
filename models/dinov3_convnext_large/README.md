@@ -17,7 +17,7 @@ One 224×224×3 (height, width, channel) RGB image, normalized with the ImageNet
 
 Preprocessing:
 
-1. Resize straight to 224×224 with an antialiased bilinear filter, without cropping or keeping the aspect ratio.
+1. Resize straight to 224×224 with bilinear resampling, without cropping or keeping the aspect ratio.
 2. Divide by 255.
 3. Subtract the mean (0.485, 0.456, 0.406).
 4. Divide by the standard deviation (0.229, 0.224, 0.225).
@@ -27,12 +27,12 @@ Preprocessing:
 | Output | Size | Holds |
 |---|---|---|
 | `class_embedding` | 1,536 values | the whole image |
-| `patch_embeddings` | 49 rows of 1,536 values | one 32×32-pixel patch per row |
+| `patch_embeddings` | 49 rows of 1,536 values | one location of the 7×7 feature map per row, 32 pixels apart |
 
 Postprocessing:
 
 1. To compare two images, divide each `class_embedding` by its length and take their dot product, the cosine similarity. A higher value means more similar images.
-2. Row i of `patch_embeddings` is the patch in grid row i ÷ 7, rounded down, and grid column i mod 7, counting from the top left.
+2. Row i of `patch_embeddings` is the feature-map location in grid row i ÷ 7, rounded down, and grid column i mod 7, counting from the top left.
 
 ## Building applications
 

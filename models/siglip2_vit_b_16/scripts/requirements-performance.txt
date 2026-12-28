@@ -1,0 +1,3 @@
+# CPU tokenization and image preparation on the DevKit; NumPy and OpenCV come from PyNeat.
+pillow==13.0.0
+tokenizers==0.23.3

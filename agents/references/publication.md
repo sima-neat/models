@@ -115,10 +115,11 @@ not report fields. Publication records them on the run.
 
 | Report | Requirement |
 | --- | --- |
-| accuracy | exactly the datasets `model.yaml` declares, each with the metrics its `datasets/<id>.yaml` requires for the model's tasks, and every score within its metric's bounds |
-| performance, whole model | every metric `metrics.json` marks `required`, and the components in `model.yaml` order |
+| accuracy | exactly the datasets `model.yaml` declares, each with the metrics its `datasets/<id>.yaml` requires for the model's tasks, and every score within its metric's bounds. A report from MoLE names `llima` and `mole` as its runtime, and the run records LLiMa as its toolchain and the board's `sima-lmm` packages as its environment |
+| performance, whole model | every metric `metrics.json` marks `required`, and the components in `model.yaml` order. A model of several components also measures each component alone, with the required metrics under `components.<id>.metrics`; a single-component report has no component metrics |
+| performance of a speech recognition model | `rtfx`, `latency_avg_ms`, and `avg_power_watts` (`REQUIRED_SPEECH_PERFORMANCE_METRICS`) in place of the `required` metrics, and the components in `model.yaml` order |
 | performance, `scope: components` | the required metrics for each component |
-| performance of a model MoLE measures | `generation` workloads with `ttft_ms` and `decode_tps`, plus `prefill_tps` for text workloads and `avg_power_watts` telemetry. A speculative report must use the declared `benchmark_baseline`. A speech deployment, which PyNeat measures, reports as a whole model, and `generation` workloads fail its check. |
+| performance of a model MoLE measures | `generation` workloads with `ttft_ms` and `decode_tps`, plus `prefill_tps` for text workloads and `avg_power_watts` telemetry. A speculative report must use the declared `benchmark_baseline`. A speech deployment, which PyNeat measures, reports as a speech recognition model, and `generation` workloads fail its check. |
 
 `publish_report` then publishes one run per stage:
 
@@ -126,17 +127,20 @@ not report fields. Publication records them on the run.
   component's compile receipt and a package receipt that links exactly those runs.
 - It has one `compiled-model-<component>` input per component, and `baseline-model-…`
   inputs for a speculative generation report.
-- Its artifacts are `model-report`, Core's report as `core-benchmark-report` (one per
-  component for `scope: components`, `llima-benchmark-report` for a report with `generation`
-  workloads), and `<stage>-log`.
+- Its artifacts are `model-report`, Core's report as `core-benchmark-report`, plus
+  `core-benchmark-report-<component>` (underscores as hyphens) for each component measured
+  alone or independently, or `llima-benchmark-report` for a report with `generation`
+  workloads, and `<stage>-log`.
 - Its test result `<stage>/model` holds the whole report as the summary and the model
   test outcome as the status. A generation report's summary leaves out per-request timings,
   which stay in the artifact. A performance summary also holds `devkit`: the MLA clock, the
   CPU clock, and the SoM memory from `environment.json`, which the model page's DevKit card
   shows. The report artifact does not hold it.
 - It has one measurement per metric, named by the metric's `registry_name`. An accuracy
-  measurement has a `dataset` dimension. A component measurement has a `component_id`
-  dimension. A generation measurement has workload, role, and decoding dimensions.
+  measurement has a `dataset` dimension. A component measurement, measured alone beside a
+  whole model or as an independent component, has a `component_id` dimension and the key
+  `<fingerprint>-<component>-<metric>`. A whole-model measurement has neither, so readers of
+  the headline see the same keys as before components were measured alone. A generation measurement has workload, role, and decoding dimensions.
 - The run environment records the DevKit's clocks, SoM memory, CPU governor, and kernel
   from `environment.json`, which `check-report` wrote on the board, and the catalog's
   `catalog_inputs` under `properties`. No registry reader returns `properties`, which is
@@ -168,10 +172,11 @@ A catalog is one document per branch and revision. `build_catalog_snapshot` in
 | `taxonomy`, `taxonomy_sha256` | the taxonomy of this checkout |
 | `catalog_inputs` | `platform_version`, `neat_core_version`, and `neat_core_revision` from `deps/manifest.json`, through `catalog_inputs()`. It is left out when Core is pinned to a branch package |
 | `models[]` | `id`, `display_name`, `description`, `license`, `maturity`, `categories`, `documentation`, `builds`, `packages`, and `benchmark_fingerprints` |
+| `models[].license` | the `license` of `model.yaml`, and `downloadable` from `artifact-browser/licenses.json` at the published commit, `false` for a license the file does not list. `sima-cli` reads it. A branch's catalog lacks it until a commit that contains this field's code publishes the branch |
 | `models[].builds[]` | `build_profile_id`, `compile_invocation_id`, `component_id`, `compile_fingerprint`, `artifact_sha256`, `run_id` |
 | `models[].packages[]` | `package_id`, `build_profile_id`, `run_id`, `artifact_sha256`, `size_bytes`, `package_fingerprint`, `component_run_ids` |
 | `models[].build_on_demand`, `build_requirements` | on-demand models only ([on-demand builds](on-demand-builds.md)) |
-| `pending_builds[]` | each build the revision still has to compile, with its compile fingerprint |
+| `pending_builds[]` | each automatic build whose head compile fingerprint the catalog's builds do not carry, with that fingerprint. A run compiles it only when it plans the model ([which models a push plans](branch-catalogs.md#which-models-a-push-plans)) |
 
 The registry adds `approved_deployments` and `branch_deployments` itself. A snapshot may
 omit them and may not carry another branch's.
@@ -179,9 +184,16 @@ omit them and may not carry another branch's.
 One orchestrator run publishes the catalog at three points:
 
 1. `initialize-catalog` starts the revision. It seeds the document from the prior catalog
-   ([branch catalogs](branch-catalogs.md)) and lists each build that will compile as
-   pending. A pending profile keeps its prior builds and their benchmark fingerprints, so
-   the previous build stays visible.
+   ([branch catalogs](branch-catalogs.md)) and lists each build whose compile fingerprint
+   is out of date as pending, including the builds of models the run does not plan. A
+   pending profile keeps its prior builds and their benchmark fingerprints, so the
+   previous build stays visible. On `develop`, any publication that initializes a revision
+   first reads the branch tip with `git ls-remote` and fails unless the revision is that tip.
+   It checks before it uploads documentation, and again before it initializes the catalog.
+   A manual dispatch, a re-run or a late Publish job of an older revision would otherwise
+   replace the current catalog and undo license corrections made since. Push runs on
+   `develop` already publish in order, because they share one concurrency group that does
+   not cancel.
 2. Each build's Publish job adds its builds and package and clears its pending entry.
 3. `publish-catalog` writes the final snapshot. It carries metadata-only changes, and when
    nothing compiles it is the catalog the reused builds' benchmarks read.
@@ -196,8 +208,8 @@ Within a revision, a snapshot may only clear pending entries whose builds it car
 commit.
 
 A model with a conversion source is refreshed only when the run's plan selected its
-conversion. An unselected one keeps its previous catalog entry, with fresh documentation
-and categories, and without its server-owned selections and the `benchmark_fingerprints` of
+conversion. An unselected one keeps its previous catalog entry, with a fresh license,
+documentation, and categories, and without its server-owned selections and the `benchmark_fingerprints` of
 their profiles (`_without_selections`), because the registry rejects fingerprints of a
 profile without a build. A new conversion-backed model enters the catalog once a plan
 selects its conversion.
@@ -237,7 +249,7 @@ qualification attests only that the catalog is complete and names the pinned rel
 deterministic `onnx.tar.gz` with the declared outputs, every external tensor file an ONNX
 output references, and a `manifest.json` that lists each file's SHA-256 and size. It fails
 when a declared output is missing and runs the ONNX checker on every `.onnx` file. Nothing
-shared checks a `.pt` or `.pth` output.
+shared checks a `.json`, `.npy` or `.npz` output, so the model's conversion tests do.
 
 The bundle is stored under `models/conversions/<model_id>/<bundle sha256>/`. The run keeps
 the artifact name `onnx` and type `model-onnx` whatever the bundle holds. Its
@@ -299,10 +311,10 @@ These are Vulcan behaviors that this repository relies on and cannot check:
 - After the plan window, an unpublished build has no guarantee. Start a new workflow run
   when its conversion is gone.
 
-### Private production reads
+### Authenticated conversion reads
 
-When a selection's read URL is the production IAM API, `fetch_conversion` signs its
-artifact metadata request, also on a cache hit.
+In staging and production, when a selection's read URL is the environment's IAM API,
+`fetch_conversion` signs its artifact metadata request, also on a cache hit.
 The compile job assumes the registry role with an inline session policy that allows only
 `GET /v1/runs/*/artifacts/onnx`. It passes those credentials to the compile step as
 `MODEL_REGISTRY_READ_AWS_*`, so the runner's own dataset credentials stay in place. A
@@ -329,7 +341,8 @@ job and writes the build's metadata, without its files:
 5. It writes `build-files.json`: the registry URL it read, and for each MPK or deployment
    file its path, compile run, artifact name, SHA-256, and size. A build with runtime files
    also names its package archive. It fails before any read when that URL is
-   `MODEL_REGISTRY_IAM_READ_API_URL`, because the DevKit reads it without credentials.
+   `MODEL_REGISTRY_IAM_READ_API_URL`, because the file must name the public URL. Credentials
+   and the IAM API come only from the workflow.
 
 With `--benchmark-baseline` it stages the LLiMa deployment a profile's
 `benchmark_baseline` names the same way and writes `benchmark-baseline.json`.
@@ -342,8 +355,9 @@ reads only the staged receipts and `compile-outputs.json`, so no model file reac
 `download_build_file` makes up to `REGISTRY_DOWNLOAD_ATTEMPTS` (5) attempts per file:
 
 - Each attempt reads the file's artifact record again, for a freshly signed link, and
-  requires the record to hold the staged SHA-256 and size. A record that differs fails at
-  once.
+  requires the record to hold the staged SHA-256 and size. When the public endpoint denies
+  that read with a 403, the DevKit repeats it signed against the IAM API. A record
+  that differs fails at once.
 - It retries a transfer that fails or ends short of the staged size, after a wait of
   2^(attempt - 1) seconds plus up to one random second. An HTTP status outside
   `RETRIED_DOWNLOAD_STATUSES` (403, 429, 502, 503, 504) fails at once.

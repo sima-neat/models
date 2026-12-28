@@ -21,23 +21,6 @@ Three words decide every choice below: brief, consistent, precise. Clearer never
 more text. A README gets clearer by putting one thing in one place, in the same place on
 every model, with its exact value.
 
-## What went wrong before
-
-The first READMEs were accurate but written from the model's side. Reviewers of the model
-pages found them hard to understand, for these reasons:
-
-| Problem | Example |
-|---|---|
-| The overview opened with who made the model and which size it is. | "YOLO26n-det is the Nano size of the Ultralytics YOLO26 object detector" |
-| Most overviews named no use. | Every classifier and detector said what it returns, and not what to build with it. |
-| The overview repeated the next section. | "returns raw box and class outputs at three scales" |
-| Inputs and outputs mixed several things. | One paragraph held the input, its preparation, script details, and Neat options. |
-| Tensors came before the result. | The reader met `bbox_0` and strides before "a box, a class, and a score". |
-| Maintainer notes leaked in. | "The reference scripts pass this image", how a speed was measured, internal precision. |
-| Two ways to run the model were mixed into every section. | "With Neat: ..." and "Yourself: ..." items, followed by advice on which to prefer. |
-| Headings were inconsistent. | A section "Inputs and outputs" with bold lead-ins "Input.", "Image input.", and "Outputs." under it. |
-| Sentences told the reader nothing. | "The larger sizes are more accurate and slower.", "It comes from Roboflow." |
-
 ## The order of every README
 
 Each part answers one question, in the order the reader asks them.
@@ -78,7 +61,8 @@ Open with the task in words a non-specialist uses. Then name two or three applic
 Rules for the rest of the overview:
 
 - Give the result as the application sees it, not as tensors.
-- Do not say who made the model. The model page links the original model and shows its license.
+- Do not say who made the model. The model page links the original model and shows its license. The next rule is the only exception.
+- Always say when SiMa.ai fine-tuned the model. After the task, state that SiMa.ai fine-tuned it, for which use, and on which data, and what may work less well outside that data, as `lightglue_sima` does. The customer needs it to tell the model from the original and to judge whether it fits.
 - Do not restate what the name already says: the size, the family, or the version.
 - Do not compare sizes. "The larger sizes are more accurate and slower" is true of every family, so it tells the reader nothing, and it reads wrongly on the largest size.
 - Before keeping a sentence, ask what the reader would lose without it. Remove it when the answer is nothing.
@@ -93,8 +77,9 @@ These two sections describe the model alone: what it takes, how to prepare it, w
 returns, and how to decode it. They are brief, precise, and the same shape on every model.
 
 - Do not name Neat or its options here. `Building applications` links the Neat API, and the first version of this standard was rejected for mixing a "With Neat" path and a "Yourself" path into every section.
-- The one exception is the BoxDecode line. A model whose `performance.py` selects a `BoxDecodeType` names that type in one line between `Postprocessing:` and the steps, with a link to the decode types page, so that a reader does not implement by hand what the decoder already does. The line names the type, and the option or profile the script sets, and nothing else. A YOLO11 model says that it shares the YOLOv8 type. An oriented-box model says which steps the decoder runs, because it decodes one window and the application joins the windows.
-- Describe one path: the preprocessing of the original model, which `calibration.py` and `accuracy.py` implement and the published accuracy uses. When the two scripts differ, follow `accuracy.py`, as `siglip2_vit_b_16` does with its 256×256 resize and 224×224 crop.
+- The one exception is the BoxDecode line. A model whose `performance.py` selects a `BoxDecodeType` directly or through its imported inference class names that type in one line between `Postprocessing:` and the steps, with a link to the decode types page, so that a reader does not implement by hand what the decoder already does. Name the type and any option or profile. Say which steps differ if the native decoder and the reference protocol choose different boxes. A YOLO11 model says that it shares the YOLOv8 type.
+- For an oriented-box model, describe one whole RGB image first, because `inference.py` and `performance.py` run one frame with no windows. The decoder runs every listed step, back to image pixels. `BoxDecode` needs one resize scale for both sides, so the first preprocessing step pads an image whose resized shorter side would be fractional. Then give the split and merge that `accuracy.py` uses for DOTA as a separate list, introduced as only for much larger images. Its padding differs: a window smaller than 1024 on both sides is centered on a square, while a single image is padded on the right or bottom. [`yolo26n_obb`](../../models/yolo26n_obb/README.md) and [`yolo11n_obb`](../../models/yolo11n_obb/README.md) show both parts.
+- Describe the preprocessing that `accuracy.py` uses. Follow the class it imports when the class configures native preprocessing. If calibration differs, describe the accuracy path, as `siglip2_vit_b_16` does with its 256×256 resize and 224×224 crop.
 - State steps, not advice. Leave out which path to prefer, why a step exists, and what happens otherwise, unless the application must act on it.
 - Never mention the scripts, how a result was measured, or how the model was converted or compiled.
 - Keep the exact values: sizes, means, thresholds, counts. Clarity comes from order and layout, never from dropping a value the application needs.
@@ -102,18 +87,20 @@ returns, and how to decode it. They are brief, precise, and the same shape on ev
 - One step per line, in the order the application performs it. A step that needs a formula gives the formula.
 - Write each step so that it works for every input, not only the usual one. Do not tell the reader to cut a token list to the input length, because that drops the end token of a long prompt. Say to set the tokenizer's truncation instead, as `clip_vit_b_16` does.
 - Do not squeeze steps to save words. "Repeat step 5's drop across windows with 0.3" is shorter than the full rule and useless to someone implementing it. The limit is 400 words so that dense models can state each step in full.
-- A language or speech model has no tensors to show. It keeps the two sections and gives one short list under each: what to supply, and what comes back.
+- A model packaged as a deployment folder has no tensors to show. It keeps the two sections and gives one short list under each: what to supply, and what comes back.
 
 ## Keeping a family consistent
 
-Write one README of a family first, check it, then derive the other sizes from it by
-changing values only: the name, the input size, the grid sizes, the counts.
-Compare two sizes with `diff` before a pull request. Any difference that is not a value is
-a mistake in one of them.
+Use the same words for the same operation across a family. Verify each variant.
+A sibling can use a different decoder, a different threshold or a different input size.
 
 ## Checks before a README merges
 
-1. Check every value against `model.yaml` and the current scripts.
+1. Follow one real input. Check dimensions, channel order, range and padding against
+   preprocessing. Trace the component outputs through the decoder to the result the caller
+   receives. Separate raw tensors from predictions. Accuracy and performance use the same
+   thresholds, limits and decoding. Fix the script when they differ. Compare the
+   active profiles in `model.yaml` with the examples before promising a feature.
 2. Read only the overview and answer: what does it do, where would I use it, what do I get? If one answer is missing, rewrite it.
 3. Follow the preprocessing and postprocessing lists as if implementing them. Fix each step where you would have to guess.
 4. Search the README for "Neat", "script", "reference", and "measured". Only `Building applications` may hold one of them.
@@ -121,6 +108,12 @@ a mistake in one of them.
 6. Run `model-registry validate-models --repository .` and `python -m pytest tests/test_documentation.py`.
 
 ## Examples
+
+For YOLO26n, make it clear which values an application receives.
+
+- Bad. “YOLO26n returns boxes and class logits.” This mixes decoded boxes with raw scores.
+- Good. “The network returns distances and class logits. The decoder turns them into a
+  box, a class and a score for each detection.”
 
 | Kind | README |
 |---|---|

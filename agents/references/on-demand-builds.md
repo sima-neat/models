@@ -27,8 +27,19 @@ reads it (`compile_fingerprint` and `benchmark_fingerprint` in
 | registry runs | compile and package runs carry `metadata.build_on_demand: true`, and their artifacts use `retention_class: on-demand` instead of `branch` | `publish_compilations`, `publish_packages` in `registry.py` |
 | publication | `publish` and `publish-package` fail with `on-demand publication requires publish-candidate` | same functions |
 
+Only a LLiMa model sets the flag ([LLiMa builds](llima-builds.md)). Every other model
+builds automatically: a push plans it when `representative-models.yaml` lists it or the
+push changes it ([which models a push plans](branch-catalogs.md#which-models-a-push-plans)).
+No check enforces this, so [`rules.md`](../rules.md#compile) states it.
+
 A push validates an on-demand model and publishes its catalog metadata. It compiles and
-benchmarks nothing for that model, even when its inputs change.
+benchmarks nothing for that model, even when its inputs change. `representative-models.yaml`
+may therefore not list one.
+
+The registry accepts a promotion only for a model whose catalog entry is on demand, and it
+rejects a branch's catalog while that branch promotes a build of a model without the flag
+([when a promoted profile leaves
+`model.yaml`](promotion-operations.md#when-a-promoted-profile-leaves-modelyaml)).
 
 ## Dispatch a build
 
@@ -44,8 +55,8 @@ with both `models` and `profiles` set.
   compile fingerprint for every component. The producer adds no new `builds` for an
   on-demand model, so a skip depends on what the catalog Vulcan serves lists there.
   `force_rebuild_all` always compiles.
-- The run publishes in the environment `VULCAN_ENV` names, `staging` or `production`. The
-  `select` job fails when the variable holds any other value. Candidate publication works
+- The run publishes in the environment its `environment` input names, or `VULCAN_ENV` for
+  `default`. The `select` job fails unless the result is `staging` or `production`. Candidate publication works
   in both environments (`publish-candidate --environment` in `cli.py`).
 
 A dispatch that sets `profiles` or `components` is not `publishable` (`select` job, step
@@ -73,7 +84,7 @@ use the LLiMa runner. `publish-candidates` starts after every compile job ends, 
 it passed or failed, and its matrix sets `fail-fast: false`. One candidate therefore
 publishes even when another model or profile failed.
 
-The `Compile` job uploads `compiler-output-<model>-<profile>-<invocation>` only after the
+The `Compile` job uploads each invocation to private run-scoped storage only after the
 model's compile tests pass, and a build profile has one compile invocation. A failed
 `Compile` job therefore leaves no output for its profile. For a LLiMa build, `Publish`
 needs `compile` and is skipped. For any other build, `publish_candidate` requires the
@@ -137,7 +148,8 @@ new workflow run creates a new one.
 
 Both publishing jobs upload `candidate-<model>-<profile>-<attempt>` with
 `candidate.json`, `publication.json`, `branch-publication.json`, and `uploads/*.json`,
-even when publication fails. GitHub keeps it and the compiler output for 14 days. A rerun
+even when publication fails. GitHub keeps these receipts for 14 days. The compiler output
+is in private S3 storage, where a Vulcan lifecycle rule sets how long it stays. A rerun
 downloads the receipts of earlier attempts first. `S3ArtifactStore` then reuses each
 saved upload and fails with `start a new candidate` when the saved object changed.
 

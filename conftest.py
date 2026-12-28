@@ -10,13 +10,20 @@ commented out until it builds.
 
 from __future__ import annotations
 
+import hashlib
+import importlib
 import importlib.util
+import io
 import json
 import sys
-from collections.abc import Callable
+import tarfile
+import weakref
+from collections import deque
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from functools import cache
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -55,6 +62,7 @@ COMPILER_AND_BOARD_MODULES = (
     "faster_coco_eval",
     "faster_coco_eval.core",
     "shapely",
+    "tokenizers",
 )
 MISSING_MODULES = [
     name for name in COMPILER_AND_BOARD_MODULES if importlib.util.find_spec(name.partition(".")[0]) is None
@@ -147,33 +155,347 @@ def model_dir(request: pytest.FixtureRequest) -> Path:
 
 
 @pytest.fixture
-def load_script(model_dir: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], ModuleType]:
-    """Import one of the model's scripts by its path under scripts/, such as "compile" or "calibration"."""
+def declared_source(model_dir: Path) -> dict[str, Any]:
+    """The source the model.yaml's default conversion declares."""
+    return load_model(model_dir)["conversion"]["default"]["source"]
+
+
+@pytest.fixture
+def declared_sample_scored(model_dir: Path) -> Callable[..., None]:
+    """Assert that a dataset's accuracy report scored the samples model.yaml's accuracy datasets declare, clamped to
+    the dataset's size, less the recordings the script left out. The script takes them as its one --limit."""
+    (declared,) = {pin["samples"] for pin in load_model(model_dir)["accuracy"]["datasets"].values() if "samples" in pin}
+
+    def check(accuracy: dict[str, Any], dataset_name: str, available: int, left_out: int = 0) -> None:
+        dataset = accuracy["datasets"][dataset_name]
+        assert dataset["available_samples"] == available
+        assert dataset["evaluated_samples"] == min(declared, available) - left_out
+
+    return check
+
+
+@pytest.fixture
+def write_librispeech() -> Callable[[Path, dict[str, tuple[str, Any]]], None]:
+    """Writes a LibriSpeech test-other split: each <speaker>-<chapter>-<utterance>.wav with its transcript and its
+    PCM16 samples, listed in its chapter's transcript file in the order given."""
+    import wave
+
+    import numpy as np
+
+    def write(directory: Path, recordings: dict[str, tuple[str, Any]]) -> None:
+        for name, (transcript, audio) in recordings.items():
+            speaker, chapter, _ = name.split("-")
+            folder = directory / "test-other" / speaker / chapter
+            folder.mkdir(parents=True, exist_ok=True)
+            with wave.open(str(folder / name), "wb") as stream:
+                stream.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+                stream.writeframes(np.asarray(audio, "<i2").tobytes())
+            with (folder / f"{speaker}-{chapter}.trans.txt").open("a", encoding="utf-8") as listing:
+                listing.write(f"{name.removesuffix('.wav')} {transcript}\n")
+
+    return write
+
+
+@pytest.fixture
+def isolated_script_dir():
+    """Let scripts import their own siblings and utils package by name, including those loaded indirectly.
+
+    Each name, and each submodule such as utils.compile_helpers, comes from the directory while it is isolated;
+    afterwards, even after a failure, the modules of those names loaded before it are back."""
+
+    def owned(names: set[str]) -> list[str]:
+        return [module for module in sys.modules if module.partition(".")[0] in names]
+
+    @contextmanager
+    def isolate(directory: Path) -> Iterator[None]:
+        names = {path.stem for path in directory.glob("*.py")} | {"utils"}
+        previous = {module: sys.modules.pop(module) for module in owned(names)}
+        sys.path.insert(0, str(directory))
+        importlib.invalidate_caches()
+        try:
+            yield
+        finally:
+            sys.path.remove(str(directory))
+            for module in owned(names):
+                del sys.modules[module]
+            sys.modules.update(previous)
+
+    return isolate
+
+
+@pytest.fixture
+def load_script(
+    model_dir: Path, monkeypatch: pytest.MonkeyPatch, isolated_script_dir
+) -> Iterator[Callable[[str], ModuleType]]:
+    """Import a model script by name. Each sibling loads once per test."""
     for name in MISSING_MODULES:
         monkeypatch.setitem(sys.modules, name, MagicMock())
+    with isolated_script_dir(model_dir / "scripts"):
+        yield importlib.import_module
 
-    def load(name: str) -> ModuleType:
-        path = model_dir / "scripts" / f"{name}.py"
-        spec = importlib.util.spec_from_file_location(f"{model_dir.name}_{name.replace('/', '_')}", path)
-        assert spec and spec.loader, f"cannot load {path}"
-        module = importlib.util.module_from_spec(spec)
-        # A script's dataclasses look their module up while it runs.
-        monkeypatch.setitem(sys.modules, spec.name, module)
-        # Scripts import their siblings by name, so another model's sibling must not stand in for this one's.
-        shadowed = {item.stem: sys.modules.pop(item.stem, None) for item in path.parent.glob("*.py")}
-        sys.path.insert(0, str(path.parent))
-        try:
-            spec.loader.exec_module(module)
-        finally:
-            sys.path.remove(str(path.parent))
-            for sibling, previous in shadowed.items():
-                if previous is None:
-                    sys.modules.pop(sibling, None)
-                else:
-                    sys.modules[sibling] = previous
-        return module
 
-    return load
+class _SavedAsJson(SimpleNamespace):
+    """A Core result whose save() writes its fields as the JSON Core would."""
+
+    def save(self, path: Path) -> None:
+        Path(path).write_text(json.dumps(vars(self)), encoding="utf-8")
+
+
+class _Clock:
+    """Stands in for the time module: a test moves `now`, so it decides how long a step takes."""
+
+    now = 0.0
+
+    def perf_counter(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+def speech_measurement_clock(load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch) -> _Clock:
+    """Lets a speech model's performance.py run without a DevKit.
+
+    PyNeat and the clock of model_report.speech_performance are stand-ins, and a measurement ends after two
+    measured passes. The test's transcriber moves the returned clock's `now` by what a recording takes.
+    It follows load_script, whose own stand-in for PyNeat it replaces.
+    """
+    from model_report import speech_performance
+
+    clock = _Clock()
+    monkeypatch.setattr(speech_performance, "time", clock)
+    monkeypatch.setattr(speech_performance, "MIN_PASSES", 2)
+    monkeypatch.setattr(speech_performance, "MIN_SPAN_SECONDS", 0)
+    pyneat = SimpleNamespace(
+        TelemetryMonitor=lambda: SimpleNamespace(start=lambda: None, stop=_SavedAsJson),
+        BenchmarkReport=_SavedAsJson,
+        __version__="0.6.2",
+        build_info=lambda: {"version": "0.6.2"},
+    )
+    monkeypatch.setitem(sys.modules, "pyneat", pyneat)
+    return clock
+
+
+class _HostTensor:
+    """A PyNeat input tensor stand-in that owns its array and can be weakly referenced. It ignores the layout,
+    image format and memory a script passes, which only the device reads."""
+
+    def __init__(self, array: Any, copy: bool, **metadata: Any) -> None:
+        self.array = array.copy() if copy else array
+
+
+class _HostOutput:
+    """A PyNeat output tensor stand-in. Without a copy it hands out the runner's own buffer, as Core may."""
+
+    def __init__(self, array: Any) -> None:
+        self.array = array
+
+    def to_numpy(self, *, copy: bool) -> Any:
+        return self.array.copy() if copy else self.array
+
+
+class _HostRunner:
+    """A PyNeat runner stand-in whose outputs are predict(*input arrays), computed when a result is taken.
+
+    It returns results in push order and holds queued inputs weakly, so it fails if the caller frees an input
+    before its result or pushes beyond its queue depth. Where predict returns no outputs, pull returns none, as
+    Core's pull does on a timeout.
+    """
+
+    def __init__(self, predict: Callable[..., list[Any]], run_options: Any) -> None:
+        self.predict = predict
+        self.queue_depth = getattr(run_options, "queue_depth", None)
+        self.inputs: list[list[Any]] = []
+        self.queued: deque[list[weakref.ref]] = deque()
+
+    def run(self, tensors: list[_HostTensor], timeout_ms: int) -> list[_HostOutput]:
+        self.inputs.append([tensor.array for tensor in tensors])
+        return self._outputs(tensors)
+
+    def push(self, tensors: list[_HostTensor]) -> bool:
+        assert self.queue_depth is None or len(self.queued) < self.queue_depth, "pushed beyond the queue depth"
+        self.inputs.append([tensor.array for tensor in tensors])
+        self.queued.append([weakref.ref(tensor) for tensor in tensors])
+        return True
+
+    def pull(self, timeout_ms: int) -> SimpleNamespace:
+        tensors = [ref() for ref in self.queued.popleft()] if self.queued else []
+        return SimpleNamespace(tensors=self._outputs(tensors) if tensors else [])
+
+    def close_input(self) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+    def _outputs(self, tensors: list[_HostTensor | None]) -> list[_HostOutput]:
+        assert None not in tensors, "an input was released before its result"
+        return [_HostOutput(array) for array in self.predict(*(tensor.array for tensor in tensors))]
+
+
+@pytest.fixture
+def pyneat_runners(
+    monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> Callable[[Callable[..., list[Any]]], list[_HostRunner]]:
+    """Run predict on the input arrays in place of the device. Return the runners in build order."""
+    pyneat = MagicMock(__version__="test")
+    pyneat.Tensor.from_numpy.side_effect = _HostTensor
+    monkeypatch.setitem(sys.modules, "pyneat", pyneat)
+
+    def running(predict: Callable[..., list[Any]]) -> list[_HostRunner]:
+        runners: list[_HostRunner] = []
+
+        def build(tensors: list[_HostTensor], run_options: Any = None) -> _HostRunner:
+            runner = _HostRunner(predict, run_options)
+            runners.append(runner)
+            return runner
+
+        pyneat.Model.return_value.build.side_effect = build
+        return runners
+
+    return running
+
+
+@pytest.fixture
+def build_mpk(model_dir: Path, tmp_path: Path) -> Path:
+    """An empty archive with a w8a8 build's name, alone in its package folder."""
+    path = tmp_path / f"{model_dir.name}_w8a8" / f"{model_dir.name}_w8a8_mpk.tar.gz"
+    path.parent.mkdir()
+    path.touch()
+    return path
+
+
+# ImageNet-like geometry as (height, width): landscape, portrait, wide, smaller than the crop, and an odd crop margin on
+# each axis.
+IMAGENET_SHAPES = [(375, 500), (500, 333), (120, 1000), (48, 32), (343, 256), (256, 343)]
+
+
+@pytest.fixture
+def class_logits() -> Callable[[Any], list[Any]]:
+    """Predicts 1,000 logits seeded by every input byte, so a wrong or reordered input changes the prediction."""
+    import numpy as np
+
+    def predict(image: Any) -> list[Any]:
+        seed = int.from_bytes(hashlib.sha256(image.tobytes()).digest()[:8], "little")
+        return [np.random.default_rng(seed).standard_normal((1, 1000)).astype(np.float32)]
+
+    return predict
+
+
+@pytest.fixture
+def imagenet_images(tmp_path: Path) -> list[Path]:
+    """One JPEG per ImageNet-like shape in tmp_path/imagenet/val2012, in name order."""
+    pil_image = pytest.importorskip("PIL.Image")
+    import numpy as np
+
+    directory = tmp_path / "imagenet" / "val2012"
+    directory.mkdir(parents=True)
+    paths = []
+    for index, (height, width) in enumerate(IMAGENET_SHAPES):
+        rows, columns = np.mgrid[0:height, 0:width]
+        pixels = np.stack([rows * 255 // height, columns * 255 // width, (rows * 7 + columns * 13 + index) % 256], -1)
+        paths.append(directory / f"{index:02d}.JPEG")
+        pil_image.fromarray(pixels.astype(np.uint8)).save(paths[-1], quality=90)
+
+    return paths
+
+
+@pytest.fixture
+def label_imagenet() -> Callable[[Sequence[Path], Sequence[int]], Path]:
+    """Writes the val2012 labels file with each image's class index. Returns the dataset directory."""
+
+    def write(images: Sequence[Path], labels: Sequence[int]) -> Path:
+        dataset = images[0].parents[1]
+        document = {
+            "categories": [{"id": index} for index in range(1000)],
+            "images": [{"id": index, "file_name": path.name} for index, path in enumerate(images)],
+            "annotations": [{"image_id": index, "category_id": label} for index, label in enumerate(labels)],
+        }
+        (dataset / "annotations").mkdir()
+        (dataset / "annotations" / "labels_val2012.json").write_text(json.dumps(document), encoding="utf-8")
+
+        return dataset
+
+    return write
+
+
+@pytest.fixture
+def write_silent_fleurs() -> Callable[[Path, dict[str, int]], None]:
+    """Writes a FLEURS test split of silent PCM16 recordings: each file name with its length in seconds, listed
+    in the order given."""
+    import wave
+
+    def write(directory: Path, seconds: dict[str, int]) -> None:
+        (directory / "audio/test").mkdir(parents=True)
+        for name, length in seconds.items():
+            with wave.open(str(directory / "audio/test" / name), "wb") as stream:
+                stream.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+                stream.writeframes(bytes(length * 16000 * 2))
+        rows = [f"5\t{name}\tSentence.\tsentence\tx\t{length * 16000}\tMALE" for name, length in seconds.items()]
+        (directory / "test.tsv").write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+    return write
+
+
+@pytest.fixture
+def write_mpk() -> Callable[..., Path]:
+    """Writes an MPK archive at the path: the manifest JSON, and each named member empty."""
+
+    def write(
+        path: Path,
+        manifest: dict[str, Any],
+        members: Sequence[str] = ("model.elf",),
+        *,
+        manifest_name: str = "model_mpk.json",
+    ) -> Path:
+        with tarfile.open(path, "w:gz") as archive:
+            for name, data in [(manifest_name, json.dumps(manifest).encode()), *((name, b"") for name in members)]:
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                archive.addfile(info, io.BytesIO(data))
+        return path
+
+    return write
+
+
+@pytest.fixture
+def numbered_coco(tmp_path: Path) -> Path:
+    """Writes a COCO image archive of lossless 6x4 WebP images: numbers 0 to 20 in cal2017, 21 to 24 in val2017.
+    Each image is (number, 0, 255) in OpenCV's BGR order, so its blue value names it."""
+    cv2 = pytest.importorskip("cv2")
+    import numpy as np
+
+    archive = tmp_path / "coco.tgz"
+    with tarfile.open(archive, "w:gz") as stream:
+        for split, numbers in (("cal2017", range(21)), ("val2017", range(21, 25))):
+            for number in numbers:
+                image = np.full((4, 6, 3), (number, 0, 255), np.uint8)
+                content = cv2.imencode(".webp", image, [cv2.IMWRITE_WEBP_QUALITY, 101])[1].tobytes()
+                info = tarfile.TarInfo(f"mini/{split}/{number:012d}.webp")
+                info.size = len(content)
+                stream.addfile(info, io.BytesIO(content))
+    return archive
+
+
+@pytest.fixture
+def write_marked_fleurs() -> Callable[[Path, dict[str, str]], None]:
+    """Writes a FLEURS test split with one second of PCM16 sound per sentence, listed in reverse filename order.
+    Each sample holds the recording's 1-based position as hundredths of full scale, so a transcriber can tell
+    which recording a sound belongs to."""
+    import wave
+
+    import numpy as np
+
+    def write(directory: Path, sentences: dict[str, str]) -> None:
+        (directory / "audio/test").mkdir(parents=True)
+        rows = []
+        for position, (name, sentence) in enumerate(sentences.items(), start=1):
+            audio = np.full(16000, round(position / 100 * 32768), "<i2")
+            with wave.open(str(directory / "audio/test" / name), "wb") as stream:
+                stream.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+                stream.writeframes(audio.tobytes())
+            rows.append(f"{position}\t{name}\t{sentence}\t{sentence.lower()}\tx\t{len(audio)}\tFEMALE")
+        (directory / "test.tsv").write_text("\n".join(reversed(rows)) + "\n", encoding="utf-8")
+
+    return write
 
 
 @pytest.fixture

@@ -1,43 +1,85 @@
-"""Bundle the pinned SigLIP 2 checkpoint and processor assets for surgery.py."""
+"""Export SigLIP 2 ViT-B/16's split image and text encoders, runtime tokenizer files, and fidelity prompts.
 
-import argparse
+See docs/getting-started.md for conversion setup and commands.
+"""
+
+from __future__ import annotations
+
+import tempfile
 from pathlib import Path
 
-from model_registry.conversion import conversion_outputs
-from model_registry.fetch import Fetcher
-from model_registry.model import load_model
+from model_utils.convert import fetch_source, parse_arguments
+from surgery import load_siglip, prepare_model, prepare_prompts, seeded_pixel_values
+from utils.convert_helpers import (
+    compare_preprocessing,
+    compare_with_checkpoint,
+    publish_outputs,
+    validate_text_check,
+    write_application_files,
+    write_fidelity_prompts,
+)
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
+TEXT_CHECK = Path(__file__).with_name("text_encoder_check.npz")
+# The checkpoint, configuration, processor and tokenizer files the conversion loads, opened at the checkpoint.
+FILES = (
+    "model.safetensors",
+    "config.json",
+    "preprocessor_config.json",
+    "special_tokens_map.json",
+    "tokenizer.json",
+    "tokenizer.model",
+    "tokenizer_config.json",
+)
+# The prompts whose pooled embeddings the comparison with upstream checks, and the accepted float tolerances.
+COMPARED_PROMPTS = 4
+RTOL, ATOL = 1e-3, 1e-3
+PROBE_RTOL, PROBE_ATOL = 1e-4, 1e-4
 
 
-def convert(source, output_dir, metadata):
-    import torch
-    from safetensors.torch import load_file
+def convert(source: Path, output_dir: Path) -> None:
+    if output_dir.exists():
+        raise FileExistsError(f"output directory already exists: {output_dir}")
 
-    assets = {
-        item["path"]: (source.parent / item["path"]).read_bytes()
-        for item in metadata["files"]
-        if item["path"] != metadata["entrypoint"]
-    }
-    output_dir.mkdir(parents=True, exist_ok=False)
-    (filename,) = conversion_outputs(MODEL_DIR)
-    output = output_dir / filename
-    torch.save({"state_dict": load_file(str(source), device="cpu"), "assets": assets}, output)
-    print(f"Wrote {output}")
-    return output
+    siglip, processor = load_siglip(source)
+    prompt_ids, prompt_embeds = prepare_prompts(siglip, processor.tokenizer)
+    compare_preprocessing(processor)
+
+    output_dir.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=f"{output_dir.name}-", dir=output_dir.parent) as temporary:
+        converted_dir = Path(temporary)
+        graphs = prepare_model(source, converted_dir)
+        compare_with_checkpoint(
+            graphs,
+            siglip,
+            seeded_pixel_values(processor),
+            prompt_ids,
+            prompt_embeds,
+            compared_prompts=COMPARED_PROMPTS,
+            rtol=RTOL,
+            atol=ATOL,
+        )
+        validate_text_check(graphs["text_encoder"], TEXT_CHECK, rtol=PROBE_RTOL, atol=PROBE_ATOL)
+
+        # The fetched file set holds the checkpoint and its processor files side by side.
+        write_application_files(source.parent, siglip, converted_dir)
+        write_fidelity_prompts(prompt_embeds, converted_dir)
+        publish_outputs(MODEL_DIR, converted_dir, output_dir)
+
+    image_encoder_graph = output_dir / graphs["image_encoder"].name
+    print(f"PyTorch/ONNX check of both encoders and text-encoder probe check passed: {image_encoder_graph}")
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--conversion", default="default")
-    parser.add_argument("--output-dir", type=Path, required=True)
-    args = parser.parse_args()
-    conversions = load_model(MODEL_DIR)["conversion"]
-    if args.conversion not in conversions:
-        parser.error(f"unknown conversion {args.conversion!r}; model.yaml declares: {', '.join(sorted(conversions))}")
-    metadata = conversions[args.conversion]["source"]
-    source, *_ = Fetcher().fetch_source(metadata)
-    convert(source, args.output_dir.resolve(), metadata)
+def validate_source(source: dict) -> None:
+    files = {item["path"] for item in source.get("files", [])}
+    if source.get("type") != "file_set" or source.get("entrypoint") != FILES[0] or files != set(FILES):
+        raise ValueError(f"the source must be SigLIP 2 ViT-B/16's {', '.join(FILES)}, opened at {FILES[0]}")
+
+
+def main() -> None:
+    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
+    validate_source(source)
+    convert(fetch_source(source), output_dir)
 
 
 if __name__ == "__main__":

@@ -10,8 +10,7 @@ place recognition and loop closure, where a robot or vehicle notices that it has
 returned to a place it mapped before. Your application compares the descriptor
 of each new frame with those of stored keyframes. The closest ones are candidate
 revisits. It confirms each one by matching local features between the two images
-before it corrects its map. The weights come from Patch-NetVLAD and were trained
-on Pittsburgh street-view images.
+before it corrects its map. It is trained on Pittsburgh street-view images.
 
 ## Inputs
 
@@ -19,7 +18,7 @@ One 480×640×3 (height, width, channel) RGB image, normalized with the ImageNet
 
 Preprocessing:
 
-1. Resize to 640 wide by 480 high with an antialiased bilinear filter, without cropping or padding.
+1. Stretch to 640 wide by 480 high without padding or cropping.
 2. Divide by 255.
 3. Subtract the mean (0.485, 0.456, 0.406).
 4. Divide by the standard deviation (0.229, 0.224, 0.225).

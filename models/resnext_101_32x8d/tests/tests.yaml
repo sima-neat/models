@@ -7,12 +7,12 @@ accuracy:
   expected:
     w16a16:
       imagenet-2012-val:
-        top1_accuracy: 0.7928
-        top5_accuracy: 0.9451
+        top1_accuracy: 0.7929
+        top5_accuracy: 0.9453
     w8a8:
       imagenet-2012-val:
-        top1_accuracy: 0.7899
-        top5_accuracy: 0.9449
+        top1_accuracy: 0.7895
+        top5_accuracy: 0.9443
 performance:
   run_tests: true
   expected:

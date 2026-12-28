@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import builtins
+import hashlib
 import io
+import json
 import sys
 import tarfile
 from collections.abc import Callable
@@ -13,7 +15,9 @@ import numpy as np
 import onnx
 import pytest
 from model_registry.dependencies import onnx_opset_version
+from model_registry.errors import ValidationError
 from model_registry.model import load_model as load_metadata
+from model_utils.compile import _run_subprocess_worker, audit_float32_single_mla_mpk
 from PIL import Image
 
 OPSET = onnx_opset_version()
@@ -77,13 +81,30 @@ def test_afe_layout_converts_only_rank_four_tensors(load_script: Callable[[str],
     assert converted_proposals.flags.c_contiguous
 
 
+def test_calibration_data_is_plain_channels_last_arrays(load_script: Callable[[str], ModuleType]) -> None:
+    calibration = load_script("calibration")
+    images = np.arange(2 * 3 * 4 * 5, dtype=np.float32).reshape(2, 3, 4, 5)
+    proposals = np.ones((2, calibration.QUERY_COUNT, 4), dtype=np.float32)
+
+    data = calibration.prepare_calibration_data({"input": images, "proposals": proposals})
+
+    assert list(data) == ["input", "proposals"]
+    assert all(type(batch) is np.ndarray for batch in data.values())
+    np.testing.assert_array_equal(data["input"], images.transpose(0, 2, 3, 1))
+    np.testing.assert_array_equal(data["proposals"], proposals)
+
+
 def test_coco_archive_selection_and_webp_decoding(tmp_path: Path, load_script: Callable[[str], ModuleType]) -> None:
     calibration = load_script("calibration")
     image = io.BytesIO()
     Image.new("RGB", (2, 2), color=(64, 128, 192)).save(image, format="WEBP")
-    names = [f"val2017/{index:012d}.webp" for index in range(8)]
+    names = [f"coco/cal2017/{index:012d}.webp" for index in range(4)]
+    names += [f"coco/cal2017/shard_1/{index:012d}.webp" for index in range(4, 8)]
+    # A mixed COCO root's val2017 images are scored, so they never calibrate or measure fidelity; cal2017/ images
+    # in nested shards still do.
+    scored = [f"coco/val2017/{index:012d}.webp" for index in range(8, 16)]
     selections = []
-    for index, members in enumerate((names, list(reversed(names)))):
+    for index, members in enumerate((names + scored, list(reversed(names + scored)))):
         dataset = tmp_path / f"coco-{index}.tgz"
         with tarfile.open(dataset, "w:gz") as archive:
             for name in members:
@@ -91,9 +112,18 @@ def test_coco_archive_selection_and_webp_decoding(tmp_path: Path, load_script: C
                 member.size = len(image.getvalue())
                 archive.addfile(member, io.BytesIO(image.getvalue()))
         selected = calibration.select_images(dataset, seed=42, start=0, count=3)
+        assert set(calibration.select_images(dataset, seed=42, start=0, count=8)) == set(names)
         selections.append(selected)
         assert calibration.load_images(dataset, selected).shape == (3, 3, 312, 312)
     assert selections[0] == selections[1]
+    # A validation-only source has no cal2017/, so its nested val2017 images calibrate and measure fidelity.
+    validation = tmp_path / "val2017.tar"
+    with tarfile.open(validation, "w") as archive:
+        for name in scored:
+            member = tarfile.TarInfo(name)
+            member.size = len(image.getvalue())
+            archive.addfile(member, io.BytesIO(image.getvalue()))
+    assert set(calibration.select_images(validation, seed=42, start=0, count=8)) == set(scored)
 
 
 def test_top_proposals_keep_equal_scores_in_order(load_script: Callable[[str], ModuleType]) -> None:
@@ -116,7 +146,7 @@ def _model(nodes, inputs, outputs, initializers=()) -> onnx.ModelProto:
 
 
 def test_surgery_requires_a_folded_source(load_script: Callable[[str], ModuleType]) -> None:
-    surgery = load_script("surgery")
+    surgery_helpers = load_script("utils.surgery_helpers")
     model = _model(
         [onnx.helper.make_node("Shape", ["x"], ["shape"], name="shape")],
         [_value("x", [2])],
@@ -124,7 +154,7 @@ def test_surgery_requires_a_folded_source(load_script: Callable[[str], ModuleTyp
     )
 
     with pytest.raises(ValueError, match="fold it with onnxsim"):
-        surgery._require_folded(model)
+        surgery_helpers.require_folded(model)
 
 
 @pytest.mark.parametrize("selects", [False, True])
@@ -153,9 +183,9 @@ def test_surgery_bypasses_only_noop_masks(selects: bool, load_script: Callable[[
 
     if selects:
         with pytest.raises(ValueError, match="selects elements"):
-            surgery._remove_noop_masks(model, expected)
+            surgery.remove_noop_masks(model, expected)
         return
-    result = surgery._remove_noop_masks(model, expected)
+    result = surgery.remove_noop_masks(model, expected)
 
     assert [(node.op_type, list(node.input)) for node in result.graph.node] == [("Relu", ["x"]), ("Relu", ["u"])]
     assert not result.graph.initializer
@@ -181,7 +211,7 @@ def test_surgery_bypasses_identities_and_unused_stacked_layers(load_script: Call
         ],
     )
 
-    result = surgery._remove_identities(model, {"Gather": 1, "Cast": 1})
+    result = surgery.remove_identities(model, {"Gather": 1, "Cast": 1})
 
     assert [(node.op_type, list(node.input)) for node in result.graph.node] == [("Relu", ["b"]), ("Relu", ["a"])]
 
@@ -220,7 +250,7 @@ def test_surgery_folds_the_backbone_score_scale_into_q(load_script: Callable[[st
     x = np.random.RandomState(1).standard_normal((1, 4, 8)).astype(np.float32)
     expected = ReferenceEvaluator(model).run(None, {"x": x})[0]
 
-    result = surgery._fold_backbone_score_scale(model, 1)
+    result = surgery.fold_backbone_score_scale(model, 1)
 
     assert "Mul" not in {node.op_type for node in result.graph.node}
     np.testing.assert_array_equal(ReferenceEvaluator(result).run(None, {"x": x})[0], expected)
@@ -230,7 +260,7 @@ def test_surgery_folds_only_power_of_two_score_scales(load_script: Callable[[str
     surgery = load_script("surgery")
 
     with pytest.raises(ValueError, match="power-of-two scale"):
-        surgery._fold_backbone_score_scale(_attention_block(0.1), 1)
+        surgery.fold_backbone_score_scale(_attention_block(0.1), 1)
 
 
 def _metadata() -> dict:
@@ -256,34 +286,27 @@ def _metadata() -> dict:
 def test_compile_reads_each_declared_build_profile(
     load_script: Callable[[str], ModuleType], profile_id: str, backbone: dict
 ) -> None:
-    assert load_script("compile")._component_parameters(_metadata(), profile_id) == {
-        "backbone": backbone,
-        "decoder": {"precision": "w16a16", "calibration_bins": 2048, "calibration_samples": 20},
-    }
-
-
-def test_compile_describes_the_pipeline_and_rejects_undeclared_settings(
-    load_script: Callable[[str], ModuleType],
-) -> None:
     compile_module = load_script("compile")
-    parameters = {
-        "backbone": {"precision": "w8a16", "per_token": True},
-        "decoder": {"precision": "w16a16", "calibration_bins": 2048, "calibration_samples": 50},
+
+    assert compile_module.component_parameters(MODEL_DIR, profile_id, "backbone") == backbone
+    assert compile_module.component_parameters(MODEL_DIR, profile_id, "decoder") == {
+        "precision": "w16a16",
+        "calibration_bins": 2048,
+        "calibration_samples": 20,
     }
 
-    assert compile_module._pipeline_description(parameters) == (
-        "AFE W8A16 per-token backbone → CPU TopK/Gather → AFE W16A16 decoder (JAX execute)"
-    )
-    mixed = {**parameters, "backbone": {"precision": "w8a8", "bf16_regions": ["residual", "head"]}}
-    assert compile_module._pipeline_description(mixed) == (
-        "AFE W8A8 mixed (BF16 residual, head) backbone → CPU TopK/Gather → AFE W16A16 decoder (JAX execute)"
-    )
-    with pytest.raises(ValueError, match="no build profile 'w32a32'"):
-        compile_module._component_parameters(_metadata(), "w32a32")
+
+def test_compile_rejects_undeclared_settings(load_script: Callable[[str], ModuleType]) -> None:
+    quantize = load_script("quantize")
+
+    with pytest.raises(ValidationError, match="unknown build profile: w32a32"):
+        load_script("compile").compile_model(
+            Path("backbone.onnx"), Path("decoder.onnx"), "w32a32", None, Path("images"), Path("out")
+        )
     with pytest.raises(ValueError, match="unsupported precision: int8"):
-        compile_module._quantization_config({"precision": "int8"})
+        quantize.quantization_config({"precision": "int8"})
     with pytest.raises(ValueError, match="W8A8 component must declare calibration_bins"):
-        compile_module._quantization_config({"precision": "w8a8"})
+        quantize.quantization_config({"precision": "w8a8"})
 
 
 @pytest.mark.parametrize(
@@ -299,16 +322,16 @@ def test_compile_describes_the_pipeline_and_rejects_undeclared_settings(
 def test_quantization_config_states_calibration_and_per_token_per_precision(
     load_script: Callable[[str], ModuleType], parameters: dict, calibrates: bool, per_token: bool
 ) -> None:
-    compile_module = load_script("compile")
+    defines = _afe_stand_in("afe.apis.defines")
 
-    compile_module._quantization_config(parameters)
+    load_script("quantize").quantization_config(parameters)
 
-    arguments = compile_module.QuantizationParams.call_args.kwargs
+    arguments = defines.QuantizationParams.call_args.kwargs
     if calibrates:
-        compile_module.HistogramMSEMethod.assert_called_once_with(parameters["calibration_bins"])
-        assert arguments["calibration_method"] is compile_module.HistogramMSEMethod.return_value
+        defines.HistogramMSEMethod.assert_called_once_with(parameters["calibration_bins"])
+        assert arguments["calibration_method"] is defines.HistogramMSEMethod.return_value
     else:
-        assert arguments["calibration_method"] is compile_module.SkipCalibration.return_value
+        assert arguments["calibration_method"] is defines.SkipCalibration.return_value
     assert arguments.get("per_token_quant", False) is per_token
 
 
@@ -319,7 +342,7 @@ def test_quantization_config_rejects_per_token_outside_w8a16(
     parameters = {"precision": precision, "per_token": True, "calibration_bins": 2048, "calibration_samples": 50}
 
     with pytest.raises(ValueError, match="only a W8A16 component can declare per_token"):
-        load_script("compile")._quantization_config(parameters)
+        load_script("quantize").quantization_config(parameters)
 
 
 def test_compile_main_rejects_an_invocation_not_named_after_the_build_profile(
@@ -359,14 +382,14 @@ def test_the_decoder_calibrates_in_every_build_profile(load_script: Callable[[st
     compile_module = load_script("compile")
 
     for profile in _metadata()["build_profiles"]:
-        parameters = compile_module._component_parameters(_metadata(), profile["id"])
-        assert compile_module._calibrates(parameters["decoder"]), profile["id"]
+        decoder = compile_module.component_parameters(MODEL_DIR, profile["id"], "decoder")
+        assert "calibration_samples" in decoder, profile["id"]
 
 
 def test_only_calibrated_components_select_calibration_images(
     tmp_path: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
-    compile_module = load_script("compile")
+    calibration = load_script("calibration")
     for index in range(8):
         Image.new("RGB", (2, 2), color=(index, index, index)).save(tmp_path / f"{index}.jpg")
     calibrated = {
@@ -376,31 +399,19 @@ def test_only_calibrated_components_select_calibration_images(
     uncalibrated = {"backbone": {"precision": "w8a16"}, "decoder": {"precision": "w16a16"}}
     selection = {"seed": 42, "offset": 3, "samples": 3}
 
-    assert compile_module._calibration_names(uncalibrated, None, tmp_path, selection) == ()
-    names = compile_module._calibration_names(calibrated, tmp_path, tmp_path, selection)
-    assert names == compile_module.select_images(tmp_path, 42, 0, 3)
+    assert calibration.calibration_names(uncalibrated, None, tmp_path, selection) == ()
+    names = calibration.calibration_names(calibrated, tmp_path, tmp_path, selection)
+    assert names == calibration.select_images(tmp_path, 42, 0, 3)
+    assert calibration.fidelity_names(tmp_path, selection) == calibration.select_images(tmp_path, 42, 3, 3)
     with pytest.raises(ValueError, match="require --dataset"):
-        compile_module._calibration_names(calibrated, None, tmp_path, selection)
+        calibration.calibration_names(calibrated, None, tmp_path, selection)
+    with pytest.raises(ValueError, match="same verified dataset"):
+        calibration.calibration_names(calibrated, tmp_path / "other", tmp_path, selection)
     mismatched = {**calibrated, "backbone": {"precision": "w8a8", "calibration_bins": 1024, "calibration_samples": 4}}
     with pytest.raises(ValueError, match="must use the same images"):
-        compile_module._calibration_names(mismatched, tmp_path, tmp_path, selection)
+        calibration.calibration_names(mismatched, tmp_path, tmp_path, selection)
     with pytest.raises(ValueError, match="begin after the calibration images"):
-        compile_module._calibration_names(calibrated, tmp_path, tmp_path, {**selection, "offset": 2})
-
-
-def test_bf16_activation_components_quantize_without_calibration_data(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
-) -> None:
-    compile_module = load_script("compile")
-    loaded = MagicMock()
-    monkeypatch.setattr(compile_module, "onnx_source", MagicMock())
-    monkeypatch.setattr(compile_module, "load_model", MagicMock(return_value=loaded))
-
-    compile_module._quantize_component(
-        tmp_path / "graph.onnx", "backbone", {"precision": "w16a16"}, None, {"input": (1, 3, 8, 8)}
-    )
-
-    assert loaded.quantize.call_args.kwargs["calibration_data"] is None
+        calibration.calibration_names(calibrated, tmp_path, tmp_path, {**selection, "offset": 2})
 
 
 @pytest.mark.parametrize(("precision", "fp32_intermediates"), [("w8a8", False), ("w8a16", True), ("w16a16", True)])
@@ -408,26 +419,32 @@ def test_bf16_activation_layer_norms_keep_fp32_intermediates(
     precision: str, fp32_intermediates: bool, tmp_path: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
     compile_module = load_script("compile")
-    quantized = MagicMock()
+    calls = []
 
-    with pytest.raises(RuntimeError, match="expected one backbone MPK"):
-        compile_module._compile_component(quantized, tmp_path / "backbone", "backbone", precision)
+    def compile_component(output_path: str, log_level: int | None, **options: object) -> None:
+        calls.append(options)
 
-    assert quantized.compile.call_args.kwargs["layer_norm_use_fp32_intermediates"] is fp32_intermediates
+    quantized = SimpleNamespace(compile=compile_component)
+
+    # The fake writes no MPK, so the component also fails instead of passing an empty build directory on.
+    with pytest.raises(RuntimeError, match="expected one MPK"):
+        compile_module.compile_component(quantized, tmp_path / "backbone", "backbone", precision)
+
+    assert calls == [{"layer_norm_use_fp32_intermediates": fp32_intermediates}]
 
 
 @pytest.mark.parametrize("decoder_calibrates", [True, False])
-def test_backbone_outputs_survive_the_file_between_phases(
+def test_backbone_outputs_survive_the_file_between_processes(
     decoder_calibrates: bool, tmp_path: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
-    compile_module = load_script("compile")
+    helpers = load_script("utils.compile_helpers")
     arrays = [np.full((1, 2), index, dtype=np.float32) for index in range(5)]
-    outputs = compile_module._BackboneOutputs(*arrays[:3])
+    outputs = helpers.BackboneOutputs(*arrays[:3])
     if decoder_calibrates:
         outputs.calibration_features, outputs.calibration_proposals = arrays[3:]
 
     outputs.save(tmp_path / "backbone_outputs.npz")
-    loaded = compile_module._BackboneOutputs.load(tmp_path / "backbone_outputs.npz")
+    loaded = helpers.BackboneOutputs.load(tmp_path / "backbone_outputs.npz")
 
     for name, value in vars(outputs).items():
         if value is None:
@@ -437,25 +454,25 @@ def test_backbone_outputs_survive_the_file_between_phases(
 
 
 def test_backbone_features_convert_to_the_onnx_boundary_layout(load_script: Callable[[str], ModuleType]) -> None:
-    compile_module = load_script("compile")
-    batch, channels, height, width = compile_module.BOUNDARY_SHAPES[compile_module.FEATURES]
+    helpers = load_script("utils.compile_helpers")
+    batch, channels, height, width = helpers.BOUNDARY_SHAPES[helpers.FEATURES]
     nchw = np.arange(batch * channels * height * width, dtype=np.float32).reshape(batch, channels, height, width)
 
-    np.testing.assert_array_equal(compile_module._features_to_nchw(nchw.transpose(0, 2, 3, 1)), nchw)
-    assert compile_module._features_to_nchw(nchw) is nchw
+    np.testing.assert_array_equal(helpers.features_to_nchw(nchw.transpose(0, 2, 3, 1)), nchw)
+    assert helpers.features_to_nchw(nchw) is nchw
     with pytest.raises(RuntimeError, match="unexpected backbone feature shape"):
-        compile_module._features_to_nchw(nchw[:, :1])
+        helpers.features_to_nchw(nchw[:, :1])
 
 
 def test_mask_logits_convert_to_the_onnx_output_layout(load_script: Callable[[str], ModuleType]) -> None:
-    compile_module = load_script("compile")
-    batch, queries, height, width = compile_module.OUTPUT_SHAPES["masks"]
+    helpers = load_script("utils.compile_helpers")
+    batch, queries, height, width = helpers.OUTPUT_SHAPES["masks"]
     nchw = np.arange(batch * queries * height * width, dtype=np.float32).reshape(batch, queries, height, width)
 
-    np.testing.assert_array_equal(compile_module._masks_to_nchw(nchw.transpose(0, 2, 3, 1)), nchw)
-    assert compile_module._masks_to_nchw(nchw) is nchw
+    np.testing.assert_array_equal(helpers.masks_to_nchw(nchw.transpose(0, 2, 3, 1)), nchw)
+    assert helpers.masks_to_nchw(nchw) is nchw
     with pytest.raises(RuntimeError, match="unexpected mask logit shape"):
-        compile_module._masks_to_nchw(nchw[:, :1])
+        helpers.masks_to_nchw(nchw[:, :1])
 
 
 def test_model_declares_onnx_and_whole_model_benchmarks() -> None:
@@ -506,12 +523,12 @@ def test_surgery_folds_gelu_constants_into_the_mlp_weights(load_script: Callable
     x = np.random.RandomState(1).standard_normal((1, 4, 8)).astype(np.float32)
     expected = ReferenceEvaluator(model).run(None, {"x": x})[0]
 
-    result = surgery._fold_gelu_constants(model, 1)
+    result = surgery.fold_gelu_constants(model, 1)
 
     assert [node.op_type for node in result.graph.node] == ["MatMul", "Add", "Erf", "Add", "Mul", "MatMul"]
     np.testing.assert_allclose(ReferenceEvaluator(result).run(None, {"x": x})[0], expected, rtol=1e-5, atol=1e-5)
     with pytest.raises(ValueError, match="expected 2"):
-        surgery._fold_gelu_constants(_gelu_mlp(), 2)
+        surgery.fold_gelu_constants(_gelu_mlp(), 2)
 
 
 def _query_sine_embedding(width: int = 8) -> onnx.ModelProto:
@@ -586,14 +603,16 @@ def test_surgery_merges_the_query_sine_embedding_into_one_sin(load_script: Calla
     coords = np.random.RandomState(2).uniform(0, 1, (1, 3, 4)).astype(np.float32)
     expected = ReferenceEvaluator(model).run(None, {"coords": coords})[0]
 
-    result = surgery._merge_query_sine_embedding(model)
+    result = surgery.merge_query_sine_embedding(model)
 
     assert [node.op_type for node in result.graph.node] == ["MatMul", "Add", "Sin"]
     np.testing.assert_allclose(ReferenceEvaluator(result).run(None, {"coords": coords})[0], expected, atol=1e-5)
 
 
-def test_surgery_marks_bf16_operations_and_their_first_readers(load_script: Callable[[str], ModuleType]) -> None:
-    surgery = load_script("surgery")
+def test_mixed_precision_marks_bf16_operations_and_their_first_readers(
+    load_script: Callable[[str], ModuleType],
+) -> None:
+    quantize = load_script("quantize")
     constant = onnx.numpy_helper.from_array
     model = _model(
         [
@@ -614,8 +633,9 @@ def test_surgery_marks_bf16_operations_and_their_first_readers(load_script: Call
         ],
     )
 
-    marks = surgery._precision_marks(model, {"norm", "relu"})
-    surgery._insert_precision_hints(model, marks)
+    helpers = load_script("utils.compile_helpers")
+    marks = helpers.precision_marks(model, {"norm", "relu"}, quantize.LAYOUT_OPS)
+    helpers.insert_precision_hints(model, marks)
 
     onnx.checker.check_model(model)
     assert marks == {"norm": "bfloat16", "relu": "bfloat16", "projection": "int8"}
@@ -640,7 +660,7 @@ def test_surgery_marks_bf16_operations_and_their_first_readers(load_script: Call
 def test_only_the_outputs_region_promotes_the_operations_producing_backbone_outputs(
     load_script: Callable[[str], ModuleType],
 ) -> None:
-    surgery = load_script("surgery")
+    quantize = load_script("quantize")
 
     def node(name: str, op_type: str) -> SimpleNamespace:
         return SimpleNamespace(name=name, op_type=op_type)
@@ -651,13 +671,13 @@ def test_only_the_outputs_region_promotes_the_operations_producing_backbone_outp
         "outputs": [node("box", "Add"), node("boxes", "Concat")],
     }
 
-    assert surgery._promoted(found, ["residual", "head"]) == {"norm", "exp"}
-    assert surgery._promoted(found, ["residual", "head", "outputs"]) == {"norm", "exp", "box", "boxes"}
+    assert quantize._promoted(found, ["residual", "head"]) == {"norm", "exp"}
+    assert quantize._promoted(found, ["residual", "head", "outputs"]) == {"norm", "exp", "box", "boxes"}
 
 
 def test_decoder_regions_leave_the_mask_branch_int8(load_script: Callable[[str], ModuleType]) -> None:
-    surgery = load_script("surgery")
-    softmaxes = [f"softmax_{index}" for index in range(surgery.DECODER_SOFTMAXES)]
+    quantize = load_script("quantize")
+    softmaxes = [f"softmax_{index}" for index in range(quantize.DECODER_SOFTMAXES)]
     values = ["features", *softmaxes]
     nodes = [
         onnx.helper.make_node("Softmax", [source], [name], name=name, axis=-1)
@@ -671,21 +691,21 @@ def test_decoder_regions_leave_the_mask_branch_int8(load_script: Callable[[str],
     ]
     model = _model(nodes, [_value("features", [1, 4])], [_value(name, [1, 4]) for name in ("dets", "labels", "masks")])
 
-    found = surgery._decoder_region_operations(model)
+    found = quantize._decoder_region_operations(model)
 
     assert {node.name for node in found["transformer"]} == {*softmaxes, "box", "class"}
     assert {node.name for node in found["outputs"]} == {"box", "class", "mask_product"}
-    assert surgery._promoted(found, ["transformer", "outputs"]) == {*softmaxes, "box", "class", "mask_product"}
-    with pytest.raises(ValueError, match=f"expected {surgery.DECODER_SOFTMAXES} decoder softmaxes, found"):
-        surgery._decoder_region_operations(_model(nodes[1:], model.graph.input, model.graph.output))
+    assert quantize._promoted(found, ["transformer", "outputs"]) == {*softmaxes, "box", "class", "mask_product"}
+    with pytest.raises(ValueError, match=f"expected {quantize.DECODER_SOFTMAXES} decoder softmaxes, found"):
+        quantize._decoder_region_operations(_model(nodes[1:], model.graph.input, model.graph.output))
 
 
 def test_bf16_regions_require_the_mixed_token(load_script: Callable[[str], ModuleType]) -> None:
-    compile_module = load_script("compile")
+    quantize = load_script("quantize")
     w16a16 = {"precision": "w16a16"}
 
     def regions(profile_id: str, backbone: dict, decoder: dict = w16a16) -> dict[str, list[str]]:
-        return compile_module._bf16_regions(profile_id, {"backbone": backbone, "decoder": decoder})
+        return quantize.component_bf16_regions(profile_id, {"backbone": backbone, "decoder": decoder})
 
     w8a8 = {"precision": "w8a8", "bf16_regions": ["residual", "head"]}
     assert regions("w8a8_mixed_w16a16", w8a8) == {"backbone": ["residual", "head"], "decoder": []}
@@ -714,8 +734,10 @@ def test_bf16_regions_require_the_mixed_token(load_script: Callable[[str], Modul
 def test_the_bf16_guard_requires_the_operations_afe_quantized_in_bf16(
     load_script: Callable[[str], ModuleType],
 ) -> None:
-    compile_module = load_script("compile")
-    bf16 = compile_module.QuantizationPrecision.BFLOAT_16
+    quantize = load_script("quantize")
+    from afe.core.configs import QuantizationPrecision
+
+    bf16 = QuantizationPrecision.BFLOAT_16
     softmax, add = type("SoftmaxOp", (), {}), type("AddActivationOp", (), {})
 
     def node(operation: type, precision: object) -> SimpleNamespace:
@@ -725,15 +747,15 @@ def test_the_bf16_guard_requires_the_operations_afe_quantized_in_bf16(
     def quantized(*nodes: SimpleNamespace) -> SimpleNamespace:
         return SimpleNamespace(_net=SimpleNamespace(iter_nodes_recursive=lambda: iter(nodes)))
 
-    blocks = compile_module.GLOBAL_ATTENTION_BLOCKS
+    blocks = quantize.GLOBAL_ATTENTION_BLOCKS
     global_softmaxes = [node(softmax, bf16) for _ in range(blocks)]
 
     def require(nodes: list[SimpleNamespace], component_id: str, regions: list[str]) -> None:
-        compile_module._require_bf16_regions(quantized(*nodes), component_id, regions)
+        quantize.require_mixed_precision(quantized(*nodes), component_id, regions)
 
     require([*global_softmaxes, node(softmax, "int8")], "backbone", ["attention_global"])
     require([node(add, bf16), node(softmax, "int8")], "backbone", ["residual"])
-    decoder_softmaxes = [node(softmax, bf16) for _ in range(compile_module.DECODER_SOFTMAXES)]
+    decoder_softmaxes = [node(softmax, bf16) for _ in range(quantize.DECODER_SOFTMAXES)]
     require(decoder_softmaxes, "decoder", ["transformer", "outputs"])
     with pytest.raises(RuntimeError, match=f"including {blocks} softmaxes"):
         require(global_softmaxes[:-1], "backbone", ["attention_global"])
@@ -741,18 +763,479 @@ def test_the_bf16_guard_requires_the_operations_afe_quantized_in_bf16(
         require([node(add, "int8")], "backbone", ["residual"])
     with pytest.raises(RuntimeError, match="including 0 softmaxes"):
         require([node(add, bf16), node(softmax, bf16)], "backbone", ["residual"])
-    with pytest.raises(RuntimeError, match=f"including {compile_module.DECODER_SOFTMAXES} softmaxes"):
+    with pytest.raises(RuntimeError, match=f"including {quantize.DECODER_SOFTMAXES} softmaxes"):
         require(decoder_softmaxes[:-1], "decoder", ["transformer"])
 
 
-def test_an_afe_system_exit_fails_the_phase(
-    monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
-) -> None:
-    compile_module = load_script("compile")
-    monkeypatch.setattr(compile_module.logging, "basicConfig", lambda **_: None)
-
+def test_an_afe_system_exit_fails_the_step() -> None:
     def quantize() -> None:
         raise SystemExit()
 
-    with pytest.raises(RuntimeError, match="quantize stopped in AFE"):
-        compile_module._execute_phase(quantize, {})
+    with pytest.raises(RuntimeError, match="quantize failed"):
+        _run_subprocess_worker(quantize, {})
+
+
+def _afe_stand_in(name: str) -> MagicMock:
+    """The conftest stand-in for an AFE module, or a skip where the Model Compiler is installed."""
+    module = sys.modules.get(name)
+    if not isinstance(module, MagicMock):
+        pytest.skip(f"{name} is installed; these checks read its conftest stand-in")
+    return module
+
+
+def _relu_graph() -> onnx.ModelProto:
+    return _model([onnx.helper.make_node("Relu", ["x"], ["y"], name="relu")], [_value("x", [1])], [_value("y", [1])])
+
+
+def _declared_profiles() -> list[str]:
+    return [profile["id"] for profile in _metadata()["build_profiles"]]
+
+
+# model.yaml keeps the w8a8_mixed_w16a16 recipe, which marks the backbone, commented out; compile.py still supports it.
+BACKBONE_MIXED_PARAMETERS = {
+    "backbone": {
+        "precision": "w8a8",
+        "calibration_bins": 1024,
+        "calibration_samples": 20,
+        "bf16_regions": ["residual", "attention_global", "projector", "head", "outputs"],
+    },
+    "decoder": {"precision": "w16a16", "calibration_bins": 2048, "calibration_samples": 20},
+}
+
+
+def _use_backbone_mixed_recipe(monkeypatch: pytest.MonkeyPatch, *modules: ModuleType) -> None:
+    """Make each module read the kept w8a8_mixed_w16a16 recipe as if model.yaml declared it."""
+    for module in modules:
+        monkeypatch.setattr(
+            module, "component_parameters", lambda _, __, component_id: BACKBONE_MIXED_PARAMETERS[component_id]
+        )
+
+
+@pytest.mark.parametrize("component_id", ["backbone", "decoder"])
+@pytest.mark.parametrize("profile_id", _declared_profiles())
+def test_mixed_precision_leaves_the_converted_graph_unmarked_without_regions(
+    profile_id: str, component_id: str, load_script: Callable[[str], ModuleType]
+) -> None:
+    quantize = load_script("quantize")
+    model = _relu_graph()
+    regions = quantize.component_parameters(MODEL_DIR, profile_id, component_id).get("bf16_regions")
+
+    if regions:
+        # A real component is needed to find the regions; a graph without them is rejected before any mark.
+        expected = {"backbone": "backbone blocks", "decoder": "decoder softmaxes"}[component_id]
+        with pytest.raises(ValueError, match=expected):
+            quantize.apply_mixed_precision(model, profile_id, component_id)
+        return
+
+    assert quantize.apply_mixed_precision(model, profile_id, component_id) is model
+
+
+# Named recipe_id, not profile_id, so the kept w8a8_mixed_w16a16 recipe runs instead of being skipped as undeclared.
+@pytest.mark.parametrize(
+    ("recipe_id", "component_id"), [("w8a16_w8a8_mixed", "decoder"), ("w8a8_mixed_w16a16", "backbone")]
+)
+def test_mixed_precision_marks_a_copy_and_reads_the_profile(
+    recipe_id: str, component_id: str, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    quantize = load_script("quantize")
+    if recipe_id == "w8a8_mixed_w16a16":
+        _use_backbone_mixed_recipe(monkeypatch, quantize)
+    model = _model(
+        [
+            onnx.helper.make_node("Relu", ["x"], ["hidden"], name="inside"),
+            onnx.helper.make_node("Relu", ["hidden"], ["y"], name="reader"),
+        ],
+        [_value("x", [1])],
+        [_value("y", [1])],
+    )
+    original = model.SerializeToString()
+    regions = quantize.COMPONENT_BF16_REGIONS[component_id]
+    monkeypatch.setattr(
+        quantize, f"_{component_id}_region_operations", lambda graph: dict.fromkeys(regions, [graph.graph.node[0]])
+    )
+
+    marked = quantize.apply_mixed_precision(model, recipe_id, component_id)
+
+    assert model.SerializeToString() == original
+    assert [(node.name, node.op_type) for node in marked.graph.node] == [
+        ("inside", "Relu"),
+        ("inside/AnnotatePrecision", "AnnotatePrecision"),
+        ("reader", "Relu"),
+        ("reader/AnnotatePrecision", "AnnotatePrecision"),
+    ]
+    # The profile marks only the component that declares regions.
+    other = {"backbone": "decoder", "decoder": "backbone"}[component_id]
+    assert quantize.apply_mixed_precision(model, recipe_id, other) is model
+
+
+def test_mixed_precision_rejects_an_undeclared_profile(load_script: Callable[[str], ModuleType]) -> None:
+    with pytest.raises(ValidationError, match="unknown build profile: w8a16_mixed"):
+        load_script("quantize").apply_mixed_precision(_relu_graph(), "w8a16_mixed", "decoder")
+
+
+def _fake_mpk(
+    directory: Path,
+    name: str,
+    shapes: tuple[dict[str, list[int]], list[list[int]]],
+    host_processor: str | None = None,
+    repeat_input: bool = False,
+) -> None:
+    input_shapes, output_shapes = shapes
+    input_nodes = [{"name": tensor, "size": int(np.prod(shape)) * 4} for tensor, shape in input_shapes.items()]
+    manifest = {
+        "input_nodes": input_nodes + input_nodes[:1] if repeat_input else input_nodes,
+        "plugins": [
+            {
+                "processor": "MLA",
+                "sequence": 1,
+                "config_params": {"kernel": "pass_through"},
+                "output_nodes": [{"size": int(np.prod(shape)) * 4} for shape in output_shapes],
+            }
+        ],
+    }
+    if host_processor:
+        manifest["plugins"].insert(0, {"processor": host_processor, "sequence": 0, "config_params": {}})
+    with tarfile.open(directory / f"{name}_mpk.tar.gz", "w:gz") as archive:
+        for member, content in ((f"{name}.elf", b"elf"), (f"{name}_mpk.json", json.dumps(manifest).encode())):
+            info = tarfile.TarInfo(member)
+            info.size = len(content)
+            archive.addfile(info, io.BytesIO(content))
+
+
+def _images(directory: Path, count: int) -> Path:
+    """A dataset directory of solid images whose level is their index."""
+    directory.mkdir()
+    for index in range(count):
+        Image.new("RGB", (2, 2), color=(index, index, index)).save(directory / f"{index:02d}.jpg")
+    return directory
+
+
+# Named recipe_id, not profile_id, so the kept w8a8_mixed_w16a16 recipe runs instead of being skipped as undeclared.
+@pytest.mark.parametrize("recipe_id", [*_declared_profiles(), "w8a8_mixed_w16a16"])
+def test_the_decoder_calibrates_and_measures_fidelity_on_the_quantized_backbone_outputs(
+    recipe_id: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    # Calibration batches and execute inputs then reach the stand-in compiler as plain dicts keyed by input name.
+    monkeypatch.setattr(_afe_stand_in("afe.apis.defines"), "InputName", str)
+    monkeypatch.setattr(_afe_stand_in("afe.core.utils"), "convert_data_generator_to_iterable", lambda data: data)
+    monkeypatch.setattr(_afe_stand_in("sima_utils.data.data_generator"), "DataGenerator", dict)
+    compile_module = load_script("compile")
+    if recipe_id == "w8a8_mixed_w16a16":
+        _use_backbone_mixed_recipe(monkeypatch, compile_module)
+    calibration = load_script("calibration")
+    surgery = load_script("surgery")
+    dataset = _images(tmp_path / "coco", 55)
+    build_dir = tmp_path / "build"
+    build_dir.mkdir()
+    parameters = {
+        component_id: compile_module.component_parameters(MODEL_DIR, recipe_id, component_id)
+        for component_id in compile_module.COMPONENT_IDS
+    }
+    selection = _metadata()["numerical_fidelity"]["selection"]
+    calibration_names = calibration.calibration_names(parameters, dataset, dataset, selection)
+    evaluation_names = calibration.fidelity_names(dataset, selection)
+    batch, channels, height, width = surgery.BOUNDARY_SHAPES[surgery.FEATURES]
+
+    # Each output depends on the image, so a wrong image or a wrong pairing changes what the decoder receives.
+    def backbone(inputs: dict) -> list[np.ndarray]:
+        level = float(inputs[surgery.INPUT][0, 0, 0, 0])
+        count = surgery.PROPOSAL_COUNT
+        scores = np.cos(np.arange(count, dtype=np.float32) * (1 + level))[None]
+        boxes = level + np.arange(count * 4, dtype=np.float32).reshape(1, count, 4)
+        return [np.full((batch, height, width, channels), level, dtype=np.float32), scores, boxes]
+
+    def decoder(inputs: dict) -> list[np.ndarray]:
+        level = inputs[surgery.FEATURES][0, 0, 0, 0]
+        labels = np.full(surgery.OUTPUT_SHAPES["labels"], level, dtype=np.float32)
+        # The mask logits come back NHWC, as AFE may return them.
+        _, queries, mask_height, mask_width = surgery.OUTPUT_SHAPES["masks"]
+        masks = np.full((1, mask_height, mask_width, queries), level, dtype=np.float32)
+        return [inputs[surgery.PROPOSALS], labels, masks]
+
+    def handoff(image: np.ndarray) -> tuple[float, np.ndarray]:
+        """The feature level and top proposals the decoder must receive for one NCHW image."""
+        _, scores, boxes = backbone({surgery.INPUT: calibration.to_afe_layout(image[None])})
+        return float(image[0, 0, 0]), calibration.select_top_proposals(scores, boxes)[0]
+
+    quantized_calls, imported, checked, compiled = [], [], [], []
+
+    def quantize(**options: object) -> SimpleNamespace:
+        quantized_calls.append(options)
+        execute = backbone if str(options["model_name"]).endswith("backbone") else decoder
+        return SimpleNamespace(execute=lambda inputs, use_jax: execute(inputs))
+
+    monkeypatch.setattr(compile_module, "onnx_source", lambda graph, **options: imported.append(options) or graph)
+    monkeypatch.setattr(compile_module, "load_model", lambda importer, target: SimpleNamespace(quantize=quantize))
+    monkeypatch.setattr(
+        compile_module,
+        "require_mixed_precision",
+        lambda quantized, component_id, regions: checked.append((component_id, regions)),
+    )
+    # Compiling and auditing an MPK have their own tests; the steps pass each other only arrays in build_dir.
+    monkeypatch.setattr(
+        compile_module,
+        "compile_component",
+        lambda quantized, directory, component_id, precision: compiled.append((component_id, precision)),
+    )
+    evaluation = [handoff(image) for image in calibration.load_images(dataset, evaluation_names)]
+    np.savez(
+        build_dir / load_script("utils.compile_helpers").REFERENCE_OUTPUTS,
+        dets=np.stack([proposals for _, proposals in evaluation]),
+        labels=np.stack([np.full(surgery.OUTPUT_SHAPES["labels"][1:], level) for level, _ in evaluation]),
+        masks=np.stack([np.full(surgery.OUTPUT_SHAPES["masks"][1:], level) for level, _ in evaluation]),
+    )
+
+    compile_module.compile_backbone(
+        graph=tmp_path / "backbone.onnx",
+        build_dir=build_dir,
+        profile_id=recipe_id,
+        parameters=parameters,
+        calibration_dataset=dataset,
+        calibration_names=calibration_names,
+        fidelity_dataset=dataset,
+        evaluation_names=evaluation_names,
+    )
+    compile_module.compile_decoder(tmp_path / "decoder.onnx", build_dir, recipe_id, parameters["decoder"], "candidate")
+
+    regions = {component_id: declared.get("bf16_regions") for component_id, declared in parameters.items()}
+    assert checked == [(component_id, regions[component_id]) for component_id in parameters if regions[component_id]]
+    assert compiled == [(component_id, parameters[component_id]["precision"]) for component_id in parameters]
+    assert [options["model_name"] for options in quantized_calls] == [
+        f"{MODEL_DIR.name}_{recipe_id}_{component_id}" for component_id in parameters
+    ]
+    backbone_input, decoder_input = imported
+    assert backbone_input["shape_dict"] == {surgery.INPUT: tuple(surgery.INPUT_SHAPE)}
+    assert decoder_input["shape_dict"] == {
+        name: tuple(surgery.BOUNDARY_SHAPES[name]) for name in (surgery.FEATURES, surgery.PROPOSALS)
+    }
+    for options in imported:
+        assert options["layout"] == "NCHW"
+        assert options["flexible_batch_size"] is True
+
+    backbone_options, decoder_options = quantized_calls
+    images = calibration.load_images(dataset, calibration_names)
+    if "calibration_samples" in parameters["backbone"]:
+        np.testing.assert_array_equal(
+            backbone_options["calibration_data"][surgery.INPUT], calibration.to_afe_layout(images)
+        )
+    else:
+        assert backbone_options["calibration_data"] is None
+    # The decoder calibrates on the quantized backbone's NHWC features and the top proposals the host selects.
+    expected = [handoff(image) for image in images]
+    decoder_data = decoder_options["calibration_data"]
+    np.testing.assert_array_equal(
+        decoder_data[surgery.FEATURES],
+        np.stack([np.full((height, width, channels), level, dtype=np.float32) for level, _ in expected]),
+    )
+    np.testing.assert_array_equal(decoder_data[surgery.PROPOSALS], np.stack([proposals for _, proposals in expected]))
+    # Fidelity pairs each evaluation image's decoder outputs with its reference, so they agree exactly.
+    fidelity = json.loads((build_dir / "fidelity.json").read_text(encoding="utf-8"))
+    assert fidelity["samples"] == len(evaluation_names)
+    assert [metric["max_absolute_error"] for metric in fidelity["metrics"]] == [0.0] * len(surgery.OUTPUTS)
+
+
+# Named recipe_id, not profile_id, so the kept w8a8_mixed_w16a16 recipe runs instead of being skipped as undeclared.
+@pytest.mark.parametrize("recipe_id", [*_declared_profiles(), "w8a8_mixed_w16a16"])
+def test_compile_records_the_graph_and_precision_of_each_component(
+    recipe_id: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    compile_module = load_script("compile")
+    if recipe_id == "w8a8_mixed_w16a16":
+        _use_backbone_mixed_recipe(monkeypatch, compile_module)
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    dataset = _images(tmp_path / "coco", 55)
+    sources = {"backbone": tmp_path / "backbone.onnx", "decoder": tmp_path / "decoder.onnx"}
+    for component_id, source in sources.items():
+        source.write_bytes(f"converted {component_id}".encode())
+    compiled, candidates = {}, []
+
+    # Each step leaves the files the next one reads; the steps have their own tests.
+    def run_in_subprocess(target: Callable[..., None], **arguments: object) -> None:
+        build_dir = arguments["build_dir"]
+        if target is compile_module.prepare_graphs:
+            for component_id, graph in arguments["marked_graphs"].items():
+                graph.parent.mkdir(exist_ok=True)
+                graph.write_bytes(f"marked {component_id}".encode())
+            return
+        component_id = "backbone" if target is compile_module.compile_backbone else "decoder"
+        compiled[component_id] = arguments["graph"].read_bytes()
+        directory = build_dir / f"{MODEL_DIR.name}_{recipe_id}_{component_id}"
+        directory.mkdir()
+        (directory / f"{directory.name}_mpk.tar.gz").write_bytes(b"mpk")
+        if component_id == "decoder":
+            candidates.append(arguments["candidate"])
+            (build_dir / "fidelity.json").write_text("{}", encoding="utf-8")
+
+    monkeypatch.setattr(compile_module, "run_in_subprocess", run_in_subprocess)
+    parameters = {
+        component_id: compile_module.component_parameters(MODEL_DIR, recipe_id, component_id)
+        for component_id in compile_module.COMPONENT_IDS
+    }
+    output_dir = tmp_path / "out"
+
+    compile_module.compile_model(sources["backbone"], sources["decoder"], recipe_id, dataset, dataset, output_dir)
+
+    # The converted graphs stay as published; a mixed profile compiles a marked copy of each component it marks.
+    assert compiled == {
+        component_id: f"{'marked' if declared.get('bf16_regions') else 'converted'} {component_id}".encode()
+        for component_id, declared in parameters.items()
+    }
+    assert {component_id: source.read_bytes() for component_id, source in sources.items()} == {
+        component_id: f"converted {component_id}".encode() for component_id in sources
+    }
+    manifest = json.loads((output_dir / "compile-outputs.json").read_text(encoding="utf-8"))
+    assert manifest["derived_graphs"] == [
+        {"component_id": component_id, "sha256": hashlib.sha256(graph).hexdigest()}
+        for component_id, graph in compiled.items()
+    ]
+    # The fidelity candidate names each component's declared precision and BF16 regions, with the host step between.
+    (candidate,) = candidates
+    backbone_text, decoder_text = candidate.split("CPU TopK/Gather")
+    for component_id, text in (("backbone", backbone_text), ("decoder", decoder_text)):
+        declared = parameters[component_id]
+        assert component_id in text
+        assert declared["precision"].upper() in text
+        assert ("per-token" in text) is bool(declared.get("per_token"))
+        assert ("BF16" in text) is bool(declared.get("bf16_regions"))
+        assert all(region in text for region in declared.get("bf16_regions", []))
+
+
+def test_the_mpk_audit_rejects_a_host_stage_a_repeated_input_or_another_interface(
+    tmp_path: Path, load_script: Callable[[str], ModuleType]
+) -> None:
+    compile_module = load_script("compile")
+    shapes = compile_module.COMPONENT_SHAPES
+    archive = tmp_path / "decoder_mpk.tar.gz"
+    _fake_mpk(tmp_path, "decoder", shapes["decoder"])
+
+    audit_float32_single_mla_mpk(archive, *shapes["decoder"])
+    with pytest.raises(RuntimeError, match="MPK input interface mismatch"):
+        audit_float32_single_mla_mpk(archive, *shapes["backbone"])
+    for processor in ("A65", "CPU"):
+        _fake_mpk(tmp_path, "decoder", shapes["decoder"], processor)
+        with pytest.raises(RuntimeError, match="host=1"):
+            audit_float32_single_mla_mpk(archive, *shapes["decoder"])
+    _fake_mpk(tmp_path, "decoder", shapes["decoder"], repeat_input=True)
+    with pytest.raises(RuntimeError, match="repeats an input"):
+        audit_float32_single_mla_mpk(archive, *shapes["decoder"])
+
+
+def test_the_compiled_build_holds_audited_components_and_its_declared_fidelity(
+    compiled: Path, build_profile: str, load_script: Callable[[str], ModuleType]
+) -> None:
+    compile_module = load_script("compile")
+    metadata = _metadata()
+    declared = metadata["numerical_fidelity"]
+
+    manifest = json.loads((compiled / "compile-outputs.json").read_text(encoding="utf-8"))
+    fidelity = json.loads((compiled / "fidelity.json").read_text(encoding="utf-8"))
+
+    assert manifest["model_id"] == metadata["id"]
+    assert sorted(output["component_id"] for output in manifest["outputs"]) == sorted(compile_module.COMPONENT_IDS)
+    # Each MPK is one MLA segment with no host stage, at the tensor sizes the other component and the host expect.
+    for output in manifest["outputs"]:
+        audit_float32_single_mla_mpk(
+            compiled / output["mpk_path"], *compile_module.COMPONENT_SHAPES[output["component_id"]]
+        )
+    assert (fidelity["model_id"], fidelity["build_profile_id"]) == (metadata["id"], build_profile)
+    assert fidelity["selection"] == declared["selection"]
+    assert fidelity["samples"] == declared["selection"]["samples"]
+    assert [metric["name"] for metric in fidelity["metrics"]] == declared["outputs"]
+
+
+def _mixed_parameters(load_script: Callable[[str], ModuleType]) -> dict[str, dict]:
+    compile_module = load_script("compile")
+    return {
+        component_id: compile_module.component_parameters(MODEL_DIR, "w8a16_w8a8_mixed", component_id)
+        for component_id in compile_module.COMPONENT_IDS
+    }
+
+
+@pytest.mark.parametrize(
+    ("backbone", "decoder", "message"),
+    [
+        ({}, {"bf16_regions": ["embed"]}, r"unknown decoder BF16 regions \['embed'\]"),
+        ({}, {"bf16_regions": ["transformer", "transformer"]}, "distinct regions of a W8A8 decoder"),
+        ({"bf16_regions": ["residual"]}, {}, "distinct regions of a W8A8 backbone"),
+    ],
+)
+def test_compile_rejects_a_region_declaration_before_reading_data(
+    backbone: dict,
+    decoder: dict,
+    message: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    load_script: Callable[[str], ModuleType],
+) -> None:
+    compile_module = load_script("compile")
+    declared = _mixed_parameters(load_script)
+    declared["backbone"] = {**declared["backbone"], **backbone}
+    declared["decoder"] = {**declared["decoder"], **decoder}
+    monkeypatch.setattr(compile_module, "component_parameters", lambda _, __, component_id: declared[component_id])
+    started = []
+    monkeypatch.setattr(compile_module, "run_in_subprocess", lambda target, **_: started.append(target.__name__))
+    decoder_source = tmp_path / "decoder.onnx"
+    onnx.save(_relu_graph(), decoder_source)
+    source_bytes = decoder_source.read_bytes()
+    # A missing dataset would fail on its first read, so the error below comes before any data access.
+    missing = tmp_path / "missing"
+
+    with pytest.raises(ValueError, match=message):
+        compile_module.compile_model(
+            tmp_path / "backbone.onnx", decoder_source, "w8a16_w8a8_mixed", missing, missing, tmp_path / "out"
+        )
+
+    assert started == []
+    assert decoder_source.read_bytes() == source_bytes
+    assert not (tmp_path / "out").exists()
+
+
+def test_compile_refuses_a_mixed_profile_whose_marked_graph_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    compile_module = load_script("compile")
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    started = []
+    # Graph preparation "succeeds" without writing the marked copy; the decoder must not compile unmarked.
+    monkeypatch.setattr(compile_module, "run_in_subprocess", lambda target, **_: started.append(target.__name__))
+    dataset = tmp_path / "coco"
+    dataset.mkdir()
+    for index in range(55):
+        Image.new("RGB", (2, 2), color=(index, index, index)).save(dataset / f"{index:02d}.jpg")
+
+    with pytest.raises(RuntimeError, match="wrote no marked decoder"):
+        compile_module.compile_model(
+            tmp_path / "backbone.onnx",
+            tmp_path / "decoder.onnx",
+            "w8a16_w8a8_mixed",
+            dataset,
+            dataset,
+            tmp_path / "out",
+        )
+
+    assert started == ["prepare_graphs"]
+
+
+def test_graph_preparation_fails_when_a_mixed_profile_marks_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    compile_module = load_script("compile")
+    monkeypatch.setattr(compile_module, "save_reference", lambda *_: None)
+    monkeypatch.setattr(compile_module, "load_images", lambda *_: np.zeros((1, 3, 312, 312), dtype=np.float32))
+    monkeypatch.setattr(compile_module, "apply_mixed_precision", lambda model, profile_id, component_id: model)
+    decoder_source = tmp_path / "decoder.onnx"
+    onnx.save(_relu_graph(), decoder_source)
+    marked = tmp_path / "graphs" / "decoder.onnx"
+
+    with pytest.raises(RuntimeError, match="marked none"):
+        compile_module.prepare_graphs(
+            tmp_path / "backbone.onnx",
+            decoder_source,
+            {"decoder": marked},
+            "w8a16_w8a8_mixed",
+            tmp_path,
+            ("0.jpg",),
+            tmp_path,
+        )
+
+    assert not marked.exists()

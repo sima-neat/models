@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import pytest
 from model_registry.model_tests import measured_shortfalls
 
 
@@ -23,6 +24,14 @@ def test_execution_plan_takes_the_benchmark_frame(performance: dict[str, Any]) -
     (component,) = performance["components"].values()
     (frame,) = component["execution_plan"]["edges"][0]["tensors"]
     assert frame["shape"] == [1, 720, 1280, 3]
+
+
+def test_decoder_keeps_the_detections_the_inference_defaults_request(performance: dict[str, Any]) -> None:
+    (component,) = performance["components"].values()
+    (decoder,) = (node for node in component["execution_plan"]["nodes"] if node["kind"] == "SimaBoxDecode")
+    settings = decoder["settings"]
+    assert (settings["decode_type"], settings["num_classes"], settings["top_k"]) == ("yolo26", 80, 300)
+    assert settings["detection_threshold"] == pytest.approx(0.001)
 
 
 def test_mla_stats_collected(performance: dict[str, Any]) -> None:

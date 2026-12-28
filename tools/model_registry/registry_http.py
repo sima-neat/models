@@ -1,14 +1,17 @@
 """Registry HTTP transport shared by author-safe reads and CI publication."""
+
 from __future__ import annotations
 
 import json
 import os
 import random
+import re
 import subprocess
 import tempfile
 import time
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import urlsplit
 
 from .errors import ModelRegistryError
 
@@ -111,7 +114,6 @@ class SigV4RegistryClient:
         raise AssertionError("unreachable")
 
 
-
 def iam_read_api_url() -> str:
     """The registry API whose reads read_registry_json_authenticated signs, or "" when it signs none."""
     return os.environ.get("MODEL_REGISTRY_IAM_READ_API_URL", "").rstrip("/")
@@ -129,7 +131,7 @@ def read_registry_json_authenticated(url: str) -> JsonObject:
             raise RegistryPublicationError("AWS_REGION is required for authenticated registry reads")
         prefix = "MODEL_REGISTRY_READ_AWS" if os.environ.get("MODEL_REGISTRY_READ_AWS_ACCESS_KEY_ID") else "AWS"
         return SigV4RegistryClient(iam_api, region, credential_env_prefix=prefix).request(
-            "GET", url[len(iam_api):], None, ""
+            "GET", url[len(iam_api) :], None, ""
         )
     # An orchestrator run starts every build's benchmark at once, so the public endpoint rate-limits a burst of
     # reads; retry those with jittered backoff so the requests spread out.
@@ -137,10 +139,17 @@ def read_registry_json_authenticated(url: str) -> JsonObject:
         try:
             return read_registry_json(url)
         except FetchError as exc:
+            # Restricted builds need fresh links on both the staging worker and the board.
+            # Rebuild only the exact artifact route against the trusted IAM endpoint.
+            path = urlsplit(url).path
+            artifact_path = r"/v1/runs/[0-9a-fA-F-]{36}/artifacts/(?:mpk|package|llima|file-[a-f0-9]{64}|onnx)"
+            if iam_api and getattr(exc.__cause__, "code", None) == 403 and re.fullmatch(artifact_path, path):
+                try:
+                    return read_registry_json_authenticated(iam_api + path)
+                except RegistryPublicationError as signed:
+                    raise RegistryPublicationError(f"{exc}; the signed retry also failed: {signed}") from signed
             # read_registry_json raises an HTTP failure from its HTTPError, which carries the status.
             if getattr(exc.__cause__, "code", None) not in {429, 502, 503, 504} or attempt == 5:
                 raise RegistryPublicationError(str(exc)) from exc
         time.sleep(2 ** (attempt - 1) + random.uniform(0, 1))
     raise AssertionError("unreachable")
-
-

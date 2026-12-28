@@ -1,28 +1,46 @@
-"""Score all 654 NYU test images, with per-image inverse-depth scale/shift alignment.
+"""Score DA3-Small 280x504's relative depth on the 654 NYU Depth V2 test images on a DevKit.
 
-The registered archive stores the official test set across val, cal and test;
-train is excluded. Ground truth is millimeter PNG. Only valid Eigen-crop pixels
-retained by the cover resize and center crop are scored, using the containing
-network pixel. This crop-specific relative-depth protocol is not a metric-depth
-score or directly comparable to full-image published results.
+See docs/getting-started.md for DevKit setup. Scores valid Eigen-crop pixels kept by the 504x280 cover resize and
+center crop across val, cal, and test (train excluded) after per-image least-squares scale-and-shift alignment in
+inverse depth (Eigen et al. 2014; MiDaS).
 """
 
 from __future__ import annotations
 
-import argparse
-import json
-import random
+import contextlib
 import time
-from collections.abc import Callable
+from collections.abc import Iterable, Iterator
 from pathlib import Path
+from typing import Any
 
+import cv2
 import numpy as np
-from preprocess import HEIGHT, WIDTH, cover_geometry, preprocess_image
+from model_inputs import subset
+from model_inputs.package import model_package
+from model_report.accuracy import (
+    RunnerQueue,
+    log_progress,
+    parse_accuracy_args,
+    parse_mpk,
+    prefetched,
+    save_accuracy_report,
+)
+from preprocess import HEIGHT, WIDTH, cover_geometry, decode_image
+
+# Host scoring can load without the DevKit runtime.
+try:
+    import pyneat
+    from inference import DepthAnything3Small1view280x504
+except ModuleNotFoundError as error:
+    if error.name != "pyneat" or __name__ == "__main__":
+        raise
 
 DATASET = "nyu-depth-v2-default"
 SPLITS = ("val", "cal", "test")
 FRAMES = 654
 MIN_DEPTH, MAX_DEPTH = 1e-3, 10.0
+# Overlap transfers with execution while retaining at most four submitted inputs.
+QUEUE_DEPTH = 4
 
 
 def frames(dataset: Path) -> list[Path]:
@@ -35,17 +53,7 @@ def frames(dataset: Path) -> list[Path]:
     return paths
 
 
-def selected_frames(paths: list[Path], limit: int | None) -> list[Path]:
-    if limit is None:
-        return paths
-    if not 1 <= limit <= len(paths):
-        raise ValueError(f"--limit must be between 1 and {len(paths)}")
-    return [paths[index] for index in sorted(random.Random(0).sample(range(len(paths)), limit))]
-
-
 def read_ground_truth(frame: Path) -> np.ndarray:
-    import cv2
-
     path = frame.with_name(frame.stem.replace("rgb_", "sync_depth_", 1) + ".png")
     raw = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
     if raw is None or raw.dtype != np.uint16 or raw.shape != (480, 640):
@@ -87,67 +95,75 @@ def depth_output(outputs: list[np.ndarray]) -> np.ndarray:
     return outputs[0].reshape(HEIGHT, WIDTH)
 
 
-def evaluate(images: list[Path], infer: Callable[[np.ndarray], np.ndarray]) -> dict[str, float]:
+def read_sample(frame: Path) -> tuple[np.ndarray, np.ndarray]:
+    """Return HWC uint8 RGB image and ground-truth depth in meters."""
+    return decode_image(frame.read_bytes()), read_ground_truth(frame)
+
+
+def mean_scores(predictions: Iterable[tuple[np.ndarray, np.ndarray]], total: int) -> dict[str, float]:
     rows = []
     started = time.monotonic()
-    for count, frame in enumerate(images, start=1):
-        rows.append(score(infer(preprocess_image(frame.read_bytes())), read_ground_truth(frame)))
-        if count == 1 or count % 100 == 0 or count == len(images):
-            print(f"{count}/{len(images)} images; {(time.monotonic() - started) / count:.2f} s/image", flush=True)
+    for count, (depth, truth) in enumerate(predictions, start=1):
+        rows.append(score(depth, truth))
+        log_progress(count, total, started, every=100)
     return {name: float(np.mean([row[name] for row in rows])) for name in ("abs_rel", "delta1")}
 
 
-def main() -> None:
-    import model_report
-    import pyneat
+def predict(model: DepthAnything3Small1view280x504, images: list[Path]) -> Iterator[tuple[np.ndarray, np.ndarray]]:
+    def load_sample(frame: Path) -> tuple[Any, np.ndarray]:
+        image, truth = read_sample(frame)
+        return model.frame_tensor(image), truth
 
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mpk", action="append", required=True, help="model=<archive>")
-    parser.add_argument("--dataset", required=True, help=f"{DATASET}=<directory>")
-    parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--limit", type=int, help="seeded image sample")
-    args = parser.parse_args()
-    mpks = [value.split("=", 1) for value in args.mpk]
-    if len(mpks) != 1 or len(mpks[0]) != 2 or mpks[0][0] != "model":
-        parser.error("--mpk must name exactly model=<archive>")
-    dataset_id, directory = args.dataset.split("=", 1)
-    if dataset_id != DATASET:
-        parser.error(f"--dataset must name {DATASET}")
-    available = frames(Path(directory))
-    images = selected_frames(available, args.limit)
-    options = pyneat.ModelOptions()
-    options.preprocess.kind = pyneat.InputKind.Tensor
-    options.preprocess.resize.enable = pyneat.AutoFlag.Off
-    options.preprocess.color_convert.enable = pyneat.AutoFlag.Off
-    options.preprocess.normalize.enable = pyneat.AutoFlag.Off
-    model = pyneat.Model(mpks[0][1], options)
-    runner = None
+    def collect() -> tuple[np.ndarray, np.ndarray]:
+        (_, truth), sample = queue.pull()
+        return model.prediction(sample.tensors).depth, truth
 
-    def infer(image):
-        nonlocal runner
-        tensor = pyneat.Tensor.from_numpy(image, copy=False, layout=pyneat.TensorLayout.HWC)
-        if runner is None:
-            runner = model.build([tensor])
-        outputs = [value.to_numpy(copy=False) for value in runner.run([tensor], timeout_ms=120000)]
-        return depth_output(outputs)
+    options = pyneat.RunOptions()
+    options.queue_depth = QUEUE_DEPTH
 
-    metrics = evaluate(images, infer)
-    model_report.from_accuracy(
-        {
-            dataset_id: {
-                "metrics": metrics,
-                "split": "+".join(SPLITS),
-                "evaluated_samples": len(images),
-                "available_samples": len(available),
-                "details": {
-                    "alignment": "per-image least-squares scale and shift in inverse depth",
-                    "crop": "Eigen crop intersected with the retained network field of view",
-                },
-            }
-        }
-    ).save(args.output)
-    print(json.dumps(metrics))
+    with RunnerQueue(model.model, options) as queue:
+        with contextlib.closing(prefetched(load_sample, images)) as samples:
+            for frame, (tensor, truth) in zip(images, samples, strict=True):
+                if queue.full:
+                    yield collect()
+                queue.push(tensor, (frame.name, truth))
+
+        queue.close_input()
+        while queue.in_flight:
+            yield collect()
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_accuracy_args(__doc__, argv)
+    if args.dataset_id != DATASET:
+        raise SystemExit(f"--dataset must name {DATASET}")
+
+    mpk = parse_mpk(args.mpk)
+    available = frames(args.dataset_dir)
+    images = subset.sample(available, args.limit)
+
+    with (
+        model_package("depth_anything_3_small_1view_280x504", {"model": mpk}) as model_package_dir,
+        DepthAnything3Small1view280x504(model_package_dir) as model,
+        contextlib.closing(predict(model, images)) as predictions,
+    ):
+        metrics = mean_scores(predictions, len(images))
+
+    save_accuracy_report(
+        args.output,
+        args.dataset_id,
+        metrics,
+        split="+".join(SPLITS),
+        evaluated_samples=len(images),
+        available_samples=len(available),
+        details={
+            "alignment": "per-image least-squares scale and shift in inverse depth",
+            "crop": "Eigen crop intersected with the retained network field of view",
+        },
+    )
+
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -1,5 +1,4 @@
-#!/usr/bin/env python3
-"""Implementation details for the Supertonic vector-estimator surgery."""
+"""The rewrites of the Supertonic vector estimator, which surgery.py applies in order."""
 
 from __future__ import annotations
 

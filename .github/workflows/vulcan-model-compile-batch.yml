@@ -1,0 +1,84 @@
+name: Vulcan Model Compile Batch
+
+# Calls vulcan-model-compile.yml once per build of one batch (agents/references/ci-flow.md#matrix-batches).
+
+on:
+  workflow_call:
+    inputs:
+      builds:
+        description: One batch of the authorized compile matrix as JSON, {"include":[<entry>, ...]}
+        required: true
+        type: string
+      conversion_sources:
+        type: string
+        default: "{}"
+        required: false
+      vulcan_environment:
+        required: true
+        type: string
+      runner_environment:
+        required: true
+        type: string
+      model_compiler_version:
+        required: true
+        type: string
+      model_compiler_label:
+        required: true
+        type: string
+      base_branches:
+        required: false
+        type: string
+        default: ""
+      publishable:
+        required: true
+        type: boolean
+      aws_region:
+        required: true
+        type: string
+      dataset_bucket:
+        required: true
+        type: string
+      artifact_bucket:
+        required: true
+        type: string
+      artifact_kms_key_id:
+        required: true
+        type: string
+      vulcan_config:
+        required: true
+        type: string
+      devkit_runner:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  compile:
+    name: ${{ matrix.model_id }}/${{ matrix.compile_invocation_id }} (${{ matrix.build_profile_id }})
+    # The called workflow's jobs get at most what this job grants.
+    permissions:
+      actions: write
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(inputs.builds) }}
+    uses: ./.github/workflows/vulcan-model-compile.yml
+    with:
+      entry: ${{ toJSON(matrix) }}
+      conversion_sources: ${{ inputs.conversion_sources }}
+      vulcan_environment: ${{ inputs.vulcan_environment }}
+      runner_environment: ${{ inputs.runner_environment }}
+      model_compiler_version: ${{ inputs.model_compiler_version }}
+      model_compiler_label: ${{ inputs.model_compiler_label }}
+      base_branches: ${{ inputs.base_branches }}
+      publishable: ${{ inputs.publishable }}
+      aws_region: ${{ inputs.aws_region }}
+      dataset_bucket: ${{ inputs.dataset_bucket }}
+      artifact_bucket: ${{ inputs.artifact_bucket }}
+      artifact_kms_key_id: ${{ inputs.artifact_kms_key_id }}
+      vulcan_config: ${{ inputs.vulcan_config }}
+      devkit_runner: ${{ inputs.devkit_runner }}
+    secrets: inherit

@@ -17,6 +17,7 @@ license:
 upstream:
   repository: https://huggingface.co/timm/dla34.in1k
   revision: f9ff14eefc43f8ddd8064d09648bfdee690b0690
+  paper_url: https://arxiv.org/abs/1707.06484
   derived_from: https://github.com/ucbdrive/dla/tree/d477ceb8036ae402f3c7b59ead54963cf864903b
 
 resources:
@@ -76,6 +77,16 @@ accuracy:
 performance: {}
 
 reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: imagenet-2012
+    split: val
+  conditions: FP32 ONNX Runtime, 50000 samples, shorter side 256, center crop 224x224,
+    Pillow bilinear, ImageNet normalization
+  metrics:
+    top1_accuracy: 0.74628
+    top5_accuracy: 0.9205
 - source: https://github.com/huggingface/pytorch-image-models/blob/c709c9a4a26af45d01221caadfdc6b00a9622630/results/results-imagenet.csv
   dataset: {id: imagenet-2012, split: val}
   conditions: 224x224, center crop 0.875, bilinear, FP32

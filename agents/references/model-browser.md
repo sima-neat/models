@@ -29,9 +29,9 @@ app.js  (routing, events)
 | `audience.js` | the list of what only the developer view shows | `audienceFacts` |
 | `state.js` | shared page state, configuration, and the audience facts of this build | `shows`, `state`, `elements` |
 | `model-view.js` | the model page: header, variants, overview, component rows, Details, license, the loading skeleton, and the error panel | `renderDetail`, `detailSkeleton`, `errorPanel` |
-| `performance-section.js` | Performance: the tiles, `DETAIL_CARDS`, power rails, the CSV, and the generative benchmark | `performanceSummary`, `generativeBenchmark` |
+| `performance-section.js` | Performance: the tiles, `DETAIL_CARDS`, power rails, the CSV, each component measured alone in the Performance card, and the generative benchmark | `performanceSummary`, `generativeBenchmark` |
 | `execution-section.js` | Execution Graph with its tooltip, Runtime Layer Analysis, and MLA Utilization | `executionGraphSection`, `layerAnalysisSection`, `renderMlaUtilization` |
-| `accuracy-section.js` | Accuracy: measured scores, coverage, published and FP32 baseline scores | `accuracyPanel`, and `accuracyHeadline`, which Compare and the catalog also use |
+| `accuracy-section.js` | Shows measured scores, coverage and baselines. `accuracy-metrics.js` reads `fp32_baseline` from older catalogs as `baseline`. New declarations use `baseline`. Published scores stay hidden. | `accuracyPanel`, and `accuracyHeadline`, which Compare and the catalog also use |
 | `page-parts.js` | markup and helpers that sections share | `tile`, `keyValue`, `infoMark`, `componentSwitch`, `measurementSource`, `trustedHttpsUrl` |
 | `download-dialog.js` | the download dialog and its state | `downloadVariant`, `downloadPackage`, `downloadArtifact` |
 
@@ -82,10 +82,10 @@ customers see would be a line such as `customerNotice: !developer`.
 | `buildDetails` | the Details section of a model page: components, build provenance, package and source inputs |
 | `measurementSource` | the commit and workflow that measured a result |
 | `rawResult` | the model report as the registry stores it |
-| `boardMemory` | memory every process on the board uses. `api.js` removes that reading from a performance report when the fact is false |
+| `internalReadings` | MLA power, each SoM rail, the SoM temperature, and memory every process on the board uses. `api.js` removes all but the rails from a performance report when the fact is false, and `performance-section.js` leaves out the rails, which it needs for SoC power |
 | `mlaUtilization` | MLA Utilization under Performance |
 | `evaluationDetails` | how an accuracy run was evaluated |
-| `referenceTables` | the tables of published and FP32 baseline scores |
+| `referenceTables` | the tables of measured baseline scores |
 | `commandBranch` | the `--branch` option of the selected branch in the copied CLI command. The customer command names no branch and downloads from `main`, except in a staging preview of another branch, where it names that branch |
 
 Three customer-view rules live outside this list, and the header of `audience.js` names
