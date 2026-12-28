@@ -19,6 +19,12 @@ same. The Models repository's published results fix each of these:
 | For accuracy, the dataset and its samples | A full split and a seeded subset can score differently. Match the dataset, split and selected samples. | each dataset's `split`, `evaluated_samples`, and `available_samples` |
 | For a speculative decoding benchmark, the prompts | Generation speed depends on the prompts. A model page that shows "50 of 1,319" measured a seeded random subset, and the baseline measured the same prompts. | each dataset workload's `measured_samples`, `available_samples`, `selection`, and `seed` |
 
+BoxDecode (Neat Core 0.6.2) suppresses overlapping boxes within each class only, and its
+`ModelOptions` have no class-agnostic NMS option. A model whose upstream predict suppresses across
+classes keeps more overlapping boxes of different classes on the DevKit. YOLOE's predict, for
+example, applies class-agnostic NMS at IoU 0.5. State the difference in the model's README, as
+YOLOE-26's does, and do not read it as quantization loss.
+
 Results measured before the scripts took a dataset image used Core's synthetic
 inputs without image preprocessing, and YOLO26 then decoded up to 100
 detections at any score. Do not compare those results with current ones. Older

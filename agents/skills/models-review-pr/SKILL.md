@@ -264,7 +264,9 @@ the introduction says, and check the change against every requirement they state
     options, including options selected through an imported class, and compare original and
     new timer boundaries.
   - For image and feature models with `inference.py`, check that `performance.py`
-    selects a real frame or prepared feature sample, runs
+    selects a real frame or prepared feature sample (or, for a model without an accuracy dataset
+    whose timed path ends at raw heads, a fixed frame as
+    [Benchmark input](../../../docs/benchmarking.md#benchmark-input) step 1 says), runs
     `infer()` once with any prepared input, closes the class's runners, and passes the class's
     configured `pyneat.Model` one real input through `Model.benchmark` with both MLA stats on
     ([what to time](../models-write-scripts/references/performance.md#what-to-time)). Report:

@@ -883,6 +883,12 @@ output channel, and activations never take one per channel.
   [`centred-softmax-readout`](optimization_patterns.md#centred-softmax-readout). On a DevKit,
   this and BF16 first layers cut LightStereo-S's `w8a8_mixed` loss against FP32 from 15.7% to
   7.4%.
+- Consider BF16 for a masked softmax pooling. An INT8 build of YOLOE-26's visual prompt encoder, which
+  pools features with a masked softmax over the example region, gave an embedding with cosine 0
+  against the float one on Model Compiler 3.0.0. The likely cause is that the finite score
+  outside the example region sets the softmax's INT8 range. That cause is not verified. The
+  encoder ships BF16 in every profile. For the BF16 form of the mask, see
+  [`binary-mask-simplification`](optimization_patterns.md#binary-mask-simplification).
 - An `ai.sima` `AnnotatePrecision` node sets the precision of the operation before it, and
   one between a convolution or addition and its activation stops the two from fusing. Put
   one mark after the activation, and it covers both. A `ConvTranspose` and the
