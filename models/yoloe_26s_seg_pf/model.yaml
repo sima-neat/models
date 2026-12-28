@@ -88,6 +88,12 @@ build_profiles:
         parameters: {precision: w8a8, calibration_samples: 20, calibration_bins: 2048,
                      bf16_regions: [box_conv, proposal_conv, feature_conv, vocabulary_conv, mask_conv, proto_conv]}
 
+  # A precision YOLO26s-seg ships: INT8 weights and BF16 activations, nothing to calibrate.
+  w8a16:
+    components:
+      model:
+        parameters: {precision: w8a16}
+
 numerical_fidelity:
   status: diagnostic
   dataset: {id: coco-2017, variant: cal, sha256: 54c64d84122eba371ac014d7b43849a461551c2e6c5c430b5ead90ec1dec12b1, size_bytes: 187510866}

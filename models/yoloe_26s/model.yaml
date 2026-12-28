@@ -110,6 +110,29 @@ build_profiles:
         parameters: {precision: w8a8, prompt_slots: 80, calibration_samples: 20, calibration_bins: 2048,
                      bf16_regions: [box_conv, class_conv, class_logits]}
 
+  # No w16a16_w8a8, a precision YOLO26s ships: the detector INT8 throughout scored COCO mAP50-95 0.0000 on the
+  # 5000 val images (2026-12-28, calibrated on public COCO images in place of the pinned cal set). Its INT8 class
+  # logits must cover the -16384 of an unused prompt slot, so every real logit rounds to 0 or -64.25.
+  # w16a16_w8a8:
+  #   calibration_dataset: coco-2017-cal
+  #   components:
+  #     text_encoder:
+  #       parameters: {precision: w16a16, context_tokens: 77}
+  #     visual_prompt_encoder:
+  #       parameters: {precision: w16a16}
+  #     detector:
+  #       parameters: {precision: w8a8, prompt_slots: 80, calibration_samples: 20, calibration_bins: 2048}
+
+  # A precision YOLO26s ships: the detector with INT8 weights and BF16 activations, nothing to calibrate.
+  w16a16_w8a16:
+    components:
+      text_encoder:
+        parameters: {precision: w16a16, context_tokens: 77}
+      visual_prompt_encoder:
+        parameters: {precision: w16a16}
+      detector:
+        parameters: {precision: w8a16, prompt_slots: 80}
+
 pipeline:
 - cpu: Tokenize prompts and look up tokens
 - component: text_encoder
