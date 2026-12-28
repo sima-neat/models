@@ -71,7 +71,7 @@ before choosing a class.
 | `accuracy.py` | the scored protocol, including any dataset tiling and merge, and the queue that feeds the class's graph | [accuracy.md](accuracy.md) |
 | `performance.py` | the benchmark input and settings passed to Core, and overlapped timing only for components that depend on each other | [performance.md](performance.md) |
 | `baseline_accuracy.py` | the host evaluation of the FP32 graphs: its steps and model choices, with accuracy's dataset and scorer | [baseline-accuracy.md](baseline-accuracy.md) |
-| `utils/<stage>_helpers.py` | optional model-specific support mechanics beyond `tools/model_utils/` for one stage, never trivial forwarding wrappers, SiMa API calls, or model decisions | [helpers.md](helpers.md) |
+| `utils/<stage>_helpers.py` | model-specific support mechanics beyond `tools/model_utils/` for one stage, never trivial forwarding wrappers, SiMa API calls, or model decisions | [helpers.md](helpers.md) |
 
 Each file puts its entry functions first, then helpers, and an executable script ends with `main()`
 ([every script](../../../coding-style.md#every-script)).
@@ -155,7 +155,7 @@ boundaries keep a change from rerunning stages it does not affect:
   calibration code during conversion. YOLO26n also uses it to read accuracy inputs.
   Each consumer fingerprints the code it runs.
 - **Helpers stay with their stage.** Follow the [ownership table](helpers.md#stage-ownership).
-  Test isolation before extracting a helper. Keep other nested exporter assets in conversion.
+  Test isolation before extracting a helper.
 
 ## Host imports stay compiler-free
 
