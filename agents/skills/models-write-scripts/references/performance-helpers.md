@@ -1,6 +1,6 @@
 # `utils/performance_helpers.py`
 
-This optional helper holds model- or pipeline-specific non-timing plumbing behind
+This helper holds model- or pipeline-specific non-timing plumbing behind
 [`performance.py`](performance.md) beyond `model_report.performance` and
 `model_inputs.frame.load_frame`: custom dataset or feature loading, runtime-file discovery and
 package staging, and for [dependent components](performance.md#dependent-components) (such as

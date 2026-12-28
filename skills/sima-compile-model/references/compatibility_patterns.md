@@ -5,10 +5,12 @@
 - [Unsupported-stride ConvTranspose1D polyphase shuffle](#unsupported-stride-convtranspose1d-polyphase-shuffle)
 - [One-group normalization as global average pools](#one-group-normalization-as-global-average-pools)
 - [Small inputs packed to fill 16-byte words](#small-inputs-packed-to-fill-16-byte-words)
+- [Channel-padding Pad as a 1×1 Conv](#channel-padding-pad-as-a-11-conv)
 
-Use these rewrites only after `supported_operators.json` shows that the original
-operator form cannot run on MLA. Keep a natively supported operator unless a
-separate, measured optimization justifies changing it.
+Use these rewrites only after `supported_operators.json` or the Model
+Compiler's log shows that the original operator form does not run on MLA. Keep
+a natively supported operator unless a separate, measured optimization
+justifies changing it.
 
 ## Unsupported-stride ConvTranspose1D polyphase shuffle
 
@@ -118,3 +120,32 @@ To check a compiled MPK, compare each input's size in the ELF
 showed `QMLA IFM access exceeds the Core carrier or has invalid alignment at
 port <n>` (Model Compiler 3.0.0 and Neat Core develop, October 2026). The full
 error and the port number were not recorded.
+
+## Channel-padding Pad as a 1×1 Conv
+
+A TFLite model can widen a tensor by appending zero channels with a `Pad`. The
+`Pad` entry of `supported_operators.json` notes that a Pad in the channel
+dimension "can be supported in Model Compiler", not that it is. Model Compiler
+3.0.1.0 logs `Cannot assign node nn.pad_<n> ... to MLA` with the reasons
+`Input is not 4D tensor` and `Pad mode must be constant and pad width must be 0`,
+and splits the model there.
+
+Replace each with a 1×1 `Conv` without bias whose weight
+`[C + appended, C, 1, 1]` holds an identity matrix in its first `C` rows and
+zeros below. It copies the input channels and appends zero channels, the same
+tensor. MediaPipe BlazePose GHUM Heavy has three such Pads: with them the model,
+measured with three of its outputs, is split into 7 MLA and APU segments, and
+with the rewrite it compiles to one MLA segment.
+
+Apply it only when:
+
+- the input is a floating-point 4D NCHW tensor with a static channel dimension `C`
+- the Pad has exactly two inputs (`data` and a constant `pads` initializer),
+  with neither `constant_value` nor an opset-18 `axes` input, and no attribute
+  other than `mode` set to `constant`, so it pads with zeros
+- every pad is zero except the end of axis 1
+
+Find each Pad by its tensor name, not by this shape, so an upstream change that
+moves a Pad fails the check. Validate the rewrite in ONNX Runtime on several
+random inputs: it only copies values and appends zeros, so the outputs match
+within floating-point rounding (typically exact on CPU).

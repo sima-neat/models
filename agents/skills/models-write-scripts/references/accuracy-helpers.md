@@ -1,6 +1,6 @@
 # `utils/accuracy_helpers.py`
 
-This optional helper holds task- or model-specific non-SiMa plumbing behind
+This helper holds task- or model-specific non-SiMa plumbing behind
 [`accuracy.py`](accuracy.md) beyond `model_report.accuracy`: format conversion (such as COCO
 row/stat builders), dataset file parsing, scoring geometry (such as DOTA tiling/merge, Shapely
 overlap indexing, or YFCC100M intrinsics/pair readers), and custom multi-component queue plumbing.
@@ -54,7 +54,7 @@ with RunnerQueue(model.model, options) as queue:
 - the metric names and what each one means, such as D-FINE's `METRICS` and `MAX_DETECTIONS`
 - a dataset's tiling and merge, such as DOTA's windows
 - the prediction loop, including which results it keeps and how it treats an empty prediction
-- the conversion to the scorer's format, the scorer call and every denominator
+- which predictions become scored results, the scorer call and every denominator
 - `evaluated_samples` and `available_samples`
 
 The baseline scores with the same functions, so a hidden rule here changes both scores without
