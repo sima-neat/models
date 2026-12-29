@@ -1,0 +1,39 @@
+"""Provide compile.py with FCN-HRNet-W18's AFE quantization configurations."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from afe.apis.defines import QuantizationParams
+
+
+def quantization_config(parameters: dict[str, Any]) -> QuantizationParams:
+    """The compiler's activation and weight formats for a precision. Only INT8 activations need calibration."""
+    from afe.apis.defines import (
+        BiasCorrectionType,
+        HistogramMSEMethod,
+        QuantizationParams,
+        SkipCalibration,
+        bfloat16_scheme,
+        quantization_scheme,
+    )
+
+    precision = parameters["precision"]
+    if precision == "w8a8":
+        return QuantizationParams(
+            calibration_method=HistogramMSEMethod(int(parameters["calibration_bins"])),
+            activation_quantization_scheme=quantization_scheme(asymmetric=True, per_channel=False, bits=8),
+            weight_quantization_scheme=quantization_scheme(asymmetric=False, per_channel=True, bits=8),
+            biascorr_type=BiasCorrectionType.REGULAR,
+        )
+
+    if precision == "w16a16":
+        # BF16 uses the SDK's skip-calibration path.
+        return QuantizationParams(
+            calibration_method=SkipCalibration(),
+            activation_quantization_scheme=bfloat16_scheme(),
+            weight_quantization_scheme=bfloat16_scheme(),
+        )
+
+    raise ValueError(f"unsupported precision: {precision}")
