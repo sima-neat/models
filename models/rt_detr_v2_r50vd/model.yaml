@@ -1,0 +1,116 @@
+display_name: RT-DETRv2 R50vd
+description: RT-DETRv2 R50vd COCO object detector with default deformable-attention sampling.
+model_type: vision
+tasks:
+- object_detection
+modalities:
+  inputs:
+  - image
+  outputs:
+  - bounding_boxes
+  - class_scores
+architecture: rt_detr
+license:
+  spdx: Apache-2.0
+  redistribution: allowed
+  attribution: RT-DETRv2 is distributed by the RT-DETR authors under Apache-2.0; this checkpoint is
+    their Transformers port.
+upstream:
+  repository: https://huggingface.co/PekingU/rtdetr_v2_r50vd
+  revision: 282494075698cab9faa1096ae26856890030c817
+  paper_url: https://arxiv.org/abs/2407.17140
+resources:
+  license:
+    # The checkpoint repository omits LICENSE. The RT-DETR authors' repository carries the Apache-2.0 text.
+    source:
+      uri: https://raw.githubusercontent.com/lyuwenyu/RT-DETR/94f5e16708329d2f2716426868ec89aa774af016/LICENSE
+      sha256: c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4
+      size_bytes: 11357
+    install_path: licenses/LICENSE
+conversion:
+  source:
+    repository: PekingU/rtdetr_v2_r50vd
+    revision: 282494075698cab9faa1096ae26856890030c817
+    main_file: model.safetensors
+    files:
+      model.safetensors:
+        sha256: 3331d977dbc0c7a6cdae9ec0b0b6ad156eb6720d65b7cf0fa710dcc541d88d71
+        size_bytes: 172176856
+      config.json:
+        sha256: d754c04c9a4c6d015d8393fa2dae4c63f4a9f0ba173c3d1a66e55cff59d8f060
+        size_bytes: 5283
+      preprocessor_config.json:
+        sha256: cd38cd59999e7a95d68e487fbe5132df3d4e5c32a0836add57e6126ba0c4eaf1
+        size_bytes: 444
+  # The graph of each component, split and rewritten by surgery.py.
+  outputs: [backbone.onnx, decoder.onnx]
+compilation:
+  format: onnx
+  source: conversion
+  components:
+  - backbone
+  - decoder
+# BF16 activations need no calibrated ranges, so neither component calibrates. No INT8 build: the
+# pinned compiler quantizes GridSample only in BF16, and the proposal head's LayerNorm fails at W8A8.
+build_profiles:
+  w16a16:
+    components:
+      backbone:
+        parameters:
+          precision: w16a16
+      decoder:
+        parameters:
+          precision: w16a16
+pipeline:
+- component: backbone
+- cpu: Top 300 content/reference queries
+- component: decoder
+numerical_fidelity:
+  status: diagnostic
+  dataset:
+    id: coco-2017
+    variant: cal
+    sha256: 54c64d84122eba371ac014d7b43849a461551c2e6c5c430b5ead90ec1dec12b1
+    size_bytes: 187510866
+  selection:
+    method: seeded_random_without_replacement
+    seed: 42
+    offset: 50
+    samples: 5
+  outputs:
+  - pred_boxes
+  - pred_logits
+accuracy:
+  datasets:
+  - id: coco-2017
+    variant: val
+    sha256: a40de1caf42b47c5a8976eb97efe3c83f3a41337c4d16d318eb15d65c293f2da
+    size_bytes: 898368520
+performance: {}
+reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: coco-2017
+    split: val
+  conditions: FP32 ONNX Runtime, 5000 samples, 640x640 stretch, pixels scaled to [0, 1], top 300 of 8400 queries, top 300 box-class pairs, no threshold
+  metrics:
+    coco_map: 0.5339309477169886
+    coco_ap50: 0.7160448596071369
+    coco_ap75: 0.5743440432110307
+    coco_ap_small: 0.3603859395801066
+    coco_ap_medium: 0.578248472126984
+    coco_ap_large: 0.7089032678708295
+    coco_ar1: 0.3915864971435433
+    coco_ar10: 0.6593228685835864
+    coco_ar100: 0.725250871125042
+    coco_ar_small: 0.5640769439792169
+    coco_ar_medium: 0.7647645467141628
+    coco_ar_large: 0.8896031958823905
+- source: https://github.com/lyuwenyu/RT-DETR/blob/df2a96c8c3a098567a1149bf0248da6efe6d495d/rtdetrv2_pytorch/README.md
+  dataset:
+    id: coco-2017
+    split: val
+  conditions: 640x640, RT-DETRv2-L (R50vd), COCO model zoo table
+  metrics:
+    coco_map: 0.534
