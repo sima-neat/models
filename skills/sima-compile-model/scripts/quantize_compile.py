@@ -17,6 +17,7 @@ Key Features:
 import argparse
 import json
 import logging
+import math
 import os
 import sys
 import numpy as np
@@ -175,12 +176,14 @@ class ModelProcessor:
 
     @staticmethod
     def letterbox(image, width, height):
-        """Scale an RGB image to fit width x height, center it, and pad the rest."""
-        gain = min(width / image.width, height / image.height)
-        resized = (round(image.width * gain), round(image.height * gain))
-        # The 0.1 offset puts an odd padding pixel on the right or bottom, as Ultralytics does.
-        left = round((width - resized[0]) / 2 - 0.1)
-        top = round((height - resized[1]) / 2 - 0.1)
+        """Scale an RGB image to fit width x height, center it, and pad the rest, as Neat Core 0.6.2 does."""
+        # One side fills the input. Core computes the other in float32 and rounds it up.
+        if width * image.height < height * image.width:
+            resized = (width, math.ceil(np.float32(image.height * width) / np.float32(image.width)))
+        else:
+            resized = (math.ceil(np.float32(image.width * height) / np.float32(image.height)), height)
+        # An odd padding pixel goes to the right or bottom.
+        left, top = (width - resized[0]) // 2, (height - resized[1]) // 2
         canvas = Image.new("RGB", (width, height), (LETTERBOX_FILL,) * 3)
         canvas.paste(image.resize(resized, resample=Image.Resampling.BILINEAR), (left, top))
         return canvas

@@ -8,7 +8,7 @@ Choose a rewrite by the computation it preserves.
   [constant affine layers](#constant-affine-fold).
 - **Layout** · [4D tensors](#rank4-nchw-canonicalization), [redundant transforms](#layout-noop-elimination),
   [singleton reductions](#singleton-reduction-specialization), [DepthToSpace](#reshape-shuffle-to-depthtospace),
-  [shift stacks](#sequential-shift-stack).
+  [shift stacks](#sequential-shift-stack), [many outputs](#multi-output-join).
 - **Other patterns** · [static controls](#static-control-fold-and-prune), [binary masks](#binary-mask-simplification),
   [softmax readout](#centred-softmax-readout), [finite domains](#finite-domain-subgraph-externalization),
   [static lookups](#large-static-lookup-offload).
@@ -100,7 +100,10 @@ Choose a rewrite by the computation it preserves.
   weight's shape for a 1x1 Conv. For an input vector, add `W @ v` to the bias, which is
   `bias_ih` for an LSTM. Compute each fold in float64 and cast back. A fold made in the
   checkpoint before export leaves the graph with the base model's operators. Fluid
-  Speech Pro's clean mode folds its adapter this way.
+  Speech Pro's clean mode folds its adapter this way. Outputs joined into one tensor share
+  one INT8 scale. Divide the wide ones by a power of two inside the Conv that produces them
+  and multiply back on the CPU. This adds no `Mul`, and a power of two rounds nothing in
+  float32: Faster R-CNN ResNet-50 FPN v2's backbone matches its source exactly this way.
 - **Guards:** Fold only a pure linear chain, with no activation, normalization, or
   quantization boundary between the layers. Fold an input vector only when it is added
   to the input at every step. Check the folded graph against the original
@@ -221,6 +224,27 @@ Choose a rewrite by the computation it preserves.
   again, so compare task accuracy. The `w8a8_mixed` loss against FP32 went from 4.5% to 5.2%
   for LightStereo-S, 4.0% to 3.9% for M and 4.3% to 4.5% for L. The `w16a16` accuracy of S
   and M did not change.
+
+## `multi-output-join`
+
+- **Match:** A graph with several outputs whose MPK compiles, but does not load on the DevKit.
+  The compiler can give some outputs their own section in the MPK's `.elf` file and put the
+  others in one shared section, `data.ofm.b0`. Neat reads a shared section next to named ones
+  as a single output. Loading fails with `ELF declares both monolithic and indexed OFM layouts`
+  or `MPK/ELF OFM port-count mismatch`. `readelf -SW <file>.elf` lists the sections, and
+  outputs have `ofm` in their names. A shared section alone is no problem.
+- **Rewrite:** Reshape the outputs to agree on every axis but one, `Concat` them into one
+  output, and split it on the CPU. One output has one section. The joined values share one INT8
+  scale, so first bring their ranges together, as
+  [`constant-affine-fold`](#constant-affine-fold) describes. Faster R-CNN ResNet-50 FPN v2
+  joins its backbone's 14 outputs into one row of 271 values per map cell.
+- **Guards:** Keep separate outputs when the MPK loads, or when a native decoder needs them.
+  Check that splitting the joined output reproduces the original outputs.
+- **Versions:** Seen on Faster R-CNN's backbone with Model Compiler 3.0.0. By their source,
+  Neat Core 0.6.0 to 0.6.2 load the mix only when the shared section holds a single output at
+  an unambiguous position ([Core #1053](https://github.com/sima-neat/core/pull/1053)), and
+  Core 0.5.0 has no such check. Not confirmed: the failure on a DevKit with Core 0.6.2, and
+  that Model Compiler 3.0.1 still produces the mix.
 
 ## `centred-softmax-readout`
 

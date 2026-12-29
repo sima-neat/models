@@ -428,8 +428,9 @@ LOGIT_FLOOR = -7.0  # sigmoid(-7) is about 0.0009.
 Each one runs from this model's entry point, or for shared code from a `model-registry` command,
 a runner script, or a workflow. Remove a branch for a precision no profile in
 `model.yaml` names, declared or commented out, and a helper a copy from another model left
-unused. A commented-out profile keeps its branch and its `tests.yaml` entries, so restoring it
-changes only `model.yaml`. A test alone does not reach it.
+unused. A commented-out profile keeps its branch and its `expected` values in `tests.yaml`, so
+restoring it changes only `model.yaml`. A `pending` entry goes, because validation rejects one
+for a profile that `model.yaml` does not declare. A test alone does not reach a branch.
 
 ## Every script
 
