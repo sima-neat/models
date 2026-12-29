@@ -107,6 +107,10 @@ export PYTHONPATH="$PWD/vision${PYTHONPATH:+:$PYTHONPATH}"
 ~/pyneat/bin/python -c 'import pyneat, numpy, cv2'
 ```
 
+For another model, also check its `scripts/` folder for `requirements-performance.txt`
+(for example, Pillow for classification models) and install it as
+[Try another model](#try-another-model) shows.
+
 ### Use the model in Python
 
 The model class in `inference.py` loads the model package, prepares each frame,
@@ -939,6 +943,7 @@ The DevKit commands in steps 7 and 8 expect MPKs. For a deployment folder, pass
 | What you see | Cause | Fix |
 | --- | --- | --- |
 | `No module named 'cv2'` | PyNeat's Python cannot find OpenCV. | With NumPy already available, run `~/pyneat/bin/python -m pip install --only-binary=:all: --no-deps --target ./vision opencv-python-headless`. Add `$PWD/vision` to `PYTHONPATH` for the import check and each run. Keep any existing entries such as `tools`. |
+| `No module named 'PIL'` (or another package `inference.py` imports) | The model's extra runtime packages from `scripts/requirements-performance.txt` are not installed. | Copy the model's `scripts/requirements-performance.txt` beside `inference.py` and install it into a separate folder on `PYTHONPATH`, as [Try another model](#try-another-model) shows. |
 | `could not read image: <path>` | OpenCV could not open or decode the image. | Check the path on the DevKit and choose a readable image. |
 | `No module named 'inference'` | A benchmark script cannot find its model class. | Copy `inference.py` from the same revision into the folder with both benchmark scripts. |
 | `yolo26n: resolve conversion with plan-stages before compilation` | `model-registry fetch` or `scripts/run_model_compilation.sh` looked for the ONNX that CI published. | Pass your own ONNX to `compile.py` with `--model`, as in step 5. |
