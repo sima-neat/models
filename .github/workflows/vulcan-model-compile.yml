@@ -116,6 +116,7 @@ jobs:
             echo "ARTIFACT_ROOT=$RUNNER_TEMP/model-registry-output"
             echo "PROFILE_OUTPUT_DIR=$RUNNER_TEMP/model-registry-output/$MODEL_ID/$BUILD_PROFILE_ID"
             echo "MODEL_REGISTRY_CACHE_DIR=$RUNNER_TEMP/datasets"
+            echo "COMPILE_LOG=$RUNNER_TEMP/compile.log"
           } >> "$GITHUB_ENV"
 
       - name: Verify and record EC2 runner identity
@@ -228,7 +229,7 @@ jobs:
           type activate-model-compiler
           activate-model-compiler
           command -v mla-masm
-          "$COMPILE_RUNNER" "$MODEL_DIR" "$BUILD_PROFILE_ID" "$COMPILE_INVOCATION_ID" "$ARTIFACT_ROOT"
+          "$COMPILE_RUNNER" "$MODEL_DIR" "$BUILD_PROFILE_ID" "$COMPILE_INVOCATION_ID" "$ARTIFACT_ROOT" 2>&1 | tee "$COMPILE_LOG"
           BASH
 
       # Compilation may outlast the reader session; obtain a new one before cached metadata verification.
@@ -317,6 +318,17 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ steps.transfer.outputs.aws-secret-access-key }}
           AWS_SESSION_TOKEN: ${{ steps.transfer.outputs.aws-session-token }}
         run: '"$MODEL_COMPILER_PYTHON" -m model_registry.compiler_transfer upload'
+
+      # Only the plain-text compile log enters GitHub artifacts; model outputs stay in private encrypted S3.
+      # The attempt suffix avoids 409 conflicts when "Re-run failed jobs" retries a failed compile.
+      - name: Retain compile log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: compile-log-${{ fromJSON(inputs.entry).model_id }}-${{ fromJSON(inputs.entry).build_profile_id }}-${{ fromJSON(inputs.entry).compile_invocation_id }}-${{ github.run_attempt }}
+          path: ${{ env.COMPILE_LOG }}
+          if-no-files-found: ignore
+          retention-days: 14
 
   publish:
     name: Publish

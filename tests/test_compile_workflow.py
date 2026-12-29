@@ -224,6 +224,7 @@ def test_compile_workflow_has_independent_build_stages() -> None:
         "production-portal",
         "publish-production-model-browser",
         "report-partial-publication",
+        "publish-ci-report",
     }
 
 
@@ -461,6 +462,7 @@ def test_portal_checks_gate_browser_publication_independently_of_model_processin
         "benchmark-without-compiles",
         "publish-selection",
         "report-partial-publication",
+        "publish-ci-report",
     ):
         assert {"portal", "production-portal"}.isdisjoint(ancestors(job_id)), job_id
     # Model validation and registry configuration must still succeed before planning.
@@ -1496,7 +1498,13 @@ def test_compile_tests_check_the_build_before_its_publication() -> None:
     assert step_index(compile_job, "Test the build with its model's compile tests") < step_index(
         compile_job, "Upload compiler output privately"
     )
-    assert not any(item.get("uses", "").startswith("actions/upload-artifact") for item in compile_job["steps"])
+    # Only the plain-text compile log enters GitHub artifacts; model outputs stay in private encrypted S3.
+    uploads = [item for item in compile_job["steps"] if item.get("uses", "").startswith("actions/upload-artifact")]
+    assert [item["name"] for item in uploads] == ["Retain compile log"]
+    assert uploads[0]["if"] == "always()"
+    assert uploads[0]["with"]["name"].endswith("-${{ github.run_attempt }}")
+    assert uploads[0]["with"]["path"] == "${{ env.COMPILE_LOG }}"
+    assert uploads[0]["with"]["if-no-files-found"] == "ignore"
     assert "if" not in step(compile_job, "Upload compiler output privately")
     assert workflow["jobs"]["publish"]["needs"] == "compile"
     # pytest is installed before compiling, and only the test step puts it on PYTHONPATH.
