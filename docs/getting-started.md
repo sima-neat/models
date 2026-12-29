@@ -622,6 +622,85 @@ calibrates `w8a8` from the registered `coco-2017-cal` archive, so other images i
 `cal2017` give a different INT8 model. YOLO26n's `w16a16` and `w8a16` build profiles use
 no calibration dataset.
 
+Other models differ here:
+
+- A model whose `calibrations` entry names another dataset reads another layout. Read `models/<model id>/scripts/calibration.py` for the files it takes. `calibration_samples` in its `model.yaml` gives the number of samples.
+- A model whose `accuracy.datasets` pins another dataset reads another layout there too. Start from `models/<model id>/scripts/accuracy.py` to find the folders and files it reads.
+- SuperPoint and SuperPoint Open calibrate `w8a8` from the HPatches sequences, which the rest of this step prepares.
+
+**Without access, for SuperPoint and SuperPoint Open.** Both models pin the same
+`hpatches-cal` dataset, and their `calibration.py` files are the same.
+[`models/superpoint/scripts/calibration.py`](../models/superpoint/scripts/calibration.py)
+reads a directory or a `.tar.gz` archive. It takes each `.ppm` file whose path ends in
+`cal/<sequence>/<file>`. In the registered archive, each image sits at
+`hpatches/cal/<sequence>/<n>.ppm`. It then picks 20 of the images with a fixed seed. 20 is
+the `calibration_samples` value that each model's `model.yaml` sets for `w8a8`.
+
+The images come from the public HPatches sequences release. Check that its terms fit your
+use before you download it. The HPatches repository and the Hugging Face dataset that hosts
+the release both name the MIT license. Neither says whether that license covers the
+sequences HPatches took from earlier datasets. The repository's
+[`references.txt`](https://github.com/hpatches/hpatches-dataset/blob/master/references.txt)
+credits `i_kurhaus`, `i_lionday`, `i_whitebuilding`, and `i_zion` to the source it tags
+`AMOS` and `v_graffiti` to the source it tags `OXF`, and the HPatches README asks you to
+cite those sources.
+
+The commands below need about 3.5 GB in `build/hpatches` of your clone, which Git ignores.
+Download the release, a 1.3 GB file, from the repository root:
+
+```bash
+hpatches="$PWD/build/hpatches"
+mkdir -p "$hpatches"
+curl -fL -o "$hpatches/hpatches-sequences-release.zip" \
+  https://huggingface.co/datasets/vbalnt/hpatches/resolve/594f211e80b75081ad84a396c93960c8653235f8/hpatches-sequences-release.zip
+```
+
+The URL names one revision of the Hugging Face dataset, so that a later upload cannot
+change the file you get. Check the file's SHA-256:
+
+```bash
+echo "99cf7e1ca167896eb4ca2fe3d903beff6566243a3c0c8e07a13a2596648ad670  $hpatches/hpatches-sequences-release.zip" \
+  | shasum -a 256 --check
+```
+
+The check prints the path of the file, followed by `OK`. The registered `hpatches-cal`
+archive holds ten of the release's 116 sequences. Unpack the release. Copy those ten
+sequences into the layout. Then archive the layout:
+
+```bash
+unzip -q "$hpatches/hpatches-sequences-release.zip" -d "$hpatches"
+mkdir -p "$hpatches/hpatches/cal"
+for sequence in i_kurhaus i_lionday i_table i_whitebuilding i_zion \
+  v_apprentices v_calder v_dogman v_graffiti v_home; do
+  cp -R "$hpatches/hpatches-sequences-release/$sequence" "$hpatches/hpatches/cal/"
+done
+tar -czf "$hpatches/hpatches-cal.tar.gz" -C "$hpatches" hpatches
+```
+
+Count the images the archive holds in that layout:
+
+```bash
+tar -tzf "$hpatches/hpatches-cal.tar.gz" | grep -c 'hpatches/cal/[^/]*/[1-6]\.ppm$'
+```
+
+The command prints `60`, the six images of each of the ten sequences. In the shell that
+runs step 5, point `calibration` at the archive from the repository root:
+
+```bash
+calibration="$PWD/build/hpatches/hpatches-cal.tar.gz"
+```
+
+Then follow steps 4 and 5 with `superpoint` or `superpoint_open` in place of `yolo26n`.
+Step 5 passes the archive as `compile.py --dataset`. For these models, steps 7 and 8 read
+the `hpatches-val` dataset, which this step does not prepare.
+
+The registered `hpatches-cal` archive holds the same 60 images under the same names, so
+`calibration.py` picks the same 20 images from your archive as CI does from the registered
+one. `calibration.py` reads no other file, so the other files of an archive change nothing.
+Another set of at least 20 `.ppm` files under `hpatches/cal/<sequence>/` also calibrates
+the model, but the compiler chooses the INT8 ranges from those images, so that model
+differs from the published one.
+
 ### 4. Convert the checkpoint to ONNX
 
 Run this on the machine with your clone:
@@ -955,6 +1034,7 @@ The DevKit commands in steps 7 and 8 expect MPKs. For a deployment folder, pass
 | `No module named 'model_utils'`, `'model_registry'` or `'model_inputs'` | This clone is not installed in the active Model Compiler environment, or a `sima-cli` reinstall replaced it. | Activate that environment and repeat both commands at the start of step 5. |
 | `w8a8 requires --dataset` | `compile.py` ran without `--dataset` for a build whose component declares `calibration_samples`. | Pass the calibration archive or directory from step 3. |
 | `cannot select 20 calibration images from 0 cal2017 images` | The calibration input has no folder named `cal2017`, or the folder holds fewer than 20 images. | Put at least 20 images in a folder named `cal2017`. |
+| `cannot select 20 calibration images from 0 cal images` | The HPatches calibration input has no `.ppm` files at `hpatches/cal/<sequence>/`, or it holds fewer than 20 of them. | Rebuild the archive as [step 3](#3-get-the-datasets) describes, then count its images again. |
 | `pass one --model per conversion output: model.onnx` | The `--model` files do not match the names in `conversion.outputs`. | Pass `build/yolo26n/onnx/model.onnx`. For a model with several conversion outputs, pass one `--model` for each name the message lists. |
 | `has no images under val2017/` | The dataset directory does not hold `val2017/` directly. | Pass the folder that contains `val2017/` and `annotations/`. |
 | `No module named 'model_report'` | `PYTHONPATH` lacks `tools`, or the command runs outside the folder that holds `tools/`. | Run the export in step 7 or 8 from the model's folder on the DevKit. |
