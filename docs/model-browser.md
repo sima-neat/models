@@ -212,10 +212,10 @@ in this order:
    [README requirements](model-readme.md).
 2. **Run the model.** The steps from the package to a first result on a DevKit, with a
    **Copy** button beside each command. What the section shows depends on the model:
-   - A model with a `scripts/inference.py` shows where to get the package and the script,
-     the command that prepares the package folder, the run command, and a link to
-     [Run inference on one image](getting-started.md#run-inference-on-one-image). The site
-     build reads the run command and each argument's description from the script. A model
+   - A model with a `scripts/inference.py` shows where to get the package and the script.
+     It then shows the command that prepares the package folder and the run command. The
+     site build reads the run command from the script. The last step links
+     [Run inference on one image](getting-started.md#run-inference-on-one-image). A model
      with a `requirements-performance.txt` also links that file and shows the command that
      installs it.
    - LightGlue and SuperGlue need a second model, so they link

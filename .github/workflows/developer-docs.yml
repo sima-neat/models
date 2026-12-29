@@ -55,12 +55,10 @@ jobs:
           cache-dependency-path: pyproject.toml
 
       - name: Install registry tooling for portal assembly and the preview API
-        run: python -m pip install .
+        run: python -m pip install '.[dev]'
 
       - name: Check the commands the model pages show
-        run: |
-          python -m pip install '.[dev]'
-          python -m pytest tests/test_inference_scripts.py -k inference_command
+        run: python -m pytest tests/test_inference_scripts.py -k inference_command
 
       - name: Build unified Model Browser portal
         working-directory: website

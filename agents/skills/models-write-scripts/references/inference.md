@@ -328,6 +328,9 @@ for x1, y1, x2, y2, score, class_id in boxes:
   a stereo pair or a video, `--audio` for a recording and `--text` for synthesis.
   Include only the task options the model needs, such as a prompt, language,
   voice or output path.
+- Take argument names from `EXAMPLES` in
+  [inference_commands.py](../../../../tools/model_registry/inference_commands.py). Give each
+  required argument a `help` text, because the model page shows the command.
 - Expose no tuning flags, such as `--top-k`, thresholds or queue depth, and no `--async`. The CLI
   uses the consumer's defaults in a [composed example](#composing-models). A display filter applies only when printing, never to scored predictions.
 - A single-image CLI may read the image before constructing the model, to size the input limits

@@ -34,8 +34,6 @@ const portalFiles = {
     yolo26n: script('yolo26n --input frame.jpg', [image]),
     resnet_50: script('resnet_50 --input frame.jpg', [image], true),
     superpoint: script('superpoint --input frame.jpg', [image]),
-    edgetam: script('edgetam --input video.mp4 --click 350 250',
-      [{name: '--click', example: '350 250', help: 'first-frame foreground click'}]),
     lightglue_sima: {kind: 'matcher'},
     qwen3_vl_4b_instruct: {kind: 'llima', command: 'llima run "models/Qwen3-VL-4B Instruct"'},
   },
@@ -115,8 +113,6 @@ test('a model with a script and a ZIP package shows four steps between Overview 
   ]);
   assert.deepEqual(copied, ['unzip yolo26n_w8a8_default.zip -d yolo26n', `${RUN} yolo26n --input frame.jpg`]);
   assert.deepEqual(shown, copied);
-  assert.ok(section.includes('Copy the ZIP, <code>inference.py</code>, and your input to one folder'));
-  assert.ok(section.includes('Unzip the package.'));
   assert.ok(section.includes('data-download="package" data-run-id="yolo26n-package"'));
   assert.ok(section.includes('<code>--input frame.jpg</code>: one image file'));
   // One entry in the navigation and one button beside Download lead to the section.
@@ -153,32 +149,23 @@ test('an MPK package goes into the folder as it is', async () => {
   const {section, copied} = await openModel('yolo26n',
     {record: {media_type: 'application/gzip', metadata: {package_id: 'default'}}});
 
-  assert.ok(section.includes('Copy the <code>.tar.gz</code> package, <code>inference.py</code>, and your input to one folder'));
   assert.deepEqual(copied,
     ['mkdir yolo26n && mv yolo26n_w8a8_mpk.tar.gz yolo26n/', `${RUN} yolo26n --input frame.jpg`]);
   assert.ok(!/zip/i.test(section));
 });
 
-test('a ZIP without a recorded package ID asks the reader for its name', async () => {
-  const {page, section, copied} = await openModel('yolo26n', {record: {media_type: 'application/zip'}});
+test('a ZIP without a recorded package ID gets a placeholder name in its command', async () => {
+  const {page, copied} = await openModel('yolo26n', {record: {media_type: 'application/zip'}});
 
   assert.equal(copied[0], 'unzip <package>.zip -d yolo26n');
-  assert.ok(section.includes('Replace <code>&lt;package&gt;.zip</code> with the name of the downloaded file.'));
   assert.ok(!page.includes('undefined'));
 });
 
-test('a package whose record did not load gets the steps for both formats and no guessed command', async () => {
-  const {page, section, copied} = await openModel('yolo26n', {record: null});
+test('a package whose record did not load gets no guessed command', async () => {
+  const {page, copied} = await openModel('yolo26n', {record: null});
 
-  assert.ok(section.includes('Unzip a ZIP package into a folder named <code>yolo26n</code>. Move a <code>.tar.gz</code> package'));
   assert.deepEqual(copied, [`${RUN} yolo26n --input frame.jpg`]);
   assert.ok(!page.includes('undefined'));
-});
-
-test('a click is a point on the reader\'s own object', async () => {
-  const {section} = await openModel('edgetam');
-
-  assert.ok(section.includes('<code>--click 350 250</code>: a point (x y) on your object in the first frame, in pixels'));
 });
 
 test('a matcher links the guide in place of a script and a command', async () => {

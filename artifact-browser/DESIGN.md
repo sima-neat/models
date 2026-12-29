@@ -90,7 +90,7 @@ styled as a button. The links to the original model, paper, source and example a
 follow in a row of their own as named blue text ending in ↗, so a reader understands each
 one without hovering. A thin neutral outline makes them easy to notice, and it turns blue
 under the pointer.
-CLI commands live inside the download dialog.
+CLI commands live inside the download dialog, and the Run the model section shows commands too.
 Each section shows its key facts directly; longer detail sits behind one kind of control: a
 full-width card with a › on the left that turns down when the card opens, the
 label, a short summary of values from inside, and a blue **Show details** label

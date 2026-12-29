@@ -19,6 +19,7 @@ state.js ── shows = audienceFacts(uiMode) ◄── audience.js
 app.js  (routing, events)
   ├─► download-dialog.js
   └─► model-view.js  (assembles the model page)
+        ├─► download-dialog.js  (catalogDownloadCommand)
         ├─► run-section.js
         ├─► performance-section.js ─┐
         ├─► execution-section.js   ─┼─► page-parts.js
@@ -35,7 +36,7 @@ app.js  (routing, events)
 | `execution-section.js` | Execution Graph with its tooltip, Runtime Layer Analysis, and MLA Utilization | `executionGraphSection`, `layerAnalysisSection`, `renderMlaUtilization` |
 | `accuracy-section.js` | Shows measured scores, coverage and baselines. `accuracy-metrics.js` reads `fp32_baseline` from older catalogs as `baseline`. New declarations use `baseline`. Published scores stay hidden. | `accuracyPanel`, and `accuracyHeadline`, which Compare and the catalog also use |
 | `page-parts.js` | markup and helpers that sections share | `tile`, `keyValue`, `infoMark`, `componentSwitch`, `measurementSource`, `trustedHttpsUrl` |
-| `download-dialog.js` | the download dialog and its state | `downloadVariant`, `downloadPackage`, `downloadArtifact` |
+| `download-dialog.js` | the download dialog and its state | `downloadVariant`, `downloadPackage`, `downloadArtifact`, `catalogDownloadCommand` |
 
 A section module never imports `model-view.js` or another section, so the model page has
 no import cycle. Markup that two sections need goes in `page-parts.js`. The README's
