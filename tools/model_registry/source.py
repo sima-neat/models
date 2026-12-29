@@ -19,9 +19,7 @@ HF_URI_RE = re.compile(
 )
 HF_RESOLVE_RE = re.compile(r"^/(?:(?:datasets|spaces)/)?[^/]+/[^/]+/resolve/[a-f0-9]{40}/.+$")
 VULCAN_ONNX_RE = re.compile(r"^/models-onnx/[a-z][a-z0-9_]*/[a-f0-9]{64}/[0-9]+-[0-9]+/model\.onnx$")
-GITHUB_RELEASE_RE = re.compile(
-    r"^/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/releases/download/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$"
-)
+GITHUB_RELEASE_RE = re.compile(r"^/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/releases/download/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 GITHUB_RAW_RE = re.compile(r"^/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/[a-f0-9]{40}/.+$")
 # An OpenMMLab model-zoo checkpoint: /<project>/<version>/<config folders>/<name>-<first 8 hex digits of its
 # SHA-256>.pth. OpenMMLab never replaces a published file under the same name.
@@ -31,6 +29,9 @@ OPENMMLAB_CHECKPOINT_RE = re.compile(
 # A checkpoint Meta AI Research released with a paper: /<project>/[<folders>/]<name>.pth, for example
 # /dino/dino_resnet50_pretrain/dino_resnet50_pretrain.pth.
 META_RESEARCH_CHECKPOINT_RE = re.compile(r"^/[a-z0-9_]+/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+\.pth$")
+
+# A checkpoint PyTorch publishes: /models/<name>-<first 8 hex digits of its SHA-256>.pth.
+PYTORCH_CHECKPOINT_RE = re.compile(r"^/models/[A-Za-z0-9._-]+-[a-f0-9]{8}\.pth$")
 
 
 def _require_hugging_face_commit(path: str) -> None:
@@ -65,11 +66,19 @@ def _require_meta_research_checkpoint(path: str) -> None:
         raise SourcePolicyError("Meta AI Research sources must be a released .pth checkpoint inside a project folder")
 
 
+def _require_pytorch_checkpoint(path: str) -> None:
+    if not PYTORCH_CHECKPOINT_RE.fullmatch(path):
+        raise SourcePolicyError(
+            "PyTorch sources must be a released checkpoint named with the first 8 hex digits of its SHA-256"
+        )
+
+
 # Every approved HTTPS host and the check its URL path must pass. Approving a host is one entry here.
 HTTPS_HOST_CHECKS: dict[str, Callable[[str], None]] = {
     "artifacts.stg.neat.sima.ai": _require_vulcan_onnx,
     "dl.fbaipublicfiles.com": _require_meta_research_checkpoint,
     "download.openmmlab.com": _require_openmmlab_checkpoint,
+    "download.pytorch.org": _require_pytorch_checkpoint,
     "github.com": _require_github_release_file,
     "huggingface.co": _require_hugging_face_commit,
     "raw.githubusercontent.com": _require_github_raw_commit,

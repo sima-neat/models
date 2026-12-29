@@ -1,0 +1,43 @@
+conversion:
+  run_tests: true
+compile:
+  run_tests: true
+accuracy:
+  run_tests: true
+  # All metrics use Neat's Ssd box decoder on 5,000 COCO val2017 images.
+  expected:
+    w16a16:
+      coco-2017-val:
+        coco_map: 0.2746
+        coco_ap50: 0.4377
+        coco_ap75: 0.2894
+        coco_ap_small: 0.0311
+        coco_ap_medium: 0.2283
+        coco_ap_large: 0.5937
+        coco_ar1: 0.2459
+        coco_ar10: 0.3447
+        coco_ar100: 0.3613
+        coco_ar_small: 0.0600
+        coco_ar_medium: 0.3520
+        coco_ar_large: 0.7122
+    w8a8:
+      coco-2017-val:
+        coco_map: 0.2640
+        coco_ap50: 0.4263
+        coco_ap75: 0.2819
+        coco_ap_small: 0.0272
+        coco_ap_medium: 0.2212
+        coco_ap_large: 0.5717
+        coco_ar1: 0.2376
+        coco_ar10: 0.3357
+        coco_ar100: 0.3530
+        coco_ar_small: 0.0561
+        coco_ar_medium: 0.3460
+        coco_ar_large: 0.6983
+performance:
+  run_tests: true
+  expected:
+    w16a16:
+      throughput_fps: 570.6
+    w8a8:
+      throughput_fps: 1695.9

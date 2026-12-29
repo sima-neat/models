@@ -166,6 +166,37 @@ location reduced small-object recall by 4.02 percentage points. Rounding
 the box coordinates alone reduced it by 0.49 points. Check each build
 before changing its expected scores.
 
+### Choose a score threshold
+
+A detector's score threshold decides how many anchors its decoder processes, so it can change
+throughput as well as accuracy. If a detector with softmax class scores runs much slower than
+its MLA time suggests, sweep the threshold before you accept that speed:
+
+1. Run the FP32 model once over the full split and save its raw outputs.
+2. Decode them at several thresholds. For each one, record mAP, AR100, AR for small objects,
+   and the mean number of anchors whose best class passes.
+3. Choose the highest threshold whose accuracy loss you accept. Judge recall too, because mAP can
+   stay the same while recall falls.
+4. Count the passing anchors of the benchmark image as well. If its count differs from the
+   mean, its speedup differs from the one an average image gets.
+5. Use the same threshold in inference, performance, accuracy, and the FP32 baseline, then
+   measure throughput and accuracy again on the DevKit.
+
+SSD-MobileNet V3 in FP32 on the 5,000 COCO val2017 images, with one class per anchor and the
+best 300 boxes:
+
+| Score threshold | mAP | AR100 | AR small | Mean anchors passing |
+| --- | --- | --- | --- | --- |
+| 0.001 | 0.2099 | 0.3180 | 0.0390 | 3,129 |
+| 0.02 | 0.2099 | 0.3159 | 0.0382 | 1,300 |
+| 0.05 | 0.2093 | 0.3031 | 0.0326 | 473 |
+| 0.2 | 0.1952 | 0.2363 | 0.0056 | 35 |
+
+From 0.001 to 0.02, the mean falls 2.4 times, but the benchmark image's count falls from
+3,186 to 296, which is 10.8 times. On a DevKit, the same compiled models ran that image at 918
+instead of 379 FPS in W8A8 and at 673 instead of 162 FPS in W16A16, with COCO mAP within 0.0001.
+Expect a smaller gain on an average image.
+
 ### Schedule predictions
 
 ```text

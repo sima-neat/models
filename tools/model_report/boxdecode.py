@@ -122,6 +122,54 @@ def decode_yolox(heads: list[np.ndarray], strides: tuple[int, ...], selection: S
     return _select(corners, scores, logits.argmax(axis=1), selection)
 
 
+def decode_ssd(
+    box_heads: list[np.ndarray],
+    class_heads: list[np.ndarray],
+    prior_sizes: list[np.ndarray],
+    size: int,
+    selection: Selection,
+    *,
+    box_order: tuple[int, int, int, int],
+    softmax: bool,
+) -> np.ndarray:
+    """Decode SSD heads: per anchor, four encoded box values and one logit per class, where class 0 is background.
+
+    prior_sizes holds each level's [anchors, 2] widths and heights as fractions of the size x size input. box_order
+    names the channels that hold x, y, width and height. Scores are a softmax over every class, background included, or
+    a sigmoid per class. Each anchor keeps only its best foreground class.
+    """
+    corners, scores, classes = [], [], []
+    for box_head, class_head, priors in zip(box_heads, class_heads, prior_sizes, strict=True):
+        anchors = len(priors)
+        rows, columns = box_head.shape[2:]
+        if box_head.shape[:2] != (1, 4 * anchors) or class_head.shape[2:] != (rows, columns):
+            raise ValueError(f"heads {box_head.shape} and {class_head.shape} do not match {anchors} anchors per cell")
+
+        if not (np.isfinite(box_head).all() and np.isfinite(class_head).all()):
+            raise ValueError("detector output contains non-finite values")
+
+        # Equal scores then keep cell order, and anchor order within a cell.
+        boxes = box_head[0].transpose(1, 2, 0).reshape(rows, columns, anchors, 4)[..., box_order].astype(np.float64)
+        logits = class_head[0].transpose(1, 2, 0).reshape(rows * columns * anchors, -1).astype(np.float64)
+
+        x, y = np.meshgrid((np.arange(columns) + 0.5) / columns, (np.arange(rows) + 0.5) / rows)
+        centers = np.stack([x, y], axis=-1)[:, :, None] + boxes[..., :2] * 0.1 * priors
+        # The clip only prevents overflow: _select drops a box this small or this large.
+        extents = np.exp((boxes[..., 2:] * 0.2).clip(-80, 80)) * priors
+        corners.append(np.concatenate([centers - extents / 2, centers + extents / 2], axis=-1).reshape(-1, 4) * size)
+
+        if softmax:
+            probabilities = np.exp(logits - logits.max(axis=1, keepdims=True))
+            probabilities /= probabilities.sum(axis=1, keepdims=True)
+        else:
+            probabilities = _sigmoid(logits)
+
+        scores.append(probabilities[:, 1:].max(axis=1))
+        classes.append(logits[:, 1:].argmax(axis=1) + 1)
+
+    return _select(np.concatenate(corners), np.concatenate(scores), np.concatenate(classes), selection)
+
+
 def restore(rows: np.ndarray, size: int, width: int, height: int) -> np.ndarray:
     """Map rows from a centered size x size letterbox to whole pixels of the width x height image, clipped to it."""
     image_size = np.array([width, height])
@@ -132,11 +180,17 @@ def restore(rows: np.ndarray, size: int, width: int, height: int) -> np.ndarray:
     start = (rows[:, :2] * scale - margin).clip(0, image_size)
     end = (rows[:, 2:4] * scale - margin).clip(0, image_size)
 
-    # BoxDecode rounds the origin and extent separately. Rounding the far corner can shift it by one pixel.
-    origin = _round(start)
-    extent = _round(end - start)
+    return _whole_pixels(start, end, rows)
 
-    return np.hstack([origin, origin + extent, rows[:, 4:]])
+
+def restore_stretched(rows: np.ndarray, size: int, width: int, height: int) -> np.ndarray:
+    """Map rows from an image stretched to size x size to whole pixels of the width x height image, clipped to it."""
+    image_size = np.array([width, height])
+    scale = image_size / size
+    start = (rows[:, :2] * scale).clip(0, image_size)
+    end = (rows[:, 2:4] * scale).clip(0, image_size)
+
+    return _whole_pixels(start, end, rows)
 
 
 def restore_keypoints(keypoints: np.ndarray, size: int, width: int, height: int) -> np.ndarray:
@@ -147,6 +201,14 @@ def restore_keypoints(keypoints: np.ndarray, size: int, width: int, height: int)
     points = _round((keypoints[..., :2] * scale - margin).clip(0, image_size))
 
     return np.concatenate([points, keypoints[..., 2:]], axis=2)
+
+
+def _whole_pixels(start: np.ndarray, end: np.ndarray, rows: np.ndarray) -> np.ndarray:
+    # BoxDecode rounds the origin and extent separately. Rounding the far corner can shift it by one pixel.
+    origin = _round(start)
+    extent = _round(end - start)
+
+    return np.hstack([origin, origin + extent, rows[:, 4:]])
 
 
 def _cells(heads: list[np.ndarray], strides: tuple[int, ...]) -> np.ndarray:
