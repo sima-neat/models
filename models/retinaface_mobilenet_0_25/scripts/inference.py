@@ -80,9 +80,8 @@ class RetinafaceMobilenet_0_25:
         options.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
         options.preprocess.resize.enable = pyneat.AutoFlag.On
         # RetinaFace takes BGR pixels from 0 to 255 minus its mean. Neat divides by 255 before the explicit
-        # statistics, so a mean and a stddev that are both divided by 255 give the pixel minus the mean. It gets
-        # the mean in RGB order here, on the assumption that it normalizes in the input frame's channel order. No
-        # DevKit run has confirmed that order yet.
+        # statistics, so a mean and a stddev that are both divided by 255 give the pixel minus the mean. Neat reads
+        # both in RGB order, also for BGR output, so the BGR mean is reversed.
         options.preprocess.color_convert.input_format = pyneat.PreprocessColorFormat.RGB
         options.preprocess.color_convert.output_format = pyneat.PreprocessColorFormat.BGR
         options.preprocess.normalize.mean = [value / 255 for value in reversed(self.BGR_MEAN)]

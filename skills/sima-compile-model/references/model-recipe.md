@@ -631,10 +631,19 @@ derives the invocation from `--build-profile`. The recipe does this:
   that no other plugin reads, and the compiler names them after its last
   plugin: `pass_through_out_0` and `pass_through_out_1` in a `dino_resnet_50`
   build, `cast_4/assignment` in a `lightglue_superpoint` `w16a16` build. In
-  both `dino_resnet_50` builds they came in the ONNX's output order. Check the
+  both `dino_resnet_50` builds and the three `retinaface_mobilenet_0_25` builds
+  they came in the ONNX's output order. Check the
   order on your own build: by byte size when the outputs' sizes differ, and
   otherwise by comparing each MPK output with the ONNX's outputs on one input.
   A float32 output takes four bytes per value.
+- With `layout="NCHW"` the compiler reads every four-axis output as
+  `[1, channels, height, width]` and returns it as `[1, height, width, channels]`,
+  whatever its axes hold. An output cut after a channels-last Transpose,
+  `[1, rows, columns, values]` in the ONNX, therefore comes back as
+  `[1, columns, values, rows]`, and `transpose(0, 3, 1, 2)` restores it. The
+  compile log of `retinaface_mobilenet_0_25` shows its `[1, 20, 20, 8]` box
+  output as `ofm_shape=(1, 20, 8, 20)`. With that transpose all nine outputs of
+  its `w16a16` build match the ONNX at a cosine of 0.998 or more.
 - When a compile fails without a clear error, compile again at `DEBUG`. Run a
   Models recipe with the environment variable `GITHUB_ACTIONS=true` set, which
   `compiler_log_level` reads. In your own recipe, pass
