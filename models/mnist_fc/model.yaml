@@ -1,0 +1,82 @@
+display_name: MNIST FC
+description: Recognizes the handwritten digit, 0 to 9, in an image crop with a fully connected network.
+model_type: vision
+tasks: [handwriting_classification]
+
+modalities:
+  inputs: [image]
+  outputs: [class_scores]
+
+architecture: mlp
+
+license:
+  spdx: Apache-2.0
+  redistribution: allowed
+  attribution: MNIST-MLP by David Corvoysier (dacorvo), distributed under Apache-2.0.
+
+upstream:
+  repository: https://huggingface.co/dacorvo/mnist-mlp
+  revision: 7ed1e96d182395fd7380ea8495b9eb2364ce9dc1
+
+resources:
+  license:
+    # dacorvo/mnist-mlp omits LICENSE. Google's BERT repository carries the standard Apache-2.0 text.
+    source:
+      repository: google-bert/bert-base-uncased
+      revision: 86b5e0934494bd15c9632b12f734a8a67f723594
+      files:
+        LICENSE: {sha256: 43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1, size_bytes: 11356}
+    install_path: licenses
+
+conversion:
+  source:
+    repository: dacorvo/mnist-mlp
+    revision: 7ed1e96d182395fd7380ea8495b9eb2364ce9dc1
+    main_file: config.json
+    files:
+      config.json: {sha256: f80ec7ed191e6fd0146c8b5201c5b3ced536be364afb6a2205b3f99c02fa88ea, size_bytes: 296}
+      model.safetensors: {sha256: 59dfd2968fc0c60192c8e41ecff29f9271ec625684c9c3368ceae4166d089aec, size_bytes: 1077824}
+      configuration_mlp.py: {sha256: 939d2bb19ad71f045d498b5f4d004ced6f342b200bc0118d71948f1293159538, size_bytes: 463}
+      modeling_mlp.py: {sha256: 500031c7db34a30644faf75cd0874c67557e411dc38c37358ff9bc8022ab178e, size_bytes: 760}
+
+compilation:
+  format: onnx
+  source: conversion
+
+# One archive holds the 60,000 training digits, which calibrate, and the 10,000 test digits, which are scored.
+calibrations:
+- id: mnist-default
+  dataset: {id: mnist, variant: default, sha256: 9f362a9b0c6b9237ca379a2f9cd541b0f71b06d0b31a8134e7845fa43ef88eca, size_bytes: 11595829}
+
+build_profiles:
+  w16a16:
+    components:
+      model:
+        parameters:
+          precision: w16a16
+          input_name: image
+          input_shape: [1, 1, 28, 28]
+
+  # INT8 scores 0.9658 on the 10,000 test digits on a DevKit, and BF16 scores 0.9656.
+  w8a8:
+    calibration_dataset: mnist-default
+    components:
+      model:
+        parameters:
+          precision: w8a8
+          input_name: image
+          input_shape: [1, 1, 28, 28]
+          calibration_samples: 20
+
+accuracy:
+  datasets:
+  - {id: mnist, variant: default, sha256: 9f362a9b0c6b9237ca379a2f9cd541b0f71b06d0b31a8134e7845fa43ef88eca, size_bytes: 11595829}
+
+performance: {}
+
+reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset: {id: mnist, split: test}
+  conditions: FP32 ONNX Runtime, 10000 samples, 28x28 grayscale scaled to 0-1
+  metrics: {top1_accuracy: 0.9657}

@@ -1,0 +1,16 @@
+compile:
+  run_tests: true
+accuracy:
+  run_tests: true
+  expected:
+    w16a16:
+      mnist-default:
+        top1_accuracy: 0.9892
+    w8a8:
+      mnist-default:
+        top1_accuracy: 0.9889
+performance:
+  run_tests: true
+  expected:
+    w8a8:
+      throughput_fps: 3831.4

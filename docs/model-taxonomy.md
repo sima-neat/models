@@ -27,7 +27,7 @@ The facets are intentionally independent:
   size: `yolo26_det`, not `yolo26n_det`, and `resnext`, not `resnext_50`. The
   model's folder name and `display_name` carry the size. The browser labels this
   filter Model family;
-- the family's `paradigm` (CNN or Transformer) comes from the taxonomy, so
+- the family's `paradigm` (CNN, Transformer or MLP) comes from the taxonomy, so
   `model.yaml` does not declare it. The browser's search matches it.
 
 To categorize a model, take every ID from the taxonomy. When none fits, add the

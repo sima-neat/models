@@ -474,6 +474,8 @@ PYNEAT_ENUMS = (
 SOURCE_SIZE, IMAGE_COLUMNS, FILL = (480, 640), slice(160, 1120), 114
 # Each 960x540 Scene Flow view fills a 720p frame without padding.
 STEREO_VIEW, STEREO_LEFT, STEREO_RIGHT = (540, 960), 60, 90
+# Every pixel of each MNIST test digit.
+DIGIT = 60
 STEREO_PAIR = "FlyingThings3D/frames_finalpass/TEST/A/0000/{view}/0006.png"
 
 
@@ -500,7 +502,8 @@ def write_image(path, value, size=SOURCE_SIZE):
 def benchmark_dataset(root):
     """A dataset with the files each script samples from: COCO val2017, ImageNet's val2012 and ImageNet mini's val
     split, a DAVIS val sequence, an HPatches val sequence, DOTA's val images, Pittsburgh 30k, ADE20K's validation
-    images, and the Scene Flow test list. Only the second COCO image labels a person, so a pose script must pick it."""
+    images, the Scene Flow test list, and MNIST's test digits. Only the second COCO image labels a person, so a pose
+    script must pick it."""
     write_image(root / STEREO_PAIR.format(view="left"), STEREO_LEFT, STEREO_VIEW)
     write_image(root / STEREO_PAIR.format(view="right"), STEREO_RIGHT, STEREO_VIEW)
     disparity = STEREO_PAIR.replace("frames_finalpass", "disparity").format(view="left").replace(".png", ".pfm")
@@ -521,6 +524,8 @@ def benchmark_dataset(root):
     write_image(root / "images/000/000000_pitch1_yaw1.jpg", 200)
     # Under the archive's top folder, so that no other script's images/ glob finds it.
     write_image(root / "ade20k-val/images/validation/ADE_val_00000001.jpg", 200)
+    (root / "t10k-images-idx3-ubyte").write_bytes(bytes(16) + bytes([DIGIT]) * (2 * 28 * 28))
+    (root / "t10k-labels-idx1-ubyte").write_bytes(bytes(8) + bytes(2))
     keypoints = {
         "images": [{"id": 1, "file_name": "000000000001.jpg"}, {"id": 2, "file_name": "000000000002.jpg"}],
         "annotations": [{"image_id": 1, "num_keypoints": 0}, {"image_id": 2, "num_keypoints": 17}],
@@ -700,6 +705,9 @@ def test_single_component_benchmark_uses_a_dataset_image(script, benchmark):
         left, right = images
         assert left.shape == right.shape == (720, 1280, 3)
         assert (left == STEREO_LEFT).all() and (right == STEREO_RIGHT).all()
+    elif first_accuracy_dataset(script)["id"] == "mnist":
+        # A 720p frame shrunk to the model's 28x28 input shows no digit, so the benchmark takes the digit itself.
+        np.testing.assert_array_equal(images, np.full((1, 28, 28), DIGIT, np.uint8), strict=True)
     else:
         assert_letterboxed_frame(*images)
     files = (path for path in (benchmark.tmp_path / "dataset").rglob("*") if path.is_file())
