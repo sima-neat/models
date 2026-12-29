@@ -1,0 +1,20 @@
+conversion:
+  run_tests: true
+compile:
+  run_tests: true
+accuracy:
+  run_tests: true
+  expected:
+    w16a16:
+      mvtec-ad-full:
+        image_auroc: 0.9939
+    w8a8:
+      mvtec-ad-full:
+        image_auroc: 0.9939
+performance:
+  run_tests: true
+  expected:
+    w16a16:
+      throughput_fps: 393.3
+    w8a8:
+      throughput_fps: 884.4

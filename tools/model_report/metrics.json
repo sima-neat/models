@@ -30,6 +30,7 @@
   "top1_accuracy": {"stage": "accuracy", "label": "Top-1", "unit": "ratio", "direction": "higher", "registry_name": "model.accuracy.top1_accuracy", "aggregation": "raw", "digits": 3},
   "top5_accuracy": {"stage": "accuracy", "label": "Top-5", "unit": "ratio", "direction": "higher", "registry_name": "model.accuracy.top5_accuracy", "aggregation": "raw", "digits": 3},
   "knn_top1_accuracy": {"stage": "accuracy", "label": "k-NN top-1", "unit": "ratio", "direction": "higher", "registry_name": "model.accuracy.knn_top1_accuracy", "aggregation": "raw", "digits": 3},
+  "image_auroc": {"stage": "accuracy", "label": "Image AUROC", "unit": "ratio", "direction": "higher", "registry_name": "model.accuracy.image_auroc", "aggregation": "raw", "digits": 3},
   "coco_map": {"stage": "accuracy", "label": "mAP 50–95", "unit": "ratio", "direction": "higher", "registry_name": "model.accuracy.coco_map", "aggregation": "raw", "digits": 3},
   "coco_ap50": {"stage": "accuracy", "label": "AP50", "unit": "ratio", "direction": "higher", "registry_name": "model.accuracy.coco_ap50", "aggregation": "raw", "digits": 3},
   "coco_ap75": {"stage": "accuracy", "label": "AP75", "unit": "ratio", "direction": "higher", "registry_name": "model.accuracy.coco_ap75", "aggregation": "raw", "digits": 3},

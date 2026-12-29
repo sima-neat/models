@@ -1,0 +1,5 @@
+# What every model evaluating its accuracy on MVTec AD must report, by the model's task: the area under the ROC curve
+# of the image-level anomaly score, defect-free test images against defective ones.
+name: MVTec AD
+required_metrics:
+  anomaly_detection: [image_auroc]

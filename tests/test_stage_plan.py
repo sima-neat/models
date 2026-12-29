@@ -943,6 +943,28 @@ def test_shared_performance_tooling_change_measures_performance_only(stage_repos
     ]
 
 
+def test_frame_reader_change_measures_accuracy_of_the_scripts_that_import_it(stage_repository: Path) -> None:
+    script = stage_repository / "models" / PLAN_MODEL / "scripts/accuracy.py"
+    source = script.read_text(encoding="utf-8")
+    package_import = "from model_inputs.package import model_package\n"
+    assert package_import in source
+    revised = source.replace(package_import, f"from model_inputs.frame import read_rgb\n{package_import}")
+    script.write_text(revised, encoding="utf-8")
+    document = _published_catalog(stage_repository)
+    registry = FakeRegistry({BRANCH: document}, _published_runs(document))
+    _edit(stage_repository, f"../../{FRAME_TOOLING}")
+
+    plan = _plan(stage_repository, registry)
+
+    # A script without the import keeps its accuracy: test_shared_performance_tooling_change_measures_performance_only.
+    assert plan["compile"]["include"] == []
+    assert _selected(plan, "benchmark") == [
+        ("w16a16", ["performance"]),
+        ("w8a16", ["performance", "accuracy"]),
+        ("w8a8", ["performance", "accuracy"]),
+    ]
+
+
 def test_board_runtime_change_measures_both_stages(stage_repository: Path) -> None:
     document = _published_catalog(stage_repository)
     registry = FakeRegistry({BRANCH: document}, _published_runs(document))

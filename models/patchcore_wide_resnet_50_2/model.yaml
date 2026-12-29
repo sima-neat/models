@@ -1,0 +1,97 @@
+display_name: PatchCore Wide ResNet-50-2
+description: Turns an image into a 28×28 grid of patch features for PatchCore anomaly detection against known-good parts.
+model_type: vision
+tasks: [anomaly_detection]
+
+modalities:
+  inputs: [image]
+  outputs: [embeddings]
+
+architecture: patchcore
+
+license:
+  spdx: BSD-3-Clause
+  redistribution: allowed
+  attribution: Derived from torchvision's Wide ResNet-50-2 ImageNet weights (IMAGENET1K_V1) as published in timm/wide_resnet50_2.tv_in1k, and distributed under BSD-3-Clause.
+
+# The network is the patch feature extractor of anomalib's PatchCore: the layer2 and layer3 maps of Wide ResNet-50-2,
+# each averaged over a 3x3 neighbourhood, with layer3 upsampled to layer2's 28x28 grid and the two concatenated. The
+# weights are torchvision's IMAGENET1K_V1, which the patchcore-anomaly-detector example in sima-neat/apps names, and
+# timm's tv_in1k file holds the same tensors as that release (wide_resnet50_2-95faca4d.pth).
+upstream:
+  repository: https://huggingface.co/timm/wide_resnet50_2.tv_in1k
+  revision: 343c5fa59ca8a131e0cdf42144a641b36a0387c2
+  paper_url: https://arxiv.org/abs/2106.08265
+  derived_from: https://github.com/open-edge-platform/anomalib/blob/0cc8e6331a2a667fdb286b981d335393dc846383/src/anomalib/models/image/patchcore/torch_model.py
+
+resources:
+  license:
+    source:
+      uri: https://raw.githubusercontent.com/pytorch/vision/134f6382956071833f05f072763c03f9858453f2/LICENSE
+      sha256: 6502f676851cfe25f8af75531dfb32375b7325b73c37e7b43741fa422893e71d
+      size_bytes: 1517
+    install_path: licenses/LICENSE
+
+conversion:
+  source:
+    repository: timm/wide_resnet50_2.tv_in1k
+    revision: 343c5fa59ca8a131e0cdf42144a641b36a0387c2
+    main_file: model.safetensors
+    files:
+      model.safetensors: {sha256: df6fb6c4824769769de18e14088475fd6ee94236849aa4e5d8022ba9d9a9a16c, size_bytes: 275835296}
+      config.json: {sha256: 0b2d4388fac4f1e8848476b921a61b80f89325de2a952f7f7109f1c13fe6f46e, size_bytes: 653}
+
+compilation:
+  format: onnx
+  source: conversion
+
+calibrations:
+- id: imagenet-2012-cal
+  dataset: {id: imagenet-2012, variant: cal, sha256: e6c18b281f5ac5fc7cf6d36ef9a5f486ce95eb43ead99ee8523bd8162bc49a6f, size_bytes: 112710756}
+
+# models/wide_resnet_50_2, the same backbone at the same size, ships w16a16 and w8a8, so this model declares both.
+build_profiles:
+  # BF16 activations take no ranges from calibration images. The Model Zoo package the Apps example used was BF16.
+  w16a16:
+    components:
+      model:
+        parameters: {precision: w16a16}
+
+  w8a8:
+    calibration_dataset: imagenet-2012-cal
+    components:
+      model:
+        parameters: {precision: w8a8, calibration_samples: 20}
+
+numerical_fidelity:
+  status: diagnostic
+  dataset: {id: imagenet-2012, variant: cal, sha256: e6c18b281f5ac5fc7cf6d36ef9a5f486ce95eb43ead99ee8523bd8162bc49a6f, size_bytes: 112710756}
+  # The cal images at positions 51 to 55 of the seed-42 shuffled order; w8a8 calibrates on the first 20.
+  selection: {method: seeded_random_without_replacement, seed: 42, offset: 50, samples: 5}
+  outputs: [patch_features]
+
+accuracy:
+  datasets:
+  # accuracy.py scores whole categories: it builds each one's memory bank from all of its train images on the board.
+  # A seeded 5 of the 15 categories, to stay inside the benchmark job's 45 minutes with the dataset unpack: scoring
+  # them takes 27 minutes on a DevKit.
+  - {id: mvtec-ad, variant: full, sha256: 82306f0562ff650e5e85fd405d9ba871ffc91ddd68cfb0e4065ed08ec8f34a7f, size_bytes: 5267678508, samples: 5}
+
+performance: {}
+
+# The baseline scores the converted graph with the package's own protocol, and the accuracy check uses it. The paper
+# prints image AUROC for these weights and layers over all 15 MVTec AD categories, with images resized to 256x256 and
+# center-cropped to 224x224.
+reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset: {id: mvtec-ad, split: test}
+  conditions: FP32 ONNX Runtime, 5 samples, 224x224 OpenCV bilinear stretch; PatchCore with a 1% coreset and Eq. 7 over 9 neighbours; mean image AUROC of 5 whole categories drawn with the shared seed
+  metrics: {image_auroc: 0.994657415597818}
+- source: https://arxiv.org/abs/2106.08265v2
+  dataset: {id: mvtec-ad, split: test}
+  conditions: Wide ResNet-50-2 layer2 and layer3, 3x3 patch neighbourhood, 1% greedy coreset, Eq. 7 image score; 256x256 resize, 224x224 center crop; mean over all 15 categories
+  note: >-
+    Table 1, PatchCore-1%. The package's accuracy stage stretches each image to 224x224 without a crop and scores
+    a seeded 5 of the 15 categories, so this score is a guide, not the package's protocol.
+  metrics: {image_auroc: 0.990}

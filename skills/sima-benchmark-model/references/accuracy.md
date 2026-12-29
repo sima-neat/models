@@ -336,6 +336,7 @@ tasks, and may hold other known accuracy metrics. The files list these today:
 | IFEval | text generation | `ifeval_prompt_strict_accuracy` |
 | LibriSpeech | automatic speech recognition | `wer` |
 | MMStar | visual question answering | `mmstar_accuracy` |
+| MVTec AD | anomaly detection | `image_auroc` |
 | NYU Depth V2 | depth estimation | `abs_rel`, `delta1` |
 | OCRBench | visual question answering | `ocrbench_accuracy` |
 | Pittsburgh 30k | loop closure | `recall_at_1`, `recall_at_5`, `recall_at_10` |
