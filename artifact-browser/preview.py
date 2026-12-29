@@ -39,6 +39,7 @@ from model_registry.conversion import apply_selection, conversion_fingerprint  #
 from model_registry.dependencies import resolve_benchmark_runtime, resolve_model_compiler  # noqa: E402
 from model_registry.documentation import example_apps, load_model_documentation, paper_links  # noqa: E402
 from model_registry.fingerprints import BENCHMARK_RUN_TYPES, benchmark_fingerprint  # noqa: E402
+from model_registry.inference_commands import inference_commands  # noqa: E402
 from model_registry.model import (  # noqa: E402
     build_profile_for,
     component_pipelines,
@@ -891,6 +892,8 @@ class PreviewHandler(SimpleHTTPRequestHandler):
         elif path == "/component-pipelines.json":
             # The unbuilt sources request this name; an assembled portal requests the file it ships.
             self._json(component_pipelines(_repository()["models"]))
+        elif path == "/inference-commands.json":
+            self._json(inference_commands(ROOT, _repository()["models"]))
         elif path.startswith(f"{REPOSITORY_API}/"):
             self._repository_api(path.removeprefix(REPOSITORY_API), query)
         elif path.startswith("/v1/runs/"):

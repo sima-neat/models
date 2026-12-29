@@ -314,8 +314,8 @@ main { width: min(1240px, 100%); margin: 0 auto; padding: 0 clamp(16px, 4vw, 48p
 .mpk-validation-mark > span { color: var(--green); font-weight: 800; }
 /* The links take a row of their own under Download and the status. */
 .detail-links { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 8px 20px; }
-.detail-links .external-link { margin-top: 0; }
-.detail-links .external-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+.detail-links .external-link { min-height: 32px; margin-top: 0; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 999px; }
+.detail-links .external-link:hover { border-color: var(--blue); background: var(--surface); }
 .detail-links .external-link:focus-visible, .mpk-validation-mark:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
 .detail-title-actions [data-tooltip] { position: relative; }
 .detail-title-actions [data-tooltip]::after { content: attr(data-tooltip); width: max-content; max-width: min(300px, calc(100vw - 44px)); position: absolute; z-index: 11; top: calc(100% + 10px); left: 0; padding: 9px 11px; border: 1px solid var(--line); color: var(--ink); background: var(--surface-raised); box-shadow: var(--shadow); font-size: 12px; font-weight: 500; line-height: 1.45; text-align: left; opacity: 0; pointer-events: none; transform: translateY(-3px); transition: opacity 140ms ease, transform 140ms ease; }
@@ -604,6 +604,21 @@ main { width: min(1240px, 100%); margin: 0 auto; padding: 0 clamp(16px, 4vw, 48p
 .action-button:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
 .action-button:disabled { opacity: .6; cursor: wait; }
 .action-button svg { width: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.detail-title-actions .action-button { min-height: 44px; padding: 0 18px; border-color: var(--blue); background: var(--blue-soft); font-size: 15px; }
+.detail-title-actions .action-button:hover { border-color: var(--ink-soft); }
+.run-steps { display: grid; gap: 28px; margin: 0; padding: 0; list-style: none; }
+.run-steps > li { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 14px; }
+.run-steps h4 { margin: 0 0 6px; font-size: 16px; font-weight: 650; line-height: 28px; }
+.run-steps p { margin: 0 0 10px; color: var(--ink-soft); font-size: 15px; line-height: 1.6; }
+.run-steps ul { margin: 0 0 12px; padding-left: 20px; color: var(--ink-soft); font-size: 15px; line-height: 1.6; }
+.run-steps :is(p, li) code { color: var(--ink); font: 13px var(--font-mono); overflow-wrap: anywhere; }
+.run-links { display: flex; flex-wrap: wrap; gap: 8px 20px; }
+.run-links .external-link { margin-top: 0; }
+.run-links .external-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+.run-links .external-link:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+.run-command { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 18px; padding: 12px 12px 12px 16px; border-radius: 8px; background: var(--surface); }
+.run-command pre { flex: 1; min-width: 0; margin: 0; padding: 6px 0; font: 13px/1.7 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 610px) { .run-command { flex-direction: column; } .run-command pre { padding: 0; } }
 .package-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 14px 24px; padding: 18px 20px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-raised); }
 .package-card-copy { display: grid; gap: 3px; }
 .package-card-copy strong { font-size: 15px; font-weight: 650; }

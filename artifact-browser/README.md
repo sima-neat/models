@@ -130,10 +130,10 @@ visitor can see.
   Three customer-view rules live outside that list: `styles.css` hides `.developer-only`
   markup and the branch and compiler tags, and `environment.js` keeps customers on the build's
   catalog branch, Main in production.
-- Give each section of the model page its own module: `performance-section.js`,
-  `execution-section.js`, and `accuracy-section.js`. A section module never imports
-  `model-view.js` or another section. Markup that sections share goes in
-  `page-parts.js`, and `model-view.js` assembles the sections.
+- Give each section of the model page its own module: `run-section.js`,
+  `performance-section.js`, `execution-section.js`, and `accuracy-section.js`. A section
+  module never imports `model-view.js` or another section. Markup that sections share
+  goes in `page-parts.js`, and `model-view.js` assembles the sections.
 
 **Catalog**
 
@@ -220,6 +220,7 @@ delegation.
 | `hero-images.js` | Hero image URLs, and retries from the CDN to the registry API |
 | `audience.js` | What the customer and the developer view each show |
 | `model-view.js` | The model page: header, variants, overview, details, and license |
+| `run-section.js` | Run the model: the steps and commands from the package to a first result |
 | `performance-section.js` | Performance: tiles, detail cards, per-component rows, power rails, and the CSV |
 | `execution-section.js` | Execution Graph, Runtime Layer Analysis, and MLA Utilization |
 | `accuracy-section.js` | Accuracy: measured scores, coverage, and reference scores |
@@ -257,8 +258,9 @@ of each `model.yaml`, which draws the component order on a multi-component
 model page, `reference-metrics.<revision>.json` from each
 `reference_metrics`, `dataset-names.<revision>.json` from the `name`
 of each `datasets/<id>.yaml`, `example-apps.<revision>.json` from each
-`example_app`, and `paper-links.<revision>.json` from each
-`upstream.paper_url`; `preview.py` serves the same data from the checkout.
+`example_app`, `paper-links.<revision>.json` from each
+`upstream.paper_url`, and `inference-commands.<revision>.json` from each
+`scripts/inference.py`; `preview.py` serves the same data from the checkout.
 It copies `licenses.json` to `licenses.<revision>.json`. That file names each
 license and decides whether a model page offers downloads, and it sits in this
 directory so that a static file server serves it with the page.

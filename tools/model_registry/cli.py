@@ -21,6 +21,7 @@ from .dependencies import resolve_benchmark_runtime, resolve_model_compiler
 from .documentation import example_apps, load_model_documentation, paper_links
 from .errors import ModelRegistryError
 from .fetch import Fetcher, download_build, resolve_dataset, unpack_shared_dataset
+from .inference_commands import inference_commands
 from .mla_stage_simulation import write_mla_stage_simulation
 from .model import (
     build_profile_for,
@@ -180,6 +181,12 @@ def _parser(*, author_safe: bool = False) -> argparse.ArgumentParser:
     )
     papers.add_argument("--repository", type=Path, default=Path.cwd())
     papers.add_argument("--output", type=Path, required=True)
+
+    commands = subcommands.add_parser(
+        "inference-commands", help="write the command that runs each model on a DevKit, for the model browser"
+    )
+    commands.add_argument("--repository", type=Path, default=Path.cwd())
+    commands.add_argument("--output", type=Path, required=True)
 
     stages = subcommands.add_parser(
         "plan-stages", help="select changed compile invocations and the benchmarks reused builds still need"
@@ -809,6 +816,12 @@ def _paper_links(args: argparse.Namespace) -> int:
     return 0
 
 
+def _inference_commands(args: argparse.Namespace) -> int:
+    commands = inference_commands(args.repository, load_models(args.repository))
+    args.output.write_text(json.dumps(commands, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
+    return 0
+
+
 def _plan_stages(args: argparse.Namespace) -> int:
     from .registry import SigV4RegistryClient, _public_registry_json
 
@@ -1374,6 +1387,8 @@ def _main(argv: Sequence[str] | None, *, author_safe: bool) -> int:
             return _example_apps(args)
         if args.command == "paper-links":
             return _paper_links(args)
+        if args.command == "inference-commands":
+            return _inference_commands(args)
         if args.command == "plan-stages":
             return _plan_stages(args)
         if args.command == "plan-promoted-benchmarks":

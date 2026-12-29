@@ -608,6 +608,27 @@ def test_paper_links_writes_the_paper_of_each_model_that_declares_one(tmp_path: 
     assert "yolo11n" not in papers
 
 
+def test_inference_commands_covers_every_model_but_whisper(tmp_path: Path) -> None:
+    output = tmp_path / "inference-commands.json"
+    assert main(["inference-commands", "--repository", str(ROOT), "--output", str(output)]) == 0
+
+    commands = json.loads(output.read_text(encoding="utf-8"))
+    matchers = {name for name, entry in commands.items() if entry["kind"] == "matcher"}
+    scripts = {path.parents[1].name for path in ROOT.glob("models/*/scripts/inference.py")}
+    assert matchers == {"lightglue_sima", "lightglue_superpoint", "superglue_outdoor"}
+    assert {name for name, entry in commands.items() if entry["kind"] == "script"} == scripts - matchers
+    assert commands["qwen3_vl_4b_instruct"] == {"kind": "llima", "command": 'llima run "models/Qwen3-VL-4B Instruct"'}
+    # CLIP is a VLM in the taxonomy, but its script runs it.
+    assert commands["clip_vit_b_16"]["kind"] == "script"
+    assert "whisper_small" not in commands
+    assert commands["yolo26n"]["command"] == (
+        "~/pyneat/bin/python inference.py --model-package-dir yolo26n --input frame.jpg"
+    )
+    # A classifier resizes its image with Pillow, which PyNeat's environment lacks.
+    assert commands["resnet_50"]["requirements"] is True
+    assert commands["yolo26n"]["requirements"] is False
+
+
 def test_dataset_names_writes_a_name_for_every_dataset_file(tmp_path: Path) -> None:
     output = tmp_path / "dataset-names.json"
     assert main(["dataset-names", "--repository", str(ROOT), "--output", str(output)]) == 0

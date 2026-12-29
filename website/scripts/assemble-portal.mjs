@@ -19,7 +19,7 @@ const revision = (
 
 const fingerprintedAssets = [
   'app', 'state', 'audience', 'ui', 'metrics', 'api', 'catalog-view', 'compare-view', 'model-view', 'page-parts',
-  'performance-section', 'execution-section', 'accuracy-section', 'download-dialog',
+  'run-section', 'performance-section', 'execution-section', 'accuracy-section', 'download-dialog',
   'model-report', 'mla-layer-stats', 'mla-utilization', 'branch-builds', 'downloads', 'markdown', 'accuracy-metrics',
   'brand', 'styles', 'config', 'portal-shell', 'hero-images', 'environment', 'analytics',
 ];
@@ -71,8 +71,8 @@ if (config.deploymentEnvironment === 'production') {
 writeFileSync(join(output, 'index.html'), browserHtml);
 
 // api.js requests these files by their original names. The registry exports component order,
-// measured baselines, dataset names, example applications and paper links. The browser supplies
-// licenses.json.
+// measured baselines, dataset names, example applications, paper links and inference commands. The
+// browser supplies licenses.json.
 const apiModule = join(output, `api.${revision}.js`);
 let apiSource = readFileSync(apiModule, 'utf8');
 function shipModelData(name, write) {
@@ -84,7 +84,7 @@ function shipModelData(name, write) {
   }
   apiSource = apiSource.replace(`"${url}"`, `"./${file}"`);
 }
-for (const name of ['component-pipelines', 'reference-metrics', 'dataset-names', 'example-apps', 'paper-links']) {
+for (const name of ['component-pipelines', 'reference-metrics', 'dataset-names', 'example-apps', 'paper-links', 'inference-commands']) {
   shipModelData(name, (file) => execFileSync(process.env.PYTHON || 'python3', [
     '-m', 'model_registry', name, '--repository', repository, '--output', file,
   ], {env: {...process.env, PYTHONPATH: join(repository, 'tools')}, stdio: 'inherit'}));

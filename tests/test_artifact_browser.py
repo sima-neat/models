@@ -40,6 +40,7 @@ BROWSER_MODULES = (
     "compare-view.js",
     "model-view.js",
     "page-parts.js",
+    "run-section.js",
     "performance-section.js",
     "execution-section.js",
     "accuracy-section.js",
@@ -48,6 +49,7 @@ BROWSER_MODULES = (
 # The model page: its assembly and one module per section.
 MODEL_PAGE_MODULES = (
     "page-parts.js",
+    "run-section.js",
     "performance-section.js",
     "execution-section.js",
     "accuracy-section.js",
@@ -214,6 +216,8 @@ def test_portal_is_uploaded_only_after_its_checks_pass() -> None:
     steps = workflow["jobs"]["build"]["steps"]
     position = {step.get("run") or step.get("uses", "").split("@")[0]: index for index, step in enumerate(steps)}
 
+    [commands] = [index for run, index in position.items() if "-k inference_command" in run]
+    assert commands < position["npm run build:portal"]
     assert position["npm run build:portal"] < position["npm run smoke:portal"] < position["actions/upload-artifact"]
     assert position["node --test tests/browser/*.test.mjs"] < position["actions/upload-artifact"]
     assert position["npx playwright install --with-deps chromium"] < position["npm run smoke:portal"]
@@ -609,6 +613,7 @@ def test_assembled_portal_ships_the_model_data_api_fetches(tmp_path: Path) -> No
         "dataset-names",
         "example-apps",
         "paper-links",
+        "inference-commands",
         "licenses",
     )
     for name in model_data:
@@ -2012,9 +2017,10 @@ def test_model_page_offers_artifact_downloads_only_under_a_downloadable_license(
     )
     assert f"const downloadAction = !offered ? {notice}" in render_detail
     assert "${offered ? packageCard(fullPackage," in render_detail
-    # Every artifact download on the page sits in the header action or the package card.
-    assert script.count("data-download-variant=") == 1
-    assert script.count('data-download="package"') == 2
+    # Every artifact download on the page sits in the header action, Run the model or the package card.
+    assert script.count("data-download-variant=") == 2
+    assert script.count('data-download="package"') == 3
+    assert "hasDownload: offered && Boolean(fullPackage || hasArtifacts)" in render_detail
 
 
 def test_local_preview_fixtures_are_current_model_reports_and_server_is_same_origin() -> None:

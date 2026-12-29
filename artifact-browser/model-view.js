@@ -14,6 +14,7 @@ import {
 import {
   packageFormat, artifactDelivery, deploymentSize, downloadOffered, huggingFaceLocation,
 } from "./downloads.js";
+import { catalogDownloadCommand } from "./download-dialog.js";
 import { accuracyPanel } from "./accuracy-section.js";
 import {
   executionGraphSection, hideExecutionTooltip, layerAnalysisSection, renderMlaUtilization,
@@ -22,6 +23,7 @@ import {
   componentPanels, githubModelUrl, humanize, keyValue, targetName, trustedHttpsUrl, variantSectionTitle,
 } from "./page-parts.js";
 import { generativeBenchmark, performanceSummary } from "./performance-section.js";
+import { runSection } from "./run-section.js";
 
 function artifactValidationMark(tests = []) {
   const passed = tests.some((test) => ["mpk-validation", "deployment-validation"].includes(test.name) && test.status === "passed");
@@ -394,8 +396,13 @@ export function renderDetail(variant) {
     : fullPackage
     ? `<button class="download-action" type="button" data-download="package" data-run-id="${escapeHtml(fullPackage.run_id)}">${icons.download}<span>${downloadLabel}</span>${packageArtifact ? `<small>${escapeHtml(formatBytes(deploymentSize(packageArtifact)))}</small>` : ""}</button>`
     : hasArtifacts ? `<button class="download-action" type="button" data-download-variant="${escapeHtml(run.id)}" data-run-id="${escapeHtml(run.id)}">${icons.download}<span>${downloadLabel}</span></button>` : "";
+  const runMarkup = runSection(variant, {
+    sourceUrl, downloadCommand: catalogDownloadCommand(run),
+    hasDownload: offered && Boolean(fullPackage || hasArtifacts), fullPackage, packageArtifact,
+  });
   const sections = [
     overviewMarkup && ["overview-section", "Overview"],
+    runMarkup && ["run-section", "Run the model"],
     ["components-section", "Performance"],
     accuracyMarkup && ["accuracy-section", "Accuracy"],
     shows.buildDetails && ["details-section", "Details"],
@@ -415,6 +422,7 @@ export function renderDetail(variant) {
     ${detailBuildSwitcher(variant)}
     <div class="detail-title-actions">
           ${downloadAction}
+          ${runMarkup ? `<button class="action-button" type="button" data-scroll-to="run-section">${icons.terminal}Run the model</button>` : ""}
           ${validated ? artifactValidationMark(allTests) : ""}
           ${links ? `<div class="detail-links">${links}</div>` : ""}
     </div>
@@ -422,6 +430,8 @@ export function renderDetail(variant) {
     ${sectionNavigation(sections)}
 
     ${overviewMarkup}
+
+    ${runMarkup}
 
     <section id="components-section" class="component-section" tabindex="-1">${variantSectionTitle(`Performance on ${targetName(run)}`, variant, performanceMethod(variant))}
       ${singleComponent ? "" : `<p class="section-lede">${variant.performance?.report?.scope === "components"

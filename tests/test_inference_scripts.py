@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import argparse
 import ast
 import importlib
 import importlib.util
 import inspect
+import shlex
 import shutil
 import sys
 from collections.abc import Iterable
@@ -14,12 +16,14 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 from model_registry.conversion import local_imports
+from model_registry.errors import ValidationError
 from model_registry.fingerprints import (
     INFERENCE_SCRIPT,
     NON_COMPILE_SCRIPTS,
     benchmark_fingerprint,
     compile_fingerprint,
 )
+from model_registry.inference_commands import MATCHERS, inference_command
 from model_registry.model import compile_invocations_for, load_model, load_models
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -194,12 +198,16 @@ def _load_standalone_module(source: Path, tmp_path: Path, name: str) -> ModuleTy
     return module
 
 
-@pytest.mark.parametrize("model_id", [path.parents[1].name for path in INFERENCE_SCRIPTS])
-def test_customer_interface_from_repository_root(model_id, tmp_path, monkeypatch, capsys):
-    monkeypatch.syspath_prepend(str(ROOT))
+def _replace_device_modules(monkeypatch: pytest.MonkeyPatch) -> None:
     profiles = SimpleNamespace(MagicLeapDemoV1="MagicLeapDemoV1", LightGlueV1="LightGlueV1")
     monkeypatch.setitem(sys.modules, "pyneat", SimpleNamespace(SuperPointProfile=profiles))
     monkeypatch.setitem(sys.modules, "tokenizers", SimpleNamespace(Tokenizer=object))
+
+
+@pytest.mark.parametrize("model_id", [path.parents[1].name for path in INFERENCE_SCRIPTS])
+def test_customer_interface_from_repository_root(model_id, tmp_path, monkeypatch, capsys):
+    monkeypatch.syspath_prepend(str(ROOT))
+    _replace_device_modules(monkeypatch)
     module_name = f"models.{model_id}.scripts.inference"
     monkeypatch.delitem(sys.modules, module_name, raising=False)
     script = importlib.import_module(module_name)
@@ -237,6 +245,75 @@ def test_customer_interface_from_repository_root(model_id, tmp_path, monkeypatch
         standalone.main([])
     assert missing_args.value.code != 0
     capsys.readouterr()
+
+
+@pytest.mark.parametrize(
+    "model_id", [path.parents[1].name for path in INFERENCE_SCRIPTS if path.parents[1].name not in MATCHERS]
+)
+def test_inference_command_is_accepted_by_the_script(model_id: str, tmp_path: Path, monkeypatch) -> None:
+    source = ROOT / "models" / model_id / INFERENCE_SCRIPT
+    command = inference_command(model_id, source)["command"]
+    _replace_device_modules(monkeypatch)
+    script = _load_standalone_module(source, tmp_path, f"_command_inference_{model_id}")
+
+    class Accepted(Exception):
+        pass
+
+    parse_args = argparse.ArgumentParser.parse_args
+
+    def stop_after_parsing(parser: argparse.ArgumentParser, argv: list[str]) -> None:
+        parse_args(parser, argv)
+        raise Accepted
+
+    monkeypatch.setattr(argparse.ArgumentParser, "parse_args", stop_after_parsing)
+    # The command starts with the Python and the script. argparse rejects arguments with SystemExit.
+    with pytest.raises(Accepted):
+        script.main(shlex.split(command)[2:])
+
+
+@pytest.mark.parametrize(
+    ("model_id", "example"),
+    [
+        ("yolo26n", "--input frame.jpg"),
+        ("raft_stereo_realtime", "--input left.png right.png --output disparity.npy"),
+        ("clip_vit_b_16", """--input frame.jpg --prompts '["person", "dog"]'"""),
+        ("edgetam", "--input video.mp4 --click 350 250"),
+        ("cohere_transcribe_2_0_nano", "--audio speech.wav"),
+        ("supertonic_3", '--text "Hello" --output output.wav'),
+    ],
+)
+def test_inference_command_gives_each_required_argument_its_example(model_id: str, example: str) -> None:
+    command = inference_command(model_id, ROOT / "models" / model_id / INFERENCE_SCRIPT)["command"]
+    assert command == f"~/pyneat/bin/python inference.py --model-package-dir {model_id} {example}"
+
+
+INFERENCE_CLI = """\
+parser.add_argument("--model-package-dir", required=True, help="package")
+parser.add_argument("--input", required=True, help="image")
+"""
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        ('"--input"', '"--mask"', "--mask is not in EXAMPLES"),
+        ("--model-package-dir", "--output", "--output needs"),
+        ('parser.add_argument("--model-package-dir", required=True, help="package")\n', "", "--model-package-dir and"),
+        ('"--input"', '"--prompts"', "one of --input"),
+        (', help="image"', "", "--input needs a help text"),
+        ('help="image"', 'help="images", nargs=3', "--input needs"),
+    ],
+)
+def test_inference_command_rejects_a_script_it_cannot_run(old: str, new: str, message: str, tmp_path: Path) -> None:
+    script = tmp_path / "inference.py"
+    script.write_text(INFERENCE_CLI, encoding="utf-8")
+    assert inference_command("detector", script)["arguments"] == [
+        {"name": "--input", "example": "frame.jpg", "help": "image"}
+    ]
+
+    script.write_text(INFERENCE_CLI.replace(old, new), encoding="utf-8")
+    with pytest.raises(ValidationError, match=message):
+        inference_command("detector", script)
 
 
 @pytest.mark.parametrize(
