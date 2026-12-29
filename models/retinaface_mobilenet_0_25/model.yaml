@@ -90,6 +90,17 @@ accuracy:
 performance: {}
 
 reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: wider-face
+    split: val
+  conditions: FP32 ONNX Runtime, 3226 samples, 640x640 centered BGR letterbox on gray
+    114, score above 0.02, NMS IoU 0.4 over the top 5000, at most 750 faces
+  metrics:
+    widerface_ap_easy: 0.8918302691699755
+    widerface_ap_medium: 0.8314964344331583
+    widerface_ap_hard: 0.5454238199831162
 - source: https://github.com/biubug6/Pytorch_Retinaface/blob/b984b4b775b2c4dced95c1eadd195a5c7d32a60b/README.md
   dataset: {id: wider-face, split: val}
   # Upstream scores each image at its original size, which keeps the small faces a 640x640 input shrinks away.

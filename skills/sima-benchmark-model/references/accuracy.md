@@ -463,6 +463,14 @@ Whisper Small's FP32 word error rate on LibriSpeech test-other is 0.1148 for all
 2,939 recordings and 0.0957 for the seeded sample of 2,000. When a published
 score uses a different protocol, measure a matched baseline before the first run.
 
+A score published with each image at its own size is out of reach for a package with a
+fixed input, and the gap grows as the objects get smaller. RetinaFace MobileNet 0.25's
+authors publish 0.907, 0.882 and 0.738 on the WIDER FACE easy, medium and hard subsets
+that way. Its FP32 baseline with a 640x640 letterbox scored 0.892, 0.831 and 0.545 on the
+same 3,226 images. Judge the builds against the baseline at the package's input. Count
+how often a decoder limit applies before blaming it: the limit of 750 faces applies to
+46 of those images, and lifting it raises only the hard score, from 0.5454 to 0.5465.
+
 A model packaged as a deployment folder has no ONNX to run on a host. Its
 `baseline_accuracy.py` takes no `--model-dir` and runs the pinned checkpoint in
 the precision the checkpoint declares, such as FP32 for Whisper, and writes the

@@ -214,6 +214,12 @@ Ask for each step with the settings that describe it:
 - Normalization turns on only from a preset or from
   `normalize.has_explicit_stats = True`. Without either, Neat does not
   normalize the frame.
+- Give `normalize.mean` and `normalize.stddev` in RGB order, as fractions of 255, also when
+  `color_convert.output_format` is BGR: Core reads both in RGB order whatever order the
+  model takes. RetinaFace MobileNet 0.25 takes BGR pixels minus the BGR mean (104, 117, 123),
+  so its class sets the reversed mean over 255 and a standard deviation of 1 / 255. Its
+  `w16a16` build then scored 0.8913, 0.8313 and 0.5453 on WIDER FACE on the DevKit, against
+  0.8918, 0.8315 and 0.5454 for the FP32 baseline, which subtracts the mean in BGR order.
 - Color conversion turns on from `color_convert.input_format` or
   `output_format`.
 - Set `resize.enable = AutoFlag.On` beside `resize.mode` or
