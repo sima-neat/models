@@ -581,6 +581,9 @@ YOLO-World also uses `scope: components`. Its text encoder runs on one prompt's
 token vectors, and its detector runs on a prepared image with 80 encoded COCO
 prompts. Tokenization, prompt lookup, CPU letterboxing and box mapping stay
 outside timing, with no combined rate.
+EfficientSAM3 times its text encoder on one prompt and its image model on a prepared
+image with that encoded prompt. An application that searches an image for several prompts
+runs the image model once for each.
 
 ## MLA profiling
 

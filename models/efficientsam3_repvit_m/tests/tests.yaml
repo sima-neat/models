@@ -1,0 +1,14 @@
+conversion:
+  run_tests: true
+compile:
+  run_tests: true
+accuracy:
+  run_tests: true
+  expected: {}
+  pending:
+    w16a16: The earlier build scored the 100 lowest image IDs and calibrated. This profile needs a DevKit score on the seeded 100 images (#210).
+performance:
+  run_tests: true
+  expected: {}
+  pending:
+    w16a16: The earlier report timed a new prompt with every frame. This profile needs a DevKit benchmark of each component (#210).

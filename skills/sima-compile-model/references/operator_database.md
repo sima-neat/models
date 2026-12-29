@@ -16,6 +16,12 @@ Read this when you interpret an `audit-model` finding or an entry that
 - A `Y` flag does not settle the attribute, shape, opset, dtype,
   constant-input, and fallback conditions. Read every field `query-op` prints
   for the operator before you rely on the entry.
+- `Clip` needs both a lower and an upper bound in a BF16 component. With Model Compiler
+  3.0.1.0, one-operator graphs with one bound passed quantization, and the compile then
+  failed. For a whole model its only message was `Failed to generate mpk json file`.
+  Graphs with both bounds compiled. Set the missing bound to a value the input cannot
+  exceed, such as 0 for an exponent that is never positive. An absent bound can be a missing
+  input or an empty input name, so check for both.
 - An empty flag is not by itself a reason to rewrite the graph. `BatchNormalization`
   has empty flags and the `tvm_transforms_constraints` value "Folded to conv.",
   and SuperPoint Open's ten such nodes follow a `Relu`, so none can fold into the
