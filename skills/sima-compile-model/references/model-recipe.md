@@ -870,10 +870,11 @@ output channel, and activations never take one per channel.
 - A calibrated INT8 output clips the values above its range, so a score output can stop
   rising at one value. Before you compare a w8a8 build's detections, look for a top score
   that repeats. On a DevKit and 500 COCO images, the five sizes of YOLOE-26-seg-pf's
-  `w8a8` build, calibrated on 20 images, gave 13% to 20% of their detections above a score
-  of 0.25 one and the same score (0.737, 0.779, 0.751, 0.664 and 0.500 for n, s, m, l and
-  x), most likely the top of the INT8 stride-32 vocabulary logits. The `w8a8_mixed`
-  builds, with every head in BF16, that convolution among them, repeated no score that way
+  `w8a8` build, calibrated on 20 images without bias correction, gave 13% to 20% of their
+  detections above a score of 0.25 one and the same score (0.737, 0.779, 0.751, 0.664 and
+  0.500 for n, s, m, l and x), most likely the top of the INT8 stride-32 vocabulary
+  logits. The `w8a8_mixed` builds, with every head in BF16, that convolution among them,
+  repeated no score that way
   (no value held more than 0.5% of their detections) and reached 0.994 to 0.998 on the
   same images. Tied scores decide which name wins, so the mixed builds matched the FP32
   graph's names better (mAP50-95 with names 0.014 to 0.094 higher), while their box
@@ -883,21 +884,43 @@ output channel, and activations never take one per channel.
   calibration feeds fill 1 to 80 of the 80 slots. In their plain `w8a8` builds, without BF16
   heads, the manifest dequantizes each class-logit output with scale 0.015564 and zero point
   127, so its codes step by 64.25 logits from −16384 to 0, and every real logit rounds to 0
-  or −64.25. On a DevKit, YOLOE-26s and YOLOE-26s-seg scored mAP50-95 0.0000 on the 5000
-  COCO val images, where their `w16a16_w8a8_mixed` builds, which keep the logits from the
-  class embedding on BF16, scored box mAP50-95 0.358. Calibrated with all 80 slots filled
-  instead, the YOLOE-26s build's class-logit steps were 0.18 to 0.31 logits and it scored
-  0.346, but its INT8 range then no longer reaches the masking constant, so the result
-  with fewer prompts was not measured. Before you benchmark an INT8 build of a graph that
-  masks an output with a constant, read that output's dequantize step in the manifest.
+  or −64.25. The manifests of all five sizes, n to x, of YOLOE-26 and YOLOE-26-seg show
+  that same scale with bias correction on, and so do those of size s without it. On a
+  DevKit, all of them scored mAP50-95 0.0000 on the 5000 COCO val images, where their
+  `w16a16_w8a8_mixed` builds, which keep the logits from the class embedding on BF16,
+  scored box mAP50-95 0.279 to 0.448. Calibrated with all 80 slots filled instead, the
+  YOLOE-26s build's class-logit steps were 0.18 to 0.31 logits and it scored 0.346, but its
+  INT8 range then no longer reached the masking constant: with 1, 5 or 20 of the 80 prompts,
+  every unused slot scored 0.137 (sigmoid −1.84) on every anchor and filled the 300
+  detections, and its box mAP50-95 over those classes on 500 COCO images fell 0.09 to 0.12
+  below the mixed build's. A masking constant of −64, close to the real logits' range (down
+  to −45, −48 and −76 by level with all 80 slots filled), kept the unused slots at 0 with
+  the calibration feeds of 1 to 80 prompts, but scored 0.330 against the mixed build's
+  0.358. Before you benchmark an INT8 build of a graph that masks
+  an output with a constant, read that output's dequantize step in the manifest, and score
+  the build with fewer prompts than slots as well as with all of them.
 - Measure `w8a16` before you ship it as a faster BF16. Its activations stay BF16 between
-  operations, and on YOLOE-26's size s its MLA stage stayed near BF16's: 6.19 against
-  6.30 ms for the detector, 7.56 against 8.21 ms with masks, 6.68 against 7.08 ms
-  prompt-free, where `w8a8` with BF16 heads took 2.69, 3.22 and 2.21 ms. Its accuracy
-  fell below that `w8a8` build's on both prompted detectors (COCO box mAP50-95 0.350
-  against 0.358 for the `w8a8` build calibrated on 20 public COCO images), and it rose
-  above it only on the prompt-free model (box mAP50-95 names aside 0.907 against 0.870,
-  against the FP32 graph's own detections on 500 COCO images).
+  operations, and how much faster than BF16 it runs depends on the model's size. On
+  YOLOE-26's prompted detectors it ran 9% slower than BF16 at size n (242.9 against 267.6
+  detector images/s, 6% slower with masks), 1% faster at s (8% with masks), and 17% to 73%
+  faster at m, l and x (42.8 against 28.9 detector images/s at x). Its MLA stage took 4.07 against
+  3.69 ms at n, 6.19 against 6.30 ms at s, and 23.3 against 34.5 ms at x. Prompt-free, it
+  ran at BF16's speed at n and 6% to 72% faster from s to x. `w8a8` with BF16 heads stayed
+  2.2 to 2.9 times faster than `w8a16` at m, l and x on all three models. Its accuracy was
+  at or below that `w8a8` build's on both prompted detectors at every size (COCO box
+  mAP50-95 against CI's `w8a8` builds, calibrated on 20 images: 0.004 lower at n, within
+  what two calibrations differ by, and 0.006 to 0.010 lower at s to x), and it rose above
+  it only on the prompt-free model (box mAP50-95 names aside 0.03 to 0.10 higher, against
+  the FP32 graph's own detections on 500 COCO images).
+- Bias correction (`biascorr_type=BiasCorrectionType.REGULAR`) changed only the MLA ELF of
+  YOLOE-26's size s builds, and not their MLA time. On YOLOE-26-seg-pf's `w8a8_mixed`
+  builds it raised agreement with the FP32 graph's detections on 500 COCO images at all five
+  sizes (with names by 0.007 to 0.024), and it moved the prompted detectors' COCO mAP50-95
+  at size s by under 0.001. On the plain `w8a8` build of the same model it raised agreement
+  with names at four sizes and lowered it by 0.018 at size l. The m, l and x builds with and
+  without it were calibrated on different hosts, which alone moves agreement by up to 0.010
+  ([reproduce a published model](#reproduce-a-published-model)). Measure it on each
+  profile, as any other option.
 - INT8 rounds each weight on its own. When a depthwise filter has large weights that sum
   to about zero, rounding moves that sum, and the filter's output shifts with the
   brightness of its input. Look for such filters in the first layers of a w8a8 model, and
@@ -947,6 +970,24 @@ Calibrated on other images, it is a different INT8 model, so compare its
 accuracy and speed with the published results, not its bytes. A profile
 without a `calibration_dataset`, such as YOLO26n's `w16a16`, reads no
 calibration images.
+
+A calibrated build also depends on the host that compiles it, so compare one
+from another machine by its results, even when it read the same samples. The
+same inputs and Model Compiler on two x86 hosts, one with AVX-512 and one
+without, each with its own system libraries, gave calibrated builds whose
+quantization scales differed in the sixth or seventh significant digit (one by
+0.07%), so their MLA ELF and manifest differed too. On a DevKit, three such
+builds of YOLOE-26n-seg-pf's `w8a8` matched the FP32 graph's detections on 500
+COCO images within 0.007 of each other names aside and 0.010 with names: treat
+smaller differences between calibrated builds of two hosts as noise. Limiting
+the AVX-512 host's numeric libraries to AVX2 (`OPENBLAS_CORETYPE=Haswell`,
+`ATEN_CPU_CAPABILITY=avx2`, `ONEDNN_MAX_CPU_ISA=AVX2`,
+`MKL_ENABLE_INSTRUCTIONS=AVX2`, and `NPY_DISABLE_CPU_FEATURES` set to the
+AVX-512 features) brought its scales within about 4e-7, relative, of the other
+host's, but not equal. An uncalibrated build, YOLOE-26n's `w16a16_w8a16`, whose
+three components are BF16 or `w8a16`, came out with byte-identical ELFs and
+manifests on both hosts; only its archives differed, in the file metadata tar
+keeps.
 
 | You need | Check it |
 | --- | --- |
