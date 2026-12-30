@@ -338,6 +338,7 @@ def afe_defines(load_script, monkeypatch):
     It runs after load_script, which puts stand-ins for AFE in place where the Model Compiler is not installed."""
     defines = importlib.import_module("afe.apis.defines")
     monkeypatch.setattr(defines, "QuantizationParams", lambda **values: values)
+    monkeypatch.setattr(defines, "BiasCorrectionType", SimpleNamespace(REGULAR="regular"))
     monkeypatch.setattr(defines, "HistogramMSEMethod", lambda num_bins: ("histogram_mse", num_bins))
     monkeypatch.setattr(defines, "SkipCalibration", lambda: "skip")
     monkeypatch.setattr(defines, "bfloat16_scheme", lambda: "bfloat16")
@@ -349,6 +350,7 @@ INT8_CONFIG = {
     "activation_quantization_scheme": ("int", {"asymmetric": True, "per_channel": False, "bits": 8}),
     "weight_quantization_scheme": INT8_WEIGHTS,
     "calibration_method": ("histogram_mse", 2048),
+    "biascorr_type": "regular",
 }
 # Each profile's configuration, at the precisions the YOLO26 siblings ship (models/yolo26n/scripts/quantize.py).
 CONFIGS = {

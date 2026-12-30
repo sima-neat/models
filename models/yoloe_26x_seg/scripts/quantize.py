@@ -38,6 +38,7 @@ BF16_INPUTS = ("text_embeddings", "prompt_mask")
 
 def quantization_config(parameters: dict[str, Any]) -> QuantizationParams:
     from afe.apis.defines import (
+        BiasCorrectionType,
         HistogramMSEMethod,
         QuantizationParams,
         SkipCalibration,
@@ -59,6 +60,10 @@ def quantization_config(parameters: dict[str, Any]) -> QuantizationParams:
             calibration_method=HistogramMSEMethod(int(parameters["calibration_bins"])),
             activation_quantization_scheme=quantization_scheme(asymmetric=True, per_channel=False, bits=8),
             weight_quantization_scheme=quantization_scheme(asymmetric=False, per_channel=True, bits=8),
+            # Bias correction, as the YOLO26 siblings set it. On YOLOE-26s-seg it moved the mixed build's COCO mask
+            # and box mAP50-95 by +0.0003 and +0.0006, within run noise, at the same MLA time (2026-12-29, local
+            # builds calibrated on 20 public COCO images in place of the pinned cal set).
+            biascorr_type=BiasCorrectionType.REGULAR,
         )
 
     if precision == "w8a16":

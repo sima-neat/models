@@ -45,6 +45,7 @@ SILU_OPERATIONS = ("Conv", "Sigmoid", "Mul")
 
 def quantization_config(parameters: dict[str, Any]) -> QuantizationParams:
     from afe.apis.defines import (
+        BiasCorrectionType,
         HistogramMSEMethod,
         QuantizationParams,
         SkipCalibration,
@@ -66,6 +67,11 @@ def quantization_config(parameters: dict[str, Any]) -> QuantizationParams:
             calibration_method=HistogramMSEMethod(int(parameters["calibration_bins"])),
             activation_quantization_scheme=quantization_scheme(asymmetric=True, per_channel=False, bits=8),
             weight_quantization_scheme=quantization_scheme(asymmetric=False, per_channel=True, bits=8),
+            # Bias correction, as the YOLO26 siblings set it. At every size it raised w8a8_mixed's box mAP50-95
+            # against the FP32 graph's detections on 500 COCO val2017 images, with names by 0.007 to 0.024, at the
+            # same speed (local builds calibrated on 20 public COCO images in place of the pinned cal set: with it
+            # 2026-12-29 to 30, without it 2026-12-26).
+            biascorr_type=BiasCorrectionType.REGULAR,
         )
 
     if precision == "w8a16":
