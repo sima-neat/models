@@ -29,6 +29,11 @@ can differ from antialiased bilinear downsampling. Use a matching filter where a
 residual differences and check their effect on a small matched sample before a full run. There is
 no need to reproduce a device kernel instruction by instruction.
 
+Take a letterbox from `model_report.preproc.letterbox`, which holds Neat's geometry, also when
+`calibration.py` has a letterbox of its own. A round-to-nearest letterbox and Neat's, which rounds
+the shorter side up, resize a 1024-pixel-wide image to different sizes for about half of its
+possible heights. Map the predictions back with the same geometry and one gain per axis.
+
 For a native decoder, reproduce its selection rules before tuning accuracy. For example,
 YOLO26 uses the highest-scoring class per cell, the inference class's threshold and top K,
 and no NMS. Keep the same letterbox geometry and round origin and extent separately.

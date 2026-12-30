@@ -263,7 +263,7 @@ with Yolo26n("yolo26n", max_frame_width=width, max_frame_height=height) as detec
     boxes = detector.infer(frame_rgb)
 ```
 
-The detectors return a float32 array with one row per detection. The columns
+The object detectors return a float32 array with one row per detection. The columns
 are `x1, y1, x2, y2, score, class_id`, with coordinates in frame pixels.
 YOLO26n, YOLOv8, YOLO11 and YOLOX box detectors return zero-based indices
 into the sorted COCO category IDs. RF-DETR, DETR and D-FINE box detectors
@@ -271,6 +271,11 @@ return the COCO category IDs directly. YOLO-World returns prompt indices.
 You can keep the result across calls and after the context closes. To display
 fewer detections while preserving the full result for scoring, use
 `visible = boxes[boxes[:, 4] >= 0.25][:10]` after inference.
+
+RetinaFace MobileNet 0.25 returns one float32 row per face with no class
+column: `x1, y1, x2, y2, score`, then five landmark points as `x, y` pairs, all
+in frame pixels. It returns every face above 0.02, so filter by score before
+display.
 
 For several images, open the detector once with input limits for the largest
 frame and call `infer()` in a loop. `infer()` returns when the result of its frame

@@ -225,6 +225,11 @@ architectures:
     description: Classifies images with grouped residual convolutional networks.
     paradigm: cnn
     allowed_model_types: [vision]
+  retinaface:
+    display_name: RetinaFace
+    description: Detects faces and five landmarks on each face in images.
+    paradigm: cnn
+    allowed_model_types: [vision]
   rf_detr:
     display_name: RF-DETR
     description: Detects objects and their bounding boxes in images with transformer-based detectors.

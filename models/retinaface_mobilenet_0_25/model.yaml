@@ -1,0 +1,109 @@
+display_name: RetinaFace MobileNet 0.25
+description: Detects faces and five landmarks on each, with a MobileNetV1 backbone at a quarter of its width.
+model_type: vision
+tasks: [face_detection, face_landmark_detection]
+
+modalities:
+  inputs: [image]
+  outputs: [bounding_boxes, class_scores, landmarks]
+
+architecture: retinaface
+
+license:
+  spdx: MIT
+  redistribution: allowed
+  attribution: >-
+    RetinaFace PyTorch implementation and weights from biubug6/Pytorch_Retinaface, copyright 2019 its authors,
+    distributed under MIT. The weights are trained on WIDER FACE, whose images are under CC BY-NC-ND 4.0, from a
+    backbone pretrained on ImageNet.
+
+upstream:
+  repository: https://github.com/biubug6/Pytorch_Retinaface
+  revision: b984b4b775b2c4dced95c1eadd195a5c7d32a60b
+  paper_url: https://arxiv.org/abs/1905.00641
+
+resources:
+  license:
+    source:
+      uri: https://raw.githubusercontent.com/biubug6/Pytorch_Retinaface/b984b4b775b2c4dced95c1eadd195a5c7d32a60b/LICENSE.MIT
+      sha256: 41034e3430e3b7fd63031bcc6f9dd9740fa910328f3168208ca032807f026147
+      size_bytes: 1057
+    install_path: licenses/LICENSE
+
+# The authors publish mobilenet0.25_Final.pth on Google Drive and Baidu, which no approved host serves. This
+# third-party Hugging Face mirror holds it under another name with the same bytes as the Google Drive file, SHA-256
+# 2979b33f… in both. The two
+# upstream files beside it define the network that loads it, which convert.py exports and runs as the reference.
+conversion:
+  source:
+    main_file: mobilenet0.25_Final.pth
+    files:
+      mobilenet0.25_Final.pth:
+        uri: hf://models/leonelhs/facexlib@d3ad6bbf8333a8f4286c9cdd71b12dc7cd66fd8a/detection_mobilenet0.25_Final.pth
+        sha256: 2979b33ffafda5d74b6948cd7a5b9a7a62f62b949cef24e95fd15d2883a65220
+        size_bytes: 1789735
+      models/net.py:
+        uri: https://raw.githubusercontent.com/biubug6/Pytorch_Retinaface/b984b4b775b2c4dced95c1eadd195a5c7d32a60b/models/net.py
+        sha256: dbb885c0d7bd02865c38f6c9f06a03b0c586201a824f797c57ce87ca466a896f
+        size_bytes: 4598
+      models/retinaface.py:
+        uri: https://raw.githubusercontent.com/biubug6/Pytorch_Retinaface/b984b4b775b2c4dced95c1eadd195a5c7d32a60b/models/retinaface.py
+        sha256: 367da7b58830d340952b5676504b25d3af3b05992793fc29e100d6ebe17a24c9
+        size_bytes: 4865
+
+compilation:
+  format: onnx
+  source: conversion
+
+calibrations:
+- id: wider-face-cal
+  dataset: {id: wider-face, variant: cal, sha256: 1c81bfd340f0c56185afa891d801db8a22c28add383aa1e3d4a9ba5e9e9de472, size_bytes: 55679672}
+
+build_profiles:
+  w16a16:
+    components:
+      model:
+        parameters: {precision: w16a16}
+
+  w8a8:
+    calibration_dataset: wider-face-cal
+    components:
+      model:
+        parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
+
+  w8a16:
+    components:
+      model:
+        parameters: {precision: w8a16}
+
+numerical_fidelity:
+  status: diagnostic
+  dataset: {id: wider-face, variant: cal, sha256: 1c81bfd340f0c56185afa891d801db8a22c28add383aa1e3d4a9ba5e9e9de472, size_bytes: 55679672}
+  # The fidelity images follow the 20 calibration images in the same seeded order, so none of them calibrates the model.
+  selection: {method: seeded_random_without_replacement, seed: 42, offset: 20, samples: 5}
+  outputs: [landmarks_2, landmarks_1, landmarks_0, bbox_2, bbox_1, bbox_0, class_logit_2, class_logit_1, class_logit_0]
+
+accuracy:
+  # Upstream scores each image at its original size. Both benchmarks here use a 640x640 letterbox.
+  datasets:
+  - {id: wider-face, variant: val, sha256: 65c76aa48df0cb187dfcef497073265f0a00b68d5ea3ccba21d33d34a8fe0998, size_bytes: 364891439}
+
+performance: {}
+
+reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: wider-face
+    split: val
+  conditions: FP32 ONNX Runtime, 3226 samples, 640x640 centered BGR letterbox on gray
+    114, score above 0.02, NMS IoU 0.4 over the top 5000, at most 750 faces
+  metrics:
+    widerface_ap_easy: 0.8918302691699755
+    widerface_ap_medium: 0.8314964344331583
+    widerface_ap_hard: 0.5454238199831162
+- source: https://github.com/biubug6/Pytorch_Retinaface/blob/b984b4b775b2c4dced95c1eadd195a5c7d32a60b/README.md
+  dataset: {id: wider-face, split: val}
+  # Upstream scores each image at its original size, which keeps the small faces a 640x640 input shrinks away.
+  conditions: each image at its original size, not letterboxed to 640x640
+  metrics: {widerface_ap_easy: 0.907, widerface_ap_medium: 0.8816, widerface_ap_hard: 0.7382}
