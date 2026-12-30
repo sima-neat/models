@@ -10,3 +10,5 @@ performance:
       throughput_fps: 20.8
     w8a8_mixed:
       throughput_fps: 77.2
+  pending:
+    w8a16: "local pilot, CI pending. See #1716."

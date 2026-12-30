@@ -14,8 +14,6 @@ accuracy:
       coco-2017-val:
         coco_mask_map: 0.2932
         coco_box_map: 0.3567
-  pending:
-    w16a16_w8a16: "local pilot, CI pending. See #1716."
 performance:
   run_tests: true
   expected:
@@ -35,5 +33,3 @@ performance:
           throughput_fps: 159.5
         detector:
           throughput_fps: 307.3
-  pending:
-    w16a16_w8a16: "local pilot, CI pending. See #1716."

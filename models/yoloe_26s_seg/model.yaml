@@ -114,8 +114,11 @@ build_profiles:
                      bf16_regions: [box_conv, class_conv, class_logits, mask_conv, proto_conv]}
 
   # No w16a16_w8a8, a precision YOLO26s-seg ships: the detector INT8 throughout scored COCO mask and box mAP50-95
-  # 0.0000 on the 5000 val images (2026-12-28, calibrated on public COCO images in place of the pinned cal set). Its
-  # INT8 class logits must cover the -16384 of an unused prompt slot, so every real logit rounds to 0 or -64.25.
+  # 0.0000 on the 5000 val images (2026-12-29, a local build with the pinned Model Compiler, calibrated on 20 public
+  # COCO images in place of the pinned cal set, bias correction on). Its manifest dequantizes every class logit with
+  # scale 0.015564 and zero point 127: one INT8 range covers the -16384 of an unused prompt slot, so every real logit
+  # rounds to 0 or -64.25. Calibration with all 80 slots filled was measured on YOLOE-26s only, where it fails with
+  # fewer than 80 prompts (models/yoloe_26s/model.yaml).
   # w16a16_w8a8:
   #   calibration_dataset: coco-2017-cal
   #   components:
@@ -126,15 +129,19 @@ build_profiles:
   #     detector:
   #       parameters: {precision: w8a8, prompt_slots: 80, calibration_samples: 20, calibration_bins: 2048}
 
-  # A precision YOLO26s-seg ships: the detector with INT8 weights and BF16 activations, nothing to calibrate.
-  w16a16_w8a16:
-    components:
-      text_encoder:
-        parameters: {precision: w16a16, context_tokens: 77}
-      visual_prompt_encoder:
-        parameters: {precision: w16a16}
-      detector:
-        parameters: {precision: w8a16, prompt_slots: 80}
+  # No w16a16_w8a16, a precision YOLO26s-seg ships: the detector with INT8 weights and BF16 activations scored COCO
+  # mask and box mAP50-95 0.2920 and 0.3500 at 131.4 detector images/s (2026-12-28, a local build with the pinned
+  # Model Compiler, on the 5000 val images), where w16a16_w8a8_mixed scored 0.2932 and 0.3567 at 307.3 in CI (pinned
+  # cal set, before bias correction). w16a16_w8a8_mixed is 2.3x faster at a mask score as high and a box score 0.007
+  # higher.
+  # w16a16_w8a16:
+  #   components:
+  #     text_encoder:
+  #       parameters: {precision: w16a16, context_tokens: 77}
+  #     visual_prompt_encoder:
+  #       parameters: {precision: w16a16}
+  #     detector:
+  #       parameters: {precision: w8a16, prompt_slots: 80}
 
 pipeline:
 - cpu: Tokenize prompts and look up tokens

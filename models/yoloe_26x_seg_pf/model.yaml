@@ -65,11 +65,12 @@ build_profiles:
       model:
         parameters: {precision: w16a16}
 
-  # No w8a8: on 500 COCO val2017 images, against the FP32 graph's own detections, its box mAP50-95 is 0.8455 names aside
-  # and 0.6198 with names, where w8a8_mixed's are 0.8526 and 0.7133, at 82.5 against 77.3 images/s (2026-12-26,
-  # calibrated on public COCO images in place of the pinned cal set). Names decide an open-vocabulary result: w8a8's
-  # stride-32 scores stop at one value (0.500), and the ties cost names, while w8a8_mixed is about 6 % slower.
-  # quantize.py retains the settings. The 2048 histogram bins are YOLOE-26x-seg's.
+  # No w8a8: on 500 COCO val2017 images, against the FP32 graph's own detections, its box mAP50-95 is 0.8465 names
+  # aside and 0.6468 with names, where w8a8_mixed's are 0.8574 and 0.7353, at 82.5 against 77.3 images/s (2026-12-30,
+  # local builds with the pinned Model Compiler, calibrated on 20 public COCO images in place of the pinned cal set,
+  # bias correction on). Names decide an open-vocabulary result: w8a8's stride-32 scores stop at one value (0.500
+  # without bias correction), and the ties cost names, while w8a8_mixed is about 6 % slower. quantize.py retains the
+  # settings. The 2048 histogram bins are YOLOE-26x-seg's.
   # w8a8:
   #   calibration_dataset: coco-2017-cal
   #   components:
@@ -87,6 +88,17 @@ build_profiles:
       model:
         parameters: {precision: w8a8, calibration_samples: 20, calibration_bins: 2048,
                      bf16_regions: [box_conv, proposal_conv, feature_conv, vocabulary_conv, mask_conv, proto_conv]}
+
+  # A precision YOLO26x-seg ships: INT8 weights and BF16 activations, nothing to calibrate. Kept between w16a16 and
+  # w8a8_mixed: on 500 COCO val2017 images, against the FP32 graph's own detections, its box mAP50-95 is 0.9121 names
+  # aside and 0.8028 with names at 35.7 images/s, where w16a16's are 0.9840 and 0.9669 at 20.8 and w8a8_mixed's 0.8574
+  # and 0.7353 at 77.3 (2026-12-30, local builds with the pinned Model Compiler, w8a8_mixed calibrated on 20 public
+  # COCO images in place of the pinned cal set, with bias correction; w16a16's agreement from 2026-12-29, its speed
+  # from 2026-12-26). It is 72 % faster than w16a16 and matches names better than w8a8_mixed.
+  w8a16:
+    components:
+      model:
+        parameters: {precision: w8a16}
 
 numerical_fidelity:
   status: diagnostic

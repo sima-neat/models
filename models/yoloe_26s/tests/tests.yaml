@@ -12,8 +12,6 @@ accuracy:
     w16a16_w8a8_mixed:
       coco-2017-val:
         coco_map: 0.3567
-  pending:
-    w16a16_w8a16: "local pilot, CI pending. See #1716."
 performance:
   run_tests: true
   expected:
@@ -33,5 +31,3 @@ performance:
           throughput_fps: 159.4
         detector:
           throughput_fps: 366.2
-  pending:
-    w16a16_w8a16: "local pilot, CI pending. See #1716."

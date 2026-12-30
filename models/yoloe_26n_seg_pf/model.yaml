@@ -65,10 +65,11 @@ build_profiles:
       model:
         parameters: {precision: w16a16}
 
-  # No w8a8: on 500 COCO val2017 images, against the FP32 graph's own detections, its box mAP50-95 is 0.7385 names aside
-  # and 0.4799 with names, where w8a8_mixed's are 0.7695 and 0.4937, at 223.9 against 232.8 images/s (2026-12-26,
-  # calibrated on public COCO images in place of the pinned cal set). Names decide an open-vocabulary result: w8a8's
-  # stride-32 scores stop at one value (0.737), and the ties cost names, while w8a8_mixed is not slower. quantize.py
+  # No w8a8: on 500 COCO val2017 images, against the FP32 graph's own detections, its box mAP50-95 is 0.7461 names
+  # aside and 0.4924 with names, where w8a8_mixed's are 0.7819 and 0.5181, at 222.0 against 233.4 images/s
+  # (2026-12-29, local builds with the pinned Model Compiler, calibrated on 20 public COCO images in place of the
+  # pinned cal set, bias correction on). Names decide an open-vocabulary result: w8a8's stride-32 scores stop at one
+  # value (0.737 without bias correction), and the ties cost names, while w8a8_mixed is not slower. quantize.py
   # retains the settings. The 2048 histogram bins are YOLOE-26n-seg's.
   # w8a8:
   #   calibration_dataset: coco-2017-cal
@@ -89,6 +90,15 @@ build_profiles:
       model:
         parameters: {precision: w8a8, calibration_samples: 20, calibration_bins: 2048,
                      bf16_regions: [box_conv, proposal_conv, feature_conv, vocabulary_conv, mask_conv, proto_conv]}
+
+  # No w8a16, a precision YOLO26n-seg ships: with INT8 weights and BF16 activations, on 500 COCO val2017 images
+  # against the FP32 graph's own detections, its box mAP50-95 is 0.8858 names aside and 0.6925 with names at 236.0
+  # images/s, where w16a16's are 0.9785 and 0.9408 at 232.2 (2026-12-29, local builds with the pinned Model Compiler;
+  # w16a16's speed from 2026-12-26). It is about as fast as w16a16 and less accurate.
+  # w8a16:
+  #   components:
+  #     model:
+  #       parameters: {precision: w8a16}
 
 numerical_fidelity:
   status: diagnostic

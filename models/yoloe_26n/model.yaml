@@ -110,6 +110,33 @@ build_profiles:
         parameters: {precision: w8a8, prompt_slots: 80, calibration_samples: 20, calibration_bins: 2048,
                      bf16_regions: [box_conv, class_conv, class_logits]}
 
+  # No w16a16_w8a8, a precision YOLO26n ships: the detector INT8 throughout scored COCO mAP50-95 0.0000 on the 5000
+  # val images (2026-12-29, a local build with the pinned Model Compiler, calibrated on 20 public COCO images in place
+  # of the pinned cal set, bias correction on). Its manifest dequantizes every class logit with scale 0.015564 and
+  # zero point 127: one INT8 range covers the -16384 of an unused prompt slot, so every real logit rounds to 0 or
+  # -64.25.
+  # w16a16_w8a8:
+  #   calibration_dataset: coco-2017-cal
+  #   components:
+  #     text_encoder:
+  #       parameters: {precision: w16a16, context_tokens: 77}
+  #     visual_prompt_encoder:
+  #       parameters: {precision: w16a16}
+  #     detector:
+  #       parameters: {precision: w8a8, prompt_slots: 80, calibration_samples: 20, calibration_bins: 2048}
+
+  # No w16a16_w8a16, a precision YOLO26n ships: the detector with INT8 weights and BF16 activations scored COCO
+  # mAP50-95 0.2749 at 242.9 detector images/s, where w16a16 scores 0.2931 at 267.6 (2026-12-29, local builds with the
+  # pinned Model Compiler, on the 5000 val images; w16a16's score is CI's). w16a16 is faster and more accurate.
+  # w16a16_w8a16:
+  #   components:
+  #     text_encoder:
+  #       parameters: {precision: w16a16, context_tokens: 77}
+  #     visual_prompt_encoder:
+  #       parameters: {precision: w16a16}
+  #     detector:
+  #       parameters: {precision: w8a16, prompt_slots: 80}
+
 pipeline:
 - cpu: Tokenize prompts and look up tokens
 - component: text_encoder
