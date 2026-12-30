@@ -40,16 +40,16 @@ BROWSER_MODULES = (
     "compare-view.js",
     "model-view.js",
     "page-parts.js",
-    "run-section.js",
+    "run-dialog.js",
     "performance-section.js",
     "execution-section.js",
     "accuracy-section.js",
     "download-dialog.js",
 )
-# The model page: its assembly and one module per section.
+# The model page: its assembly, one module per section, and the Run the model dialog.
 MODEL_PAGE_MODULES = (
     "page-parts.js",
-    "run-section.js",
+    "run-dialog.js",
     "performance-section.js",
     "execution-section.js",
     "accuracy-section.js",
@@ -2017,7 +2017,7 @@ def test_model_page_offers_artifact_downloads_only_under_a_downloadable_license(
     )
     assert f"const downloadAction = !offered ? {notice}" in render_detail
     assert "${offered ? packageCard(fullPackage," in render_detail
-    # Every artifact download on the page sits in the header action, Run the model or the package card.
+    # Every artifact download on the page sits in the header action, the Run the model dialog or the package card.
     assert script.count("data-download-variant=") == 2
     assert script.count('data-download="package"') == 3
     assert "hasDownload: offered && Boolean(fullPackage || hasArtifacts)" in render_detail

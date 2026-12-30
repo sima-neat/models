@@ -166,10 +166,10 @@ name, tags, and description in both UI modes; narrow screens stack them. The
 variant selector follows, and below it the download action. When every component passed
 validation, **✓ Package verified** stands beside the action, or **✓ Deployment verified**
 for a model folder. Its tooltip says what was checked. An outlined **Run the model**
-button beside **Download** jumps to the section of that name. The row below holds up to four
-thinly outlined links that open in a new tab: **Hugging Face** or **Original model**, **Paper**,
-**GitHub**, and **Example app**. A model whose `model.yaml` names an `example_app` shows
-**Example app**, which opens that example on the Apps portal.
+button beside **Download** opens [the steps in a dialog](#run-the-model). The row
+below holds up to four thinly outlined links that open in a new tab: **Hugging Face** or
+**Original model**, **Paper**, **GitHub**, and **Example app**. A model whose `model.yaml`
+names an `example_app` shows **Example app**, which opens that example on the Apps portal.
 The tags name what holds for every variant:
 tasks, model family, model type and license. The download dialog offers an outlined **Copy CLI command**
 button with a copy icon alongside browser downloads where available. The copied
@@ -210,24 +210,7 @@ in this order:
    rest of the README after its checksum is verified, so the title, hero, and
    overview are never shown twice. The README follows the
    [README requirements](model-readme.md).
-2. **Run the model.** The steps from the package to a first result on a DevKit, with a
-   **Copy** button beside each command. What the section shows depends on the model:
-   - A model with a `scripts/inference.py` shows where to get the package and the script.
-     It then shows the command that prepares the package folder and the run command. The
-     site build reads the run command from the script. The last step links
-     [Run inference on one image](getting-started.md#run-inference-on-one-image). A model
-     with a `requirements-performance.txt` also links that file and shows the command that
-     installs it.
-   - LightGlue and SuperGlue need a second model, so they link
-     [Match two images](getting-started.md#match-two-images) in place of the script and
-     its commands.
-   - An LLM or VLM shows the `sima-cli` command that downloads its folder and the
-     `llima run` command that starts it.
-   - A model whose license does not permit redistribution links the compile steps in
-     place of the download.
-
-   Whisper models, and models without a `scripts/inference.py`, do not have this section.
-3. **Performance.** One whole-model result for the selected build profile,
+2. **Performance.** One whole-model result for the selected build profile,
    read from the profile's [model report](benchmarking.md#workload-and-measurements).
    The tiles of a model that Core measures are:
    - **Pipeline throughput** counts results per second with several inputs in flight.
@@ -381,7 +364,7 @@ in this order:
    **MLA Utilization**, and **Execution Graph** each switch between the
    components, and **Download CSV** lists each component's readings alone and its
    layer timings.
-4. **Accuracy.** One table for the selected variant, with a row for each dataset the
+3. **Accuracy.** One table for the selected variant, with a row for each dataset the
    run evaluated, in `model.yaml` order. Each dataset is named as its
    [`datasets/<id>.yaml`](datasets.md#required-accuracy-metrics) names it, such as
    **COCO 2017**. Datasets that share that name go by their `model.yaml` names.
@@ -414,13 +397,13 @@ in this order:
    `model.yaml` records one for the measured dataset. The **Baseline** rows list each
    baseline entry with its dataset, conditions and script. A build with no accuracy
    result yet shows only the baseline scores.
-5. **Details (developer UI only).** The package with its size, checksum, and download buttons.
+4. **Details (developer UI only).** The package with its size, checksum, and download buttons.
    A package downloads as a ZIP of its MPKs. A single-component build published before
    packages became ZIPs downloads as its MPK.
    Then come rows for build provenance (the commit and workflow that compiled the
    build), source models, the package's numerical fidelity, and each
    component's files, checksum, and compile parameters.
-6. **License.** The license name, one sentence on what the license asks,
+5. **License.** The license name, one sentence on what the license asks,
    and the attribution.
 
 A section that has no data, such as Accuracy for a model with neither an
@@ -433,6 +416,32 @@ lists the components' measurements separately. Models using the default
 whole-model scope, such as RF-DETR, keep their pipeline-level result as the
 headline, in the catalog table, and in **Compare**, with each component alone
 listed in its Performance card on the model page.
+
+### Run the model
+
+**Run the model** beside **Download** opens a dialog titled with the model's name. It lists
+the steps from the package to a first result on a DevKit. Each command has a **Copy** button.
+The steps scroll inside the dialog, and **Close** or Escape returns to the model page.
+**Download** in the first step opens the download dialog, and closing that one returns to the steps.
+
+What the dialog shows depends on the model:
+
+- A model with a `scripts/inference.py` shows where to get the package and the script.
+  It then shows the command that prepares the package folder and the run command. The
+  site build reads the run command from the script. The last step links
+  [Run inference on one image](getting-started.md#run-inference-on-one-image). A model
+  with a `requirements-performance.txt` also links that file and shows the command that
+  installs it. If the script imports OpenCV, a hint follows the run command. It shows how to
+  install OpenCV when the DevKit's PyNeat environment lacks it.
+- LightGlue and SuperGlue need a second model. They link
+  [Match two images](getting-started.md#match-two-images) in place of the script and
+  its commands.
+- An LLM or VLM shows the `sima-cli` command that downloads its folder and the
+  `llima run` command that starts it. Without a download, the page has no button.
+- A model whose license does not permit redistribution links the compile steps in
+  place of the download.
+
+Whisper models, and models without a `scripts/inference.py`, do not have this button.
 
 ### Model folder downloads
 

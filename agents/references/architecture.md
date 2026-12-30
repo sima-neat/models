@@ -254,7 +254,7 @@ marked CI only from the author package.
 | `source.py` | The approved source hosts (`HTTPS_HOST_CHECKS`), source identity, and URL redaction. |
 | `taxonomy.py` | Loading the taxonomy and validating a model's categories. |
 | `documentation.py` | Loading and validating a model's README and hero image, and the example application page the model browser links. |
-| `inference_commands.py` | The command that runs each model on a DevKit, which the model browser shows (`inference-commands`): the argument names an `inference.py` may use, the example value of each, and the `llima run` command of an LLM or VLM. |
+| `inference_commands.py` | The command that runs each model on a DevKit, which the model browser shows (`inference-commands`): the argument names an `inference.py` may use, the example value of each, whether the script imports OpenCV, and the `llima run` command of an LLM or VLM. |
 | `runner_approval.py` | Authorizing requested compile runner classes and markets, and selecting the runner audit fields a compile run records. |
 | `model_tests.py` | Each model's test files and `tests/tests.yaml`, the comparison of a report with its expected values and of measured accuracy with the reference score, an accuracy report's sample counts against each dataset's `samples` (`accuracy_sample_shortfalls`), the reference rule for expected accuracy that `validate` and `validate-models` apply (`require_reference_accuracy`), and the test outcomes. |
 | `errors.py` | The error types every module raises. |

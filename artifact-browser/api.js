@@ -329,7 +329,7 @@ const loadExampleApp = async (modelId) => (await loadPortalData("./example-apps.
 const loadPaperUrl = async (modelId) => (await loadPortalData("./paper-links.json"))[modelId] || null;
 
 // How to run each model on a DevKit, from its scripts/inference.py or its display name. Without it the page
-// has no Run the model section.
+// has no Run the model button.
 const loadInferenceCommand = async (modelId) => (await loadPortalData("./inference-commands.json"))[modelId] || null;
 
 // The licenses a model may declare, from licenses.json beside this module. Without the list the page

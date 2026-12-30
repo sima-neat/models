@@ -316,6 +316,15 @@ def test_inference_command_rejects_a_script_it_cannot_run(old: str, new: str, me
         inference_command("detector", script)
 
 
+def test_inference_command_tells_whether_the_script_imports_opencv(tmp_path: Path) -> None:
+    script = tmp_path / "inference.py"
+    script.write_text(INFERENCE_CLI, encoding="utf-8")
+    assert inference_command("detector", script)["opencv"] is False
+
+    script.write_text("import cv2\n" + INFERENCE_CLI, encoding="utf-8")
+    assert inference_command("detector", script)["opencv"] is True
+
+
 @pytest.mark.parametrize(
     "model_dir",
     [

@@ -85,12 +85,15 @@ once, in the header. Performance and accuracy keep separate stacked sections.
 Accuracy measures the whole model once per build profile. Performance does the
 same by default; independent components have a selector with separate readings.
 Download is the only filled button. Run the model stands beside it with a blue outline on a
-soft blue fill and jumps to its section. The validation status follows as plain text, never
-styled as a button. The links to the original model, paper, source and example application
-follow in a row of their own as named blue text ending in ↗, so a reader understands each
-one without hovering. A thin neutral outline makes them easy to notice, and it turns blue
-under the pointer.
-CLI commands live inside the download dialog, and the Run the model section shows commands too.
+soft blue fill and opens a dialog, so the steps add no length to the page.
+The validation status follows as plain text, never styled as a button. The links to the
+original model, paper, source and example application follow in a row of their own as named
+blue text ending in ↗, so a reader understands each one without hovering. A thin neutral
+outline makes them easy to notice, and it turns blue under the pointer.
+CLI commands live inside the download and Run the model dialogs.
+The Run the model dialog shares the download dialog's style and is wider, so commands stay readable.
+Its title and Close stay in place while the steps scroll.
+A message, such as the one after Copy, always appears above an open dialog.
 Each section shows its key facts directly; longer detail sits behind one kind of control: a
 full-width card with a › on the left that turns down when the card opens, the
 label, a short summary of values from inside, and a blue **Show details** label

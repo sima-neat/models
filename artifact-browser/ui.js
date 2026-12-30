@@ -63,6 +63,11 @@ export function showToast(message, isError = false) {
   const toast = document.createElement("div");
   toast.className = `toast${isError ? " error" : ""}`;
   toast.textContent = message;
-  elements["toast-region"].append(toast);
+  // A modal dialog covers the rest of the page, so the region moves into the open one. The download dialog
+  // comes last in the document and opens above the Run the model dialog.
+  const host = [...document.querySelectorAll("dialog[open]")].at(-1) || document.body;
+  const region = elements["toast-region"];
+  if (region.parentElement !== host) host.append(region);
+  region.append(toast);
   setTimeout(() => toast.remove(), 5000);
 }

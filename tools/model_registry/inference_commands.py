@@ -45,7 +45,7 @@ MATCHERS = {"lightglue_sima", "lightglue_superpoint", "superglue_outdoor"}
 
 
 def inference_commands(repository: str | Path, models: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """What the model page's Run the model section shows, keyed by model ID. A model without an entry has no section."""
+    """What the model page's Run the model dialog shows, keyed by model ID. A model without an entry has no dialog."""
     entries = {}
     for model_id, model in sorted(models.items()):
         script = Path(repository) / "models" / model_id / INFERENCE_SCRIPT
@@ -64,7 +64,8 @@ def inference_command(model_id: str, script: Path) -> dict[str, Any]:
     """The command that runs a script on one input, and what each argument of the command takes."""
     command = "~/pyneat/bin/python inference.py"
     names, arguments = set(), []
-    for call in ast.walk(ast.parse(script.read_text(encoding="utf-8"))):
+    tree = ast.parse(script.read_text(encoding="utf-8"))
+    for call in ast.walk(tree):
         if not isinstance(call, ast.Call) or getattr(call.func, "attr", None) != "add_argument":
             continue
         name = call.args[0].value
@@ -97,4 +98,8 @@ def inference_command(model_id: str, script: Path) -> dict[str, Any]:
         "arguments": arguments,
         # Whether the script imports packages that PyNeat's environment lacks.
         "requirements": (script.parent / "requirements-performance.txt").is_file(),
+        # Whether the script imports OpenCV, which PyNeat's environment can lack and no requirements file lists.
+        "opencv": any(
+            alias.name == "cv2" for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names
+        ),
     }

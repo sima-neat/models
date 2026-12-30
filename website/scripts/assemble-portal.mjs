@@ -19,7 +19,7 @@ const revision = (
 
 const fingerprintedAssets = [
   'app', 'state', 'audience', 'ui', 'metrics', 'api', 'catalog-view', 'compare-view', 'model-view', 'page-parts',
-  'run-section', 'performance-section', 'execution-section', 'accuracy-section', 'download-dialog',
+  'performance-section', 'execution-section', 'accuracy-section', 'run-dialog', 'download-dialog',
   'model-report', 'mla-layer-stats', 'mla-utilization', 'branch-builds', 'downloads', 'markdown', 'accuracy-metrics',
   'brand', 'styles', 'config', 'portal-shell', 'hero-images', 'environment', 'analytics',
 ];

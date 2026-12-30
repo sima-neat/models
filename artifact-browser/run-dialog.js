@@ -1,15 +1,18 @@
-// Run the model: the steps from the package to a first result on a DevKit.
+// The Run the model dialog: the steps from the package to a first result on a DevKit.
 import { packageFormat } from "./downloads.js";
 import { icons, escapeHtml } from "./ui.js";
 
 const GUIDES = "https://github.com/sima-neat/models/blob/develop/docs";
 const GENAI_GUIDE = "https://developer.sima.ai/software/develop-apps/development-workflow/genai-model";
 
-// docs/getting-started.md installs the packages of YOLO-World S the same way.
-const INSTALL_COMMAND = `site=$(mktemp -d)
+// docs/getting-started.md installs the packages of YOLO-World S the same way. A second install keeps the
+// folder of the first on PYTHONPATH.
+function installCommand(packages) {
+  return `site=$(mktemp -d)
 ~/pyneat/bin/python -m pip install --no-deps --only-binary=:all: \\
-  --target "$site" -r requirements-performance.txt
+  --target "$site" ${packages}
 export PYTHONPATH="$site\${PYTHONPATH:+:$PYTHONPATH}"`;
+}
 
 function link(href, text) {
   return `<a class="external-link" href="${escapeHtml(href)}" target="_blank" rel="noreferrer">${text} ↗</a>`;
@@ -62,7 +65,7 @@ function argumentRow({ name, example, help }) {
   return `<li><code>${escapeHtml(`${name} ${example}`)}</code>: ${escapeHtml(text)}</li>`;
 }
 
-function scriptSteps({ command, arguments: values, requirements }, modelId, sourceUrl, pack) {
+function scriptSteps({ command, arguments: values, requirements, opencv }, modelId, sourceUrl, pack) {
   const files = ["inference.py", ...(requirements ? ["requirements-performance.txt"] : [])];
   const copied = [pack ? pack.copied : `the <code>${escapeHtml(modelId)}</code> folder`, ...files.map((file) => `<code>${file}</code>`), "your input"];
   return [
@@ -70,9 +73,10 @@ function scriptSteps({ command, arguments: values, requirements }, modelId, sour
       <p class="run-links">${files.map((file) => link(`${sourceUrl.replace("/tree/", "/blob/")}/scripts/${file}`, file)).join("")}</p>`],
     ["Run it on the DevKit", `<p>Copy ${new Intl.ListFormat("en").format(copied)} to one folder on a Modalix DevKit with PyNeat. Run the commands in that folder.</p>
       ${pack ? pack.step : ""}
-      ${requirements ? `<p>Install the script's packages in a temporary folder. Keep the terminal open, because the next command uses the path this one sets.</p>${commandBlock(INSTALL_COMMAND, "install")}` : ""}
+      ${requirements ? `<p>Install the script's packages in a temporary folder. Keep the terminal open, because the next command uses the path this one sets.</p>${commandBlock(installCommand("-r requirements-performance.txt"), "install")}` : ""}
       <p>Replace the example values with your own:</p>
-      <ul>${values.map(argumentRow).join("")}</ul>${commandBlock(command, "run")}`],
+      <ul>${values.map(argumentRow).join("")}</ul>${commandBlock(command, "run")}
+      ${opencv ? `<p>If the command stops with <code>No module named 'cv2'</code>, install OpenCV in a temporary folder. Then run the command again in the same terminal.</p>${commandBlock(installCommand("opencv-python-headless"), "OpenCV install")}` : ""}`],
     ["Go further", `<p>The guide explains the DevKit setup and the expected output.</p>
       <p class="run-links">${link(`${GUIDES}/getting-started.md#run-inference-on-one-image`, "Run inference on one image")}</p>`],
   ];
@@ -80,7 +84,7 @@ function scriptSteps({ command, arguments: values, requirements }, modelId, sour
 
 // `inference` is the model's entry in inference-commands.json. `hasDownload` says whether the page offers
 // this variant's files.
-export function runSection(variant, { sourceUrl, downloadCommand, hasDownload, fullPackage, packageArtifact }) {
+export function runDialog(variant, { displayName, sourceUrl, downloadCommand, hasDownload, fullPackage, packageArtifact }) {
   const { modelId, inference } = variant;
   if (!inference) return "";
   let steps;
@@ -98,7 +102,8 @@ export function runSection(variant, { sourceUrl, downloadCommand, hasDownload, f
           hasDownload && fullPackage ? packageFile(variant, packageArtifact) : null)),
     ];
   }
-  return `<section id="run-section" class="run-section" tabindex="-1"><div class="detail-section-title"><h3>Run the model</h3></div>
-    <ol class="run-steps">${steps.map(([title, body], index) => `<li><span class="component-number" aria-hidden="true">${index + 1}</span><div><h4>${title}</h4>${body}</div></li>`).join("")}</ol>
-  </section>`;
+  return `<dialog id="run-dialog" class="download-dialog run-dialog" aria-labelledby="run-title">
+    <form class="run-dialog-header" method="dialog"><h2 id="run-title">Run ${escapeHtml(displayName)}</h2><button class="download-cancel-button" autofocus>Close</button></form>
+    <ol class="run-steps">${steps.map(([title, body], index) => `<li><span class="component-number" aria-hidden="true">${index + 1}</span><div><h3>${title}</h3>${body}</div></li>`).join("")}</ol>
+  </dialog>`;
 }

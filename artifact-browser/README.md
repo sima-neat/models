@@ -130,8 +130,8 @@ visitor can see.
   Three customer-view rules live outside that list: `styles.css` hides `.developer-only`
   markup and the branch and compiler tags, and `environment.js` keeps customers on the build's
   catalog branch, Main in production.
-- Give each section of the model page its own module: `run-section.js`,
-  `performance-section.js`, `execution-section.js`, and `accuracy-section.js`. A section
+- Give each section of the model page its own module: `performance-section.js`,
+  `execution-section.js`, and `accuracy-section.js`. A section
   module never imports `model-view.js` or another section. Markup that sections share
   goes in `page-parts.js`, and `model-view.js` assembles the sections.
 
@@ -220,11 +220,11 @@ delegation.
 | `hero-images.js` | Hero image URLs, and retries from the CDN to the registry API |
 | `audience.js` | What the customer and the developer view each show |
 | `model-view.js` | The model page: header, variants, overview, details, and license |
-| `run-section.js` | Run the model: the steps and commands from the package to a first result |
 | `performance-section.js` | Performance: tiles, detail cards, per-component rows, power rails, and the CSV |
 | `execution-section.js` | Execution Graph, Runtime Layer Analysis, and MLA Utilization |
 | `accuracy-section.js` | Accuracy: measured scores, coverage, and reference scores |
 | `page-parts.js` | Markup and helpers the model page's sections share |
+| `run-dialog.js` | The Run the model dialog: the steps and commands from the package to a first result |
 | `download-dialog.js` | The download dialog |
 | `compare-view.js` | The Compare page: chart, pickers, and table |
 | `model-report.js` | Reading performance and accuracy model reports |

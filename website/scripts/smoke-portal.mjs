@@ -653,6 +653,27 @@ async function checkPackageDownload(page) {
   }
 }
 
+// The Run the model dialog keeps its messages above it and stays open under the download dialog.
+async function checkRunDialog(page) {
+  const open = page.locator('[data-open-run-dialog]');
+  const dialog = page.locator('#run-dialog');
+  await open.click();
+  await dialog.locator('[data-copy]').first().click();
+  const toast = page.locator('.toast').last();
+  await toast.waitFor();
+  const covered = await toast.evaluate(element => {
+    const {left, top, width, height} = element.getBoundingClientRect();
+    return !element.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+  });
+  if (covered) throw new Error('Run the model covers the copy message');
+  await dialog.locator('[data-download="package"]').click();
+  await page.locator('#download-cancel').click();
+  if (!await dialog.isVisible()) throw new Error('Closing the download dialog also closed Run the model');
+  await page.keyboard.press('Escape');
+  if (await dialog.isVisible()) throw new Error('Escape did not close Run the model');
+  if (!await open.evaluate(button => button === document.activeElement)) throw new Error('Run the model did not return the focus');
+}
+
 // A portal without its license list offers no download at all, so check a model on each side of the rule.
 async function checkLicensedDownloads(browser, base) {
   for (const [model, offered] of [['resnet_50', true], ['superpoint', false]]) {
@@ -663,7 +684,10 @@ async function checkLicensedDownloads(browser, base) {
       const downloads = await page.locator('[data-download="package"], [data-download-variant]').count();
       if (Boolean(downloads) !== offered) throw new Error(`${model} ${offered ? 'offers no download' : 'offers a download its license forbids'}`);
       if (await page.locator('.download-unavailable').count() !== (offered ? 0 : 1)) throw new Error(`${model} shows the wrong download notice`);
-      if (offered) await checkPackageDownload(page);
+      if (offered) {
+        await checkRunDialog(page);
+        await checkPackageDownload(page);
+      }
       console.log(`ok  Licensed downloads · ${model}`);
     } finally { await page.close(); }
   }

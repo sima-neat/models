@@ -606,9 +606,9 @@ main { width: min(1240px, 100%); margin: 0 auto; padding: 0 clamp(16px, 4vw, 48p
 .action-button svg { width: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .detail-title-actions .action-button { min-height: 44px; padding: 0 18px; border-color: var(--blue); background: var(--blue-soft); font-size: 15px; }
 .detail-title-actions .action-button:hover { border-color: var(--ink-soft); }
-.run-steps { display: grid; gap: 28px; margin: 0; padding: 0; list-style: none; }
+.run-steps { min-height: 0; display: grid; gap: 28px; margin: 0 -16px 0 0; padding: 0 16px 0 0; overflow-y: auto; list-style: none; }
 .run-steps > li { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 14px; }
-.run-steps h4 { margin: 0 0 6px; font-size: 16px; font-weight: 650; line-height: 28px; }
+.run-steps h3 { margin: 0 0 6px; font-size: 16px; font-weight: 650; line-height: 28px; }
 .run-steps p { margin: 0 0 10px; color: var(--ink-soft); font-size: 15px; line-height: 1.6; }
 .run-steps ul { margin: 0 0 12px; padding-left: 20px; color: var(--ink-soft); font-size: 15px; line-height: 1.6; }
 .run-steps :is(p, li) code { color: var(--ink); font: 13px var(--font-mono); overflow-wrap: anywhere; }
@@ -791,7 +791,13 @@ main { width: min(1240px, 100%); margin: 0 auto; padding: 0 clamp(16px, 4vw, 48p
 .download-actions button svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .download-actions .download-button:hover:not(:disabled) { filter: brightness(1.1); }
 .download-actions .download-button:disabled { opacity: .5; cursor: wait; }
-.download-actions button:focus-visible { outline: 2px solid var(--blue); outline-offset: 4px; }
+:is(.download-actions, .run-dialog-header) button:focus-visible { outline: 2px solid var(--blue); outline-offset: 4px; }
+/* The Run the model dialog: the download dialog, wider, with a header that stays while the steps scroll. */
+.run-dialog { width: min(860px, calc(100vw - 32px)); }
+.run-dialog[open] { display: flex; flex-direction: column; }
+.run-dialog-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 20px; }
+.run-dialog-header h2 { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.run-dialog-header button { flex: none; margin: 0; }
 
 /* Layer profiling stays scoped to one model component. */
 .layer-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; padding: 8px 0 20px; }
