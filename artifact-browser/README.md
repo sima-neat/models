@@ -131,9 +131,9 @@ visitor can see.
   markup and the branch and compiler tags, and `environment.js` keeps customers on the build's
   catalog branch, Main in production.
 - Give each section of the model page its own module: `performance-section.js`,
-  `execution-section.js`, and `accuracy-section.js`. A section
-  module never imports `model-view.js` or another section. Markup that sections share
-  goes in `page-parts.js`, and `model-view.js` assembles the sections.
+  `execution-section.js`, and `accuracy-section.js`. A section module never imports
+  `model-view.js` or another section. Markup that sections share goes in
+  `page-parts.js`, and `model-view.js` assembles the sections.
 
 **Catalog**
 
