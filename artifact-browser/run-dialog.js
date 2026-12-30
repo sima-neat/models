@@ -103,7 +103,7 @@ export function runDialog(variant, { displayName, sourceUrl, downloadCommand, ha
     ];
   }
   return `<dialog id="run-dialog" class="download-dialog run-dialog" aria-labelledby="run-title">
-    <form class="run-dialog-header" method="dialog"><h2 id="run-title">Run ${escapeHtml(displayName)}</h2><button class="download-cancel-button" autofocus>Close</button></form>
+    <form class="run-dialog-header" method="dialog"><h2 id="run-title">Run ${escapeHtml(displayName)}</h2><button class="download-cancel-button">Close</button></form>
     <ol class="run-steps">${steps.map(([title, body], index) => `<li><span class="component-number" aria-hidden="true">${index + 1}</span><div><h3>${title}</h3>${body}</div></li>`).join("")}</ol>
   </dialog>`;
 }
