@@ -126,6 +126,13 @@ lean conversion environment safety, `quantize.py`, `utils/compile_helpers.py`,
 and `tools/model_utils/onnx_graph.py` never import `calibration.py`, `PIL`,
 `onnxsim`, or `onnxruntime` at module top level.
 
+The model page shows the command that runs `inference.py`. The site build reads it from the
+script's `add_argument` calls and takes each example value from
+`tools/model_registry/inference_commands.py`. Use only the argument names `EXAMPLES` lists
+there, and give each required argument a help text, because the page shows it. If the
+script requires `--output`, add an example file name to `OUTPUT_EXAMPLES`. A test runs
+each command through the script's own argument parser.
+
 Share code in `tools/` when the same fix should reach every caller, with zero
 per-model switches or flags. Each size of a family keeps its own scripts and
 helpers so a change to one size reruns only that size. See

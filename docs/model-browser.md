@@ -163,9 +163,13 @@ opens in place. A closed card shows a ›, its name, a few values from inside it
 **Performance Details** card shows the p99 latency, the peak SoC temperature, the
 CPU load, and the peak MLA memory. The header places the model image beside its
 name, tags, and description in both UI modes; narrow screens stack them. The
-variant selector follows, and below it the download action with the validation
-and source-link icons. A model whose `model.yaml` names an `example_app` also
-shows an application icon there, which opens that example on the Apps portal.
+variant selector follows, and below it the download action. When every component passed
+validation, **✓ Package verified** stands beside the action, or **✓ Deployment verified**
+for a model folder. Its tooltip says what was checked. An outlined **Run the model**
+button beside **Download** opens [the steps in a dialog](#run-the-model). The row
+below holds up to four thinly outlined links that open in a new tab: **Hugging Face** or
+**Original model**, **Paper**, **GitHub**, and **Example app**. A model whose `model.yaml`
+names an `example_app` shows **Example app**, which opens that example on the Apps portal.
 The tags name what holds for every variant:
 tasks, model family, model type and license. The download dialog offers an outlined **Copy CLI command**
 button with a copy icon alongside browser downloads where available. The copied
@@ -186,13 +190,12 @@ that variant. If no package covers all components, choose **Download** beside
 each file in the dialog.
 A model whose license does not permit redistribution has no download action. The page
 shows **Download restricted by license** in that place, which jumps to the License
-section, and its Details section has no package card. The GitHub link in the header opens
+section, and its Details section has no package card. The **GitHub** link opens
 the model's folder at the commit the README comes from. The original-model link
-beside it opens the page `upstream.model_card` names. It shows the Hugging Face
-logo for a Hugging Face page and an external-link icon for any other host, such
-as a GitHub release page. A model whose `model.yaml` names an `upstream.paper_url`
-also shows a paper icon there, which opens the research paper or technical report
-in a new tab. LLM and VLM pages show
+opens the page `upstream.model_card` names. It reads **Hugging Face** for a Hugging Face
+page and **Original model** for any other host, such as a GitHub release page. A model
+whose `model.yaml` names an `upstream.paper_url` also shows **Paper**, which opens the
+research paper or technical report. LLM and VLM pages show
 the selected build's maximum context length (input plus output tokens) and image
 input resolution directly below the variant selector. Native deployments supply
 their verified settings, including fixed image resolutions without compiler
@@ -413,6 +416,32 @@ lists the components' measurements separately. Models using the default
 whole-model scope, such as RF-DETR, keep their pipeline-level result as the
 headline, in the catalog table, and in **Compare**, with each component alone
 listed in its Performance card on the model page.
+
+### Run the model
+
+**Run the model** beside **Download** opens a dialog titled with the model's name. It lists
+the steps from the package to a first result on a DevKit. Each command has a **Copy** button.
+The steps scroll inside the dialog, and **Close** or Escape returns to the model page.
+**Download** in the first step opens the download dialog, and closing that one returns to the steps.
+
+What the dialog shows depends on the model:
+
+- A model with a `scripts/inference.py` shows where to get the package and the script.
+  It then shows the command that prepares the package folder and the run command. The
+  site build reads the run command from the script. The last step links
+  [Run inference on one image](getting-started.md#run-inference-on-one-image). A model
+  with a `requirements-performance.txt` also links that file and shows the command that
+  installs it. If the script imports OpenCV, a hint follows the run command. It shows how to
+  install OpenCV when the DevKit's PyNeat environment lacks it.
+- LightGlue and SuperGlue need a second model. They link
+  [Match two images](getting-started.md#match-two-images) in place of the script and
+  its commands.
+- An LLM or VLM shows the `sima-cli` command that downloads its folder and the
+  `llima run` command that starts it. Without a download, the page has no button.
+- A model whose license does not permit redistribution links the compile steps in
+  place of the download.
+
+Whisper models, and models without a `scripts/inference.py`, do not have this button.
 
 ### Model folder downloads
 

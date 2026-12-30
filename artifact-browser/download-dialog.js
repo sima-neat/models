@@ -31,7 +31,7 @@ function resetDownloadDialog({ title, description, confirmLabel }) {
   elements["download-confirm"].textContent = confirmLabel;
 }
 
-function catalogDownloadCommand(run) {
+export function catalogDownloadCommand(run) {
   const current = state.models.some((model) => model.model_id === run.metadata?.model_id
     && (model.builds?.some((build) => build.run_id === run.id)
       || model.packages?.some((item) => item.run_id === run.id)));

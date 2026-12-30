@@ -328,6 +328,10 @@ const loadExampleApp = async (modelId) => (await loadPortalData("./example-apps.
 // The research paper or technical report of each model, from `upstream.paper_url` in model.yaml.
 const loadPaperUrl = async (modelId) => (await loadPortalData("./paper-links.json"))[modelId] || null;
 
+// How to run each model on a DevKit, from its scripts/inference.py or its display name. Without it the page
+// has no Run the model button.
+const loadInferenceCommand = async (modelId) => (await loadPortalData("./inference-commands.json"))[modelId] || null;
+
 // The licenses a model may declare, from licenses.json beside this module. Without the list the page
 // cannot tell whether a license permits redistribution, so it offers no download.
 let licenseList = null;
@@ -372,7 +376,7 @@ export async function loadVariant(anchor) {
   const runs = details.map((detail) => detail.summary.run);
   const packageRun = variantPackage(componentRuns);
   const fingerprints = await benchmarkFingerprints(runs, runProfile(anchor));
-  const [performance, accuracy, [packageSummary, packageTests], pipeline, reference, licenses, names, exampleApp, paperUrl] = await Promise.all([
+  const [performance, accuracy, [packageSummary, packageTests], pipeline, reference, licenses, names, exampleApp, paperUrl, inference] = await Promise.all([
     loadBenchmarkRun("performance", fingerprints.performance),
     loadBenchmarkRun("accuracy", fingerprints.accuracy),
     packageRun ? loadPackageRun(packageRun.run_id) : [null, null],
@@ -382,13 +386,14 @@ export async function loadVariant(anchor) {
     loadDatasetNames(),
     loadExampleApp(anchor.metadata?.model_id),
     loadPaperUrl(anchor.metadata?.model_id),
+    loadInferenceCommand(anchor.metadata?.model_id),
   ]);
   // readAccuracy names each dataset of the report from this list.
   const variant = {
     key, modelId: anchor.metadata?.model_id, profile: runProfile(anchor), anchor, runs, details, performance,
     accuracy: accuracy && { ...accuracy, datasetNames: names },
     packageSummary, packageTests, requestedPackageId: packageRun?.run_id || null, pipeline, reference, licenses, exampleApp,
-    paperUrl,
+    paperUrl, inference,
   };
   // A load that outlived its selection keeps its result out of the cache.
   if (variantCacheKey(anchor) === key) state.variantCache.set(key, variant);

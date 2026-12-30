@@ -22,7 +22,7 @@ is in [branch catalogs](branch-catalogs.md).
 | Build and Publish Model Registry | `vulcan-model-registry.yml` | push that changes tooling, models, schemas, tests, or workflows, manual dispatch | Builds and publishes the author package. |
 | Model Registry Package | `model-registry-package.yml` | called | Lints, tests, and builds the author package. Publishes nothing. |
 | Main Merge Check | `main-merge-check.yml` | called | Checks that a merge into `main` changes nothing customers see. Publishes nothing. |
-| Developer Docs Validation | `developer-docs.yml` | called, manual dispatch | Builds and smoke-tests the portal. |
+| Developer Docs Validation | `developer-docs.yml` | called, manual dispatch | Checks the commands the model pages show, then builds and smoke-tests the portal. |
 | Deploy Model Browser & Docs | `deploy-model-browser.yml` | manual dispatch | Publishes the portal to staging or production after an owner approves, for a browser fix between releases. |
 | Model branch lifecycle | `model-branch-lifecycle.yml` | branch created or deleted, manual dispatch | Cancels a deleted branch's runs and purges or restores its registry state. |
 | Vulcan Model Registry State | `vulcan-model-state.yml` | push to `main` that changes `state.json`, the workflow, or its script, manual dispatch | Publishes `state.json`. |
@@ -37,7 +37,7 @@ is in [branch catalogs](branch-catalogs.md).
 | Job | Calls | Runs |
 | --- | --- | --- |
 | `package` | `model-registry-package.yml`, job `build` | `ruff check .`, `scripts/check_python_format.py`, `python -m pytest -n auto` (one worker per runner core), a collect-only pass over every model's stage-output tests, `packaging/model-registry/build.sh`, and `verify_package.sh` |
-| `portal` | `developer-docs.yml`, job `build` | `npm ci`, the TypeScript check, `npm run build:portal`, `node --test tests/browser/*.test.mjs`, and the Chromium smoke test |
+| `portal` | `developer-docs.yml`, job `build` | `npm ci`, the TypeScript check, `python -m pytest tests/test_inference_scripts.py -k inference_command`, `npm run build:portal`, `node --test tests/browser/*.test.mjs`, and the Chromium smoke test |
 | `main-merge` | `main-merge-check.yml`, job `check`, only when the base branch is `main` | `scripts/check_main_merge.sh` with the pull request's head commit, then `scripts/check_onnx_regressions.py --all-onnx --branch develop --sha "$HEAD_SHA"` |
 
 On pull requests, the [formatting check](../../docs/local-development.md#check-python-formatting)

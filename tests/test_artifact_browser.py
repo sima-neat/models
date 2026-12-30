@@ -40,14 +40,16 @@ BROWSER_MODULES = (
     "compare-view.js",
     "model-view.js",
     "page-parts.js",
+    "run-dialog.js",
     "performance-section.js",
     "execution-section.js",
     "accuracy-section.js",
     "download-dialog.js",
 )
-# The model page: its assembly and one module per section.
+# The model page: its assembly, one module per section, and the Run the model dialog.
 MODEL_PAGE_MODULES = (
     "page-parts.js",
+    "run-dialog.js",
     "performance-section.js",
     "execution-section.js",
     "accuracy-section.js",
@@ -214,6 +216,8 @@ def test_portal_is_uploaded_only_after_its_checks_pass() -> None:
     steps = workflow["jobs"]["build"]["steps"]
     position = {step.get("run") or step.get("uses", "").split("@")[0]: index for index, step in enumerate(steps)}
 
+    [commands] = [index for run, index in position.items() if "-k inference_command" in run]
+    assert commands < position["npm run build:portal"]
     assert position["npm run build:portal"] < position["npm run smoke:portal"] < position["actions/upload-artifact"]
     assert position["node --test tests/browser/*.test.mjs"] < position["actions/upload-artifact"]
     assert position["npx playwright install --with-deps chromium"] < position["npm run smoke:portal"]
@@ -609,6 +613,7 @@ def test_assembled_portal_ships_the_model_data_api_fetches(tmp_path: Path) -> No
         "dataset-names",
         "example-apps",
         "paper-links",
+        "inference-commands",
         "licenses",
     )
     for name in model_data:
@@ -1375,7 +1380,7 @@ def test_model_source_link_opens_the_model_card_commit() -> None:
     assert "runRepository !== configuredRepository" in script
     assert "/tree/${commit}/models/${encodeURIComponent(modelId)}`" in script
     assert r"/^[a-f0-9]{40}$/i.test(commit)" in script
-    assert 'class="model-source-link"' in script
+    assert 'sourceUrl && detailLink(sourceUrl, "GitHub", sourceLabel)' in script
     # CI reuses a build until its compile inputs change, so the link follows the model card, not the build.
     assert "const sourceCommit = catalogModel?.documentation?.source_commit || run.commit_sha;" in script
     assert "githubModelUrl(run, model, sourceCommit)" in script
@@ -1383,7 +1388,7 @@ def test_model_source_link_opens_the_model_card_commit() -> None:
     # Build provenance keeps the commit the build was compiled at.
     assert 'keyValue("Commit", run.commit_sha, { copy: true, mono: true })' in script
     assert 'target="_blank" rel="noreferrer"' in script
-    assert ".model-source-link:focus-visible" in styles
+    assert ".detail-links .external-link:focus-visible" in styles
 
 
 def test_performance_and_accuracy_name_the_commit_and_workflow_that_measured_them() -> None:
@@ -1408,7 +1413,7 @@ def test_performance_and_accuracy_name_the_commit_and_workflow_that_measured_the
     assert ".measurement-link {" in styles
 
 
-def test_archive_validation_is_a_compact_accessible_status_mark() -> None:
+def test_archive_validation_is_an_accessible_text_status() -> None:
     script = _browser_source(*MODEL_PAGE_MODULES)
     browser = _browser_source()
     styles = (BROWSER / "styles.css").read_text(encoding="utf-8")
@@ -1419,17 +1424,19 @@ def test_archive_validation_is_a_compact_accessible_status_mark() -> None:
     assert "integrity verified: file structure, checksum, and build provenance match." in script
     assert "<h3>Validation</h3>" not in browser
     assert ".detail-title-actions" in styles
-    compact_controls = (
-        ".model-source-link, .original-model-link, .paper-link, .example-app-link, .mpk-validation-mark "
-        "{ width: 38px; height: 38px"
-    )
-    assert compact_controls in styles
-    assert ".detail-links > [data-tooltip]:hover::after" in styles
-    # A hovered link lifts, which traps its tooltip's z-index, so the link itself sits above the section bar.
-    assert ".detail-links > [data-tooltip] { position: relative; z-index: 11; }" in styles
+    # The status is text without a border or background, so it does not look like a button.
+    status_style = styles.split(".mpk-validation-mark {", 1)[1].split("}", 1)[0]
+    assert "border" not in status_style and "background" not in status_style
+    # The links take their own row and wrap on a narrow screen.
+    assert ".detail-links { flex-basis: 100%; display: flex; flex-wrap: wrap;" in styles
+    assert ".detail-title-actions [data-tooltip]:hover::after" in styles
+    assert ".detail-title-actions [data-tooltip]:focus-visible::after" in styles
+    # A tooltip's z-index of 11 keeps it above the sticky .subnav (10) and below the .sectionbar (20).
+    tooltip_style = styles.split(".detail-title-actions [data-tooltip]::after {", 1)[1].split("}", 1)[0]
+    assert "z-index: 11;" in tooltip_style
     assert ".subnav { position: sticky;" in styles and "z-index: 10; display: flex;" in styles
-    assert ".detail-links > [data-tooltip]:hover { position: static; transform: none; }" in styles
-    # Narrow screens anchor tooltips to the links row so a hidden tooltip never widens the page.
+    # Narrow screens anchor tooltips to the whole block so a hidden tooltip never widens the page.
+    assert ".detail-title-actions [data-tooltip] { position: static; }" in styles
     assert ".detail-title-actions { position: relative;" in styles
 
 
@@ -1512,8 +1519,7 @@ def test_only_model_packs_are_presented_as_artifacts() -> None:
 
 
 def test_detail_links_to_the_original_model_whatever_was_compiled() -> None:
-    script = _browser_source("ui.js", *MODEL_PAGE_MODULES)
-    styles = (BROWSER / "styles.css").read_text(encoding="utf-8")
+    script = _browser_source(*MODEL_PAGE_MODULES)
     original_model_link = script.split("function originalModelLink(", 1)[1].split("\n}\n", 1)[0]
 
     # The declared card decides the link, so converted models link to their checkpoint's page too.
@@ -1526,31 +1532,21 @@ def test_detail_links_to_the_original_model_whatever_was_compiled() -> None:
     assert "hf:\\/\\/(models|datasets|spaces)" in script
     assert 'url.hostname === "huggingface.co"' in original_model_link
     assert 'Open the original model on ${huggingFace ? "Hugging Face" : url.hostname}' in original_model_link
-    assert "originalModel.huggingFace ? icons.huggingFace : icons.external" in script
-    assert 'target="_blank" rel="noreferrer"' in script
-    assert 'data-tooltip="${escapeHtml(originalModel.label)}"' in script
-    assert "Official no-border logo from https://huggingface.co/brand" in script
-    assert 'viewBox="0 0 95 88"' in script
-    assert 'fill="#FFD21E"' in script
-    assert ".original-model-link:focus-visible" in styles
-    assert ".original-model-link svg { width: 20px; height: 19px; }" in styles
-    assert (
-        ".external-model-link svg, .paper-link svg, .example-app-link svg { fill: none; stroke: currentColor;" in styles
-    )
+    assert 'huggingFace ? "Hugging Face" : "Original model"' in original_model_link
 
 
 def test_model_page_links_the_example_application_model_yaml_names() -> None:
     api = _browser_source("api.js")
     script = _browser_source("model-view.js")
+    detail_link = script.split("function detailLink(", 1)[1].split("\n}\n", 1)[0]
     example_app_link = script.split("function exampleAppLink(", 1)[1].split("\n}\n", 1)[0]
 
     # The page reaches the browser as a file built from model.yaml, so a model without one shows no link.
     assert '(await loadPortalData("./example-apps.json"))[modelId] || null' in api
-    assert "${exampleAppLink(variant.exampleApp)}</div>" in script
+    assert "exampleAppLink(variant.exampleApp),\n  ].filter(Boolean)" in script
     assert "const url = trustedHttpsUrl(exampleApp);" in example_app_link
-    assert 'if (!url) return "";' in example_app_link
-    assert 'target="_blank" rel="noreferrer"' in example_app_link
-    assert "${icons.apps}" in example_app_link
+    assert 'return url ? detailLink(url.href, "Example app",' in example_app_link
+    assert 'target="_blank" rel="noreferrer"' in detail_link
 
 
 def test_performance_rendering_reads_the_model_report_and_is_charted() -> None:
@@ -2021,9 +2017,10 @@ def test_model_page_offers_artifact_downloads_only_under_a_downloadable_license(
     )
     assert f"const downloadAction = !offered ? {notice}" in render_detail
     assert "${offered ? packageCard(fullPackage," in render_detail
-    # Every artifact download on the page sits in the header action or the package card.
-    assert script.count("data-download-variant=") == 1
-    assert script.count('data-download="package"') == 2
+    # Every artifact download on the page sits in the header action, the Run the model dialog or the package card.
+    assert script.count("data-download-variant=") == 2
+    assert script.count('data-download="package"') == 3
+    assert "hasDownload: offered && Boolean(fullPackage || hasArtifacts)" in render_detail
 
 
 def test_local_preview_fixtures_are_current_model_reports_and_server_is_same_origin() -> None:
