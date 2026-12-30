@@ -53,6 +53,9 @@ GROUND_TRUTH = "eval_tools/ground_truth"
 METRICS = {f"widerface_ap_{difficulty}": difficulty for difficulty in DIFFICULTIES}
 # Frames in flight on the runner, as YOLO26n's measured accuracy loop keeps.
 QUEUE_DEPTH = 4
+# An image without a detection scores this [x1, y1, x2, y2, score] row, as OpenCV Zoo's port of the benchmark does, so
+# every model scored on WIDER FACE here follows one convention.
+PLACEHOLDER = np.array([[10.0, 10.0, 30.0, 30.0, 0.002]])
 
 
 def load_dataset(dataset_dir: Path, limit: int | None) -> tuple[Path, GroundTruth, list[str], int]:
@@ -111,16 +114,19 @@ def decode_rgb(content: bytes) -> np.ndarray:
 def evaluate(
     ground_truth: GroundTruth, predictions: dict[str, np.ndarray], names: list[str]
 ) -> tuple[dict[str, float], float]:
-    """Score the faces of the sampled images on each difficulty, including images with no detection."""
+    """Score the faces of the sampled images on each difficulty. An image with no detection scores PLACEHOLDER."""
     started = time.monotonic()
+    scored = {name: predictions[name] if len(predictions[name]) else PLACEHOLDER for name in names}
 
     stats = {}
     for metric, difficulty in METRICS.items():
         counted = ground_truth.counted[difficulty]
-        if not any(len(counted[name]) for name in names):
+        # Recall divides by every counted face of the sampled images, found or not.
+        faces = sum(len(counted[name]) for name in names)
+        if not faces:
             raise SystemExit(f"no ground-truth faces to score for: {metric}")
 
-        stats[metric] = average_precision(predictions, ground_truth.boxes, counted, names)
+        stats[metric] = average_precision(scored, ground_truth.boxes, counted, names, faces)
 
     scoring_seconds = time.monotonic() - started
 

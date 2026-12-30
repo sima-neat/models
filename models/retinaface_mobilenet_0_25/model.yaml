@@ -14,7 +14,8 @@ license:
   redistribution: allowed
   attribution: >-
     RetinaFace PyTorch implementation and weights from biubug6/Pytorch_Retinaface, copyright 2019 its authors,
-    distributed under MIT. The weights are trained on WIDER FACE, whose images are under CC BY-NC-ND 4.0.
+    distributed under MIT. The weights are trained on WIDER FACE, whose images are under CC BY-NC-ND 4.0, from a
+    backbone pretrained on ImageNet.
 
 upstream:
   repository: https://github.com/biubug6/Pytorch_Retinaface

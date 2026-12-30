@@ -26,7 +26,10 @@ IMAGE_SIZE = 640
 LEVEL_CELLS = (20, 40, 80)
 # Test faces sit on the finest level's first anchor, a 16-pixel square on the center of an 8-pixel cell.
 STRIDE, ANCHOR = 8, 16
+# The row of each test face. Its column is COLUMN_OFFSET cells further, so a decoder that swaps rows and columns
+# puts every face in the wrong place.
 FACE_CELLS = (30, 40, 50)
+COLUMN_OFFSET = 5
 
 
 def face_center(cell: int) -> float:
@@ -36,8 +39,8 @@ def face_center(cell: int) -> float:
 def heads_for(frame: np.ndarray) -> list[np.ndarray]:
     """The nine heads as the package returns them, with as many faces as a fortieth of the frame's green value.
 
-    Face k sits on the diagonal cell FACE_CELLS[k] with zero offsets, so its box is that cell's first anchor and its
-    five landmarks are the anchor's center. Its score rises with k.
+    Face k sits in row FACE_CELLS[k], COLUMN_OFFSET columns right of the diagonal, with zero offsets, so its box is
+    that cell's first anchor and its five landmarks are the anchor's center. Its score rises with k.
     """
     count = round(int(frame[0, 0, 1]) / 40)
     landmarks, boxes, logits = (
@@ -46,7 +49,7 @@ def heads_for(frame: np.ndarray) -> list[np.ndarray]:
     for level in logits:
         level[..., 1::2] = -10  # No face on any anchor.
     for index, cell in enumerate(FACE_CELLS[:count]):
-        logits[-1][0, cell, cell, 1] = 2 + index
+        logits[-1][0, cell, cell + COLUMN_OFFSET, 1] = 2 + index
 
     # The compiler returns an ONNX (1, rows, columns, values) head as (1, columns, values, rows).
     return [head.transpose(0, 2, 3, 1).copy() for head in (*landmarks, *boxes, *logits)]
@@ -58,7 +61,7 @@ def face_row(
     """infer()'s row for heads_for()'s face number index, on a frame whose width and height the letterbox scaled by
     gain and padded left and top."""
     gain_x, gain_y = gain
-    x, y = (face_center(cell) - left) / gain_x, (face_center(cell) - top) / gain_y
+    x, y = (face_center(cell + COLUMN_OFFSET) - left) / gain_x, (face_center(cell) - top) / gain_y
     half_x, half_y = ANCHOR / 2 / gain_x, ANCHOR / 2 / gain_y
     score = 1 / (1 + np.exp(-(2 + index)))
 
@@ -67,7 +70,7 @@ def face_row(
 
 def truth_box(cell: int, top: float = 0.0) -> list[float]:
     """The ground-truth [x, y, width, height] box that heads_for()'s face covers exactly at gain 1."""
-    return [face_center(cell) - ANCHOR / 2, face_center(cell) - top - ANCHOR / 2, ANCHOR, ANCHOR]
+    return [face_center(cell + COLUMN_OFFSET) - ANCHOR / 2, face_center(cell) - top - ANCHOR / 2, ANCHOR, ANCHOR]
 
 
 def assert_retinaface_options(pyneat: MagicMock, max_side: int) -> None:
@@ -318,7 +321,7 @@ def test_inference_cli_prints_confident_faces_for_an_image_above_720p(
 
     # The frame is twice the input. Scores are 0.953, 0.982 and 0.881, all above the display threshold.
     lines = capsys.readouterr().out.splitlines()
-    assert lines[0] == "score=0.982 box=[792.0, 792.0, 824.0, 824.0] landmarks=" + " ".join(["(808.0, 808.0)"] * 5)
+    assert lines[0] == "score=0.982 box=[872.0, 792.0, 904.0, 824.0] landmarks=" + " ".join(["(888.0, 808.0)"] * 5)
     assert [line.split()[0] for line in lines] == ["score=0.982", "score=0.953", "score=0.881"]
     assert built[0].inputs[0][0].shape == (1280, 1280, 3)
 
@@ -332,7 +335,7 @@ def test_average_precision_follows_the_benchmark_rules(load_script: Callable[[st
     }
     counted = {"a": np.array([0, 2]), "b": np.array([0])}
     # Image a, best first: a counted face, the same face again, the ignored face, nothing, and the last counted face.
-    # Image b has a counted face and no detection, so it scores the placeholder, a miss at the lowest threshold.
+    # Image b has a counted face and no detection, so its face counts among the three that recall divides by.
     predictions = {
         "a": np.array(
             [
@@ -347,7 +350,7 @@ def test_average_precision_follows_the_benchmark_rules(load_script: Callable[[st
         "b": np.zeros((0, 5), np.float32),
     }
 
-    score = helpers.average_precision(predictions, boxes, counted, ["a", "b"])
+    score = helpers.average_precision(predictions, boxes, counted, ["a", "b"], faces=3)
 
     # One of three counted faces is found at precision 1. The second comes after a repeat and a miss, which count
     # against precision, and the detection on the ignored face, which does not: two found out of four.
@@ -356,15 +359,16 @@ def test_average_precision_follows_the_benchmark_rules(load_script: Callable[[st
 
 def test_an_image_without_detections_scores_the_placeholder_box(load_script: Callable[[str], ModuleType]) -> None:
     pytest.importorskip("scipy.io")
-    helpers = load_script("utils.accuracy_helpers")
-    # The image's only face is the placeholder's own box, [10, 10] to [30, 30].
+    accuracy = load_script("accuracy")
+    # The image's only face is the placeholder's own box, [10, 10] to [30, 30], and counts on every difficulty.
     boxes = {"a": np.array([[10, 10, 20, 20]], np.float64)}
+    counted = dict.fromkeys(accuracy.METRICS.values(), {"a": np.array([0])})
     predictions = {"a": np.zeros((0, 15), np.float32)}
 
-    score = helpers.average_precision(predictions, boxes, {"a": np.array([0])}, ["a"])
+    stats, _ = accuracy.evaluate(accuracy.GroundTruth(boxes, counted), predictions, ["a"])
 
     # The placeholder is the run's only score, so it ranks at every threshold and finds the face.
-    assert score == pytest.approx(1.0)
+    assert stats == pytest.approx(dict.fromkeys(accuracy.METRICS, 1.0))
 
 
 def test_iou_counts_both_edge_pixels(load_script: Callable[[str], ModuleType]) -> None:

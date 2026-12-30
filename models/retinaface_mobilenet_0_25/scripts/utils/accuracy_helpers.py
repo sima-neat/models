@@ -16,9 +16,6 @@ DIFFICULTIES = ("easy", "medium", "hard")
 # this many evenly spaced thresholds over the scores.
 MATCH_IOU = 0.5
 THRESHOLD_COUNT = 1000
-# An image without a detection scores this [x1, y1, x2, y2, score] row, as OpenCV Zoo's port of the benchmark does, so
-# every model scored on WIDER FACE here follows one convention.
-PLACEHOLDER = np.array([[10.0, 10.0, 30.0, 30.0, 0.002]])
 
 
 @dataclass(frozen=True, eq=False)
@@ -52,30 +49,31 @@ def read_ground_truth(directory: Path) -> GroundTruth:
 
 
 def average_precision(
-    predictions: dict[str, np.ndarray], boxes: dict[str, np.ndarray], counted: dict[str, np.ndarray], names: list[str]
+    predictions: dict[str, np.ndarray],
+    boxes: dict[str, np.ndarray],
+    counted: dict[str, np.ndarray],
+    names: list[str],
+    faces: int,
 ) -> float:
     """Return one difficulty's average precision over the named images, as the WIDER FACE benchmark computes it.
 
-    predictions holds [x1, y1, x2, y2, score, ...] rows per image, and an image without rows scores PLACEHOLDER. The
-    benchmark stretches the scores of the whole run to [0, 1], sweeps a threshold over them, and takes the area under
-    the precision-recall curve.
+    predictions holds the [x1, y1, x2, y2, score, ...] rows to score per image, and faces is the recall denominator:
+    the counted faces of those images. The benchmark stretches the scores of the whole run to [0, 1], sweeps a
+    threshold over them, and takes the area under the precision-recall curve.
     """
-    detections = {name: predictions[name] if len(predictions[name]) else PLACEHOLDER for name in names}
-    scores = np.concatenate([rows[:, 4] for rows in detections.values()])
+    scores = np.concatenate([predictions[name][:, 4] for name in names])
     lowest, span = scores.min(), np.ptp(scores)
     thresholds = 1 - np.arange(1, THRESHOLD_COUNT + 1) / THRESHOLD_COUNT
 
     found = np.zeros(THRESHOLD_COUNT)
     proposed = np.zeros(THRESHOLD_COUNT)
-    faces = 0
     for name in names:
-        faces += len(counted[name])
-        rows, truth = detections[name], boxes[name]
+        rows, truth = predictions[name], boxes[name]
         if not len(truth):
             continue
 
         rows = rows[np.argsort(-rows[:, 4], kind="stable")]
-        # Equal scores, such as only placeholders, all rank at the top threshold.
+        # Equal scores, such as a run's single detection, all rank at the top threshold.
         stretched = (rows[:, 4] - lowest) / span if span else np.ones(len(rows))
         counts = np.zeros(len(truth), dtype=bool)
         counts[counted[name]] = True
@@ -86,9 +84,6 @@ def average_precision(
         some = above > 0
         found[some] += found_so_far[above[some] - 1]
         proposed[some] += proposed_so_far[above[some] - 1]
-
-    if not faces:
-        raise ValueError("no ground-truth faces to score")
 
     precision = np.divide(found, proposed, out=np.zeros(THRESHOLD_COUNT), where=proposed > 0)
     recall = found / faces

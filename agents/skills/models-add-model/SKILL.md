@@ -38,8 +38,9 @@ or the files in its package, check how [`sima-cli`](https://github.com/sima-neat
    data each stage needs. For a change, also list what the model's README and
    `model.yaml` promise today. When the model needs a dataset file, a metric, or a taxonomy entry
    that the target branch lacks, search the open pull requests for one that adds it
-   (`gh pr list --search <dataset or metric>`) and use its file, names and scoring conventions,
-   so two pull requests never publish one score under two metric names, or two scores under one
+   (`gh pr list --search <dataset or metric>`). An open pull request is unreviewed, so agree its
+   file, names and scoring conventions with its author or a code owner before using them. Then
+   two pull requests never publish one score under two metric names, or two scores under one
    name. The step is done when each item has a value, or a reason the pull request will state.
 2. Declare `model.yaml` as [steps 2 to 8](../../../docs/adding-a-model.md#2-create-the-directory)
    and the [`model.yaml` reference](../../../docs/metadata-schema.md) describe, including the
