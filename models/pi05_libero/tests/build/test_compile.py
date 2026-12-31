@@ -10,6 +10,8 @@ import tarfile
 from collections.abc import Callable
 from pathlib import Path
 
+import numpy as np
+import onnx
 import pytest
 from model_utils.compile import component_parameters
 
@@ -26,6 +28,30 @@ def test_w8a16_scales_each_token_and_needs_no_calibration(load_script, model_dir
     assert options["activation_quantization_scheme"] is defines.bfloat16_scheme.return_value
     assert defines.quantization_scheme.call_args.kwargs == {"asymmetric": False, "per_channel": True, "bits": 8}
     assert options["per_token_quant"] is True
+
+
+def test_weights_stored_in_bf16_come_back_as_the_same_file(tmp_path, load_script):
+    surgery, compile_helpers = load_script("surgery"), load_script("utils.compile_helpers")
+    values = np.random.default_rng(0).standard_normal((2, 32, 64), np.float32)
+    # The checkpoint's weights hold only BF16 values, those surgery.py computes do not.
+    values[0] = (values[0].view(np.uint32) & 0xFFFF0000).view(np.float32)
+    weights = [onnx.numpy_helper.from_array(value, name) for name, value in zip(("checkpoint", "computed"), values)]
+    nodes = [
+        onnx.helper.make_node("Add", ["hidden", "checkpoint"], ["shifted"]),
+        onnx.helper.make_node("Mul", ["shifted", "computed"], ["scaled"]),
+    ]
+    ends = [onnx.helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, [32, 64]) for name in ("hidden", "scaled")]
+    graph = tmp_path / "graph.onnx"
+    onnx.save(onnx.helper.make_model(onnx.helper.make_graph(nodes, "graph", ends[:1], ends[1:], weights)), graph)
+    original = graph.read_bytes()
+
+    surgery.store_bf16_weights(graph)
+    restored = compile_helpers.restore_fp32_weights(graph, tmp_path / "restored.onnx")
+
+    onnx.checker.check_model(onnx.load(graph))
+    kinds = {tensor.name: tensor.data_type for tensor in onnx.load(graph).graph.initializer}
+    assert kinds == {"checkpoint_bf16": onnx.TensorProto.BFLOAT16, "computed": onnx.TensorProto.FLOAT}
+    assert restored.read_bytes() == original
 
 
 def test_each_package_runs_on_the_mla_with_the_policys_tensors(compiled, load_script):

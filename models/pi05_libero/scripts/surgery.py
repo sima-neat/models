@@ -8,6 +8,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
+import onnx
 from model_registry.dependencies import onnx_opset_version
 from model_utils.onnx_graph import fold_constants, validate_export
 
@@ -34,34 +36,37 @@ ROTARY_BASE = 10_000
 MODULATIONS, MODULATION_WIDTH = 2 * LAYERS + 1, 3 * EXPERT_WIDTH
 # The LLM's layers in each of its parts. All 18 in one program are estimated to take hours to compile.
 LLM_PARTS = (range(0, 4), range(4, 8), range(8, 12), range(12, 16), range(16, 18))
+# Added to the attention scores of padding tokens.
+MASK_VALUE = -16_384.0
 
 # Shapes are [1, channels, height, tokens]. Neat's are channels last: [1, height, tokens, channels].
 IMAGE_TOKENS_SHAPE = [1, LLM_WIDTH, 1, IMAGE_TOKENS]
-# Neat hands the package's inputs to the first part of the LLM only, so the mask reaches the others as one more token of
-# the hidden state. As an output of its own, the compiler would copy it outside the first part's ELF.
-HIDDEN_SHAPE = [1, LLM_WIDTH, 1, PREFIX_TOKENS + 1]
-PREFIX_SHAPE = [1, HEAD_DIM, LAYERS, PREFIX_TOKENS]
-MASK_SHAPE = [1, PREFIX_TOKENS, 1, 1]
+HIDDEN_SHAPE = [1, LLM_WIDTH, 1, PREFIX_TOKENS]
+# 1 for each padding token and 0 for the others.
+PADDING_SHAPE = [1, PREFIX_TOKENS, 1, 1]
+# Each LLM layer's keys, then its values. The action expert would have to slice larger tensors, which takes longer.
+# Neat takes at most 16 separate buffers per run. These tensors share one, because one LLM run writes them all.
+PREFIX_STATES = {f"prefix_states_{layer}": [1, HEAD_DIM, 2, PREFIX_TOKENS] for layer in range(LAYERS)}
 # Each component's inputs, in the order its first ELF reads them, and its outputs.
 INPUTS = {
     "vision": {"frame": [1, 3, IMAGE_SIZE, IMAGE_SIZE]},
     "llm": {
         **{f"image_tokens_{camera}": IMAGE_TOKENS_SHAPE for camera in range(CAMERAS)},
         "prompt_embeddings": [1, LLM_WIDTH, 1, PADDED_PROMPT_TOKENS],
-        "prefix_mask": MASK_SHAPE,
+        "prefix_padding": PADDING_SHAPE,
     },
     "action_expert": {
         "noisy_actions": [1, PADDED_ACTION_SIZE, 1, ACTION_HORIZON],
         "time_modulation": [1, MODULATION_WIDTH, 1, MODULATIONS],
         "action_rotary": [1, HEAD_DIM, 1, ACTION_HORIZON],
-        "prefix_keys": PREFIX_SHAPE,
-        "prefix_mask": MASK_SHAPE,
-        "prefix_values": PREFIX_SHAPE,
+        "prefix_states_0": PREFIX_STATES["prefix_states_0"],
+        "prefix_padding": PADDING_SHAPE,
+        **PREFIX_STATES,
     },
 }
 OUTPUTS = {
     "vision": {"image_tokens": IMAGE_TOKENS_SHAPE},
-    "llm": {"prefix_keys": PREFIX_SHAPE, "prefix_values": PREFIX_SHAPE},
+    "llm": PREFIX_STATES,
     "action_expert": {"velocity": [1, PADDED_ACTION_SIZE, 1, ACTION_HORIZON]},
 }
 COMPONENTS = tuple(INPUTS)
@@ -113,13 +118,16 @@ def parts(component: str) -> dict[str, tuple[dict, dict]]:
         return {component: (INPUTS[component], OUTPUTS[component])}
 
     interfaces, earlier = {}, {}
+    # Neat hands the package's inputs to the first part only, so that part returns the mask for the others.
+    mask = {"prefix_mask": PADDING_SHAPE}
     for layers in LLM_PARTS:
-        inputs = INPUTS["llm"] if layers.start == 0 else {f"hidden_{layers.start}": HIDDEN_SHAPE}
-        shape = [1, HEAD_DIM, len(layers), PREFIX_TOKENS]
-        states = {f"{name}_{layers.start}": shape for name in ("keys", "values")}
+        inputs = {f"hidden_{layers.start}": HIDDEN_SHAPE, **mask}
+        states = {f"states_{layers.start}": [1, HEAD_DIM, 2 * len(layers), PREFIX_TOKENS]}
         outputs = {f"hidden_{layers.stop}": HIDDEN_SHAPE, **states}
+        if layers.start == 0:
+            inputs, outputs = INPUTS["llm"], {**outputs, **mask}
         if layers.stop == LAYERS:
-            # Neat returns only what the last part writes, so that part joins the keys and values of them all.
+            # Neat returns only what the last part writes, so that part passes on the keys and values of them all.
             inputs, outputs = {**inputs, **earlier}, OUTPUTS["llm"]
         interfaces[llm_part_name(layers)] = inputs, outputs
         earlier |= states
@@ -151,6 +159,31 @@ def export_network(
         )
     fold_constants(path)
     validate_export(path, inputs, outputs, forbidden_ops=("Shape", "Constant", "Expand"))
+    store_bf16_weights(path)
+
+
+def store_bf16_weights(path: Path) -> None:
+    """Halve the file without changing a value, because the registry takes at most 5 GiB per conversion.
+
+    The checkpoint's weights are BF16, so the lower 16 bits of their FP32 values are zero. compile.py restores the file.
+    """
+    model = onnx.load(path)
+    casts = []
+    for tensor in model.graph.initializer:
+        if tensor.data_type != onnx.TensorProto.FLOAT:
+            continue
+        bits = np.frombuffer(tensor.raw_data, np.uint32)
+        if bits.size < 1024 or (bits & 0xFFFF).any():
+            continue
+        name = tensor.name
+        tensor.name = f"{name}_bf16"
+        tensor.data_type = onnx.TensorProto.BFLOAT16
+        tensor.raw_data = (bits >> 16).astype(np.uint16).tobytes()
+        casts.append(onnx.helper.make_node("Cast", [tensor.name], [name], to=onnx.TensorProto.FLOAT))
+    nodes = [*casts, *model.graph.node]
+    del model.graph.node[:]
+    model.graph.node.extend(nodes)
+    onnx.save(model, path)
 
 
 # Each network below works on [1, channels, 1, tokens], so every projection is a 1 x 1 convolution.
@@ -183,31 +216,27 @@ def llm_part(layers: range) -> Callable[..., tuple[Tensor, ...]]:
         import torch
 
         if layers.start == 0:
-            *embeddings, prefix_mask = inputs
-            hidden, earlier = torch.cat(embeddings, dim=3), ()
+            *embeddings, prefix_padding = inputs
+            hidden, prefix_mask, states = torch.cat(embeddings, dim=3), prefix_padding * MASK_VALUE, []
         else:
-            joined, *earlier = inputs
-            hidden, mask_token = joined.split([PREFIX_TOKENS, 1], dim=3)
-            prefix_mask = mask_token[:, :PREFIX_TOKENS]
+            hidden, prefix_mask, *states = inputs
 
         # The used tokens come first, without gaps, so their positions are constants.
         rotary = rotary_embedding(torch.arange(PREFIX_TOKENS))
-        keys, values = list(earlier[::2]), list(earlier[1::2])
         for index in layers:
             layer = Layer(weights, f"{LLM}layers.{index}.")
             query, key, value = layer.query_key_value(rms_norm(hidden, layer.scale("input_layernorm")), HEAD_DIM)
             key = rotate(key, rotary)
-            keys.append(key)
-            values.append(value)
+            states += [key, value]
             if index < LAYERS - 1:
                 attended = shared_head_attention(rotate(query, rotary), key, value, prefix_mask, LLM_HEADS_AT_ONCE)
                 hidden = hidden + layer.linear("self_attn.o_proj", attended)
                 hidden = hidden + gated_mlp(layer, rms_norm(hidden, layer.scale("post_attention_layernorm")))
-        states = torch.cat(keys, dim=2), torch.cat(values, dim=2)
+        joined = torch.cat(states, dim=2)
         if layers.stop == LAYERS:
-            return states
-        mask_token = torch.cat([prefix_mask, torch.zeros(1, LLM_WIDTH - PREFIX_TOKENS, 1, 1)], dim=1)
-        return torch.cat([hidden, mask_token], dim=3), *states
+            # Splitting the earlier parts' states before joining them would compile to a separate ELF for each layer.
+            return joined.split(2, dim=2)
+        return (hidden, joined, prefix_mask) if layers.start == 0 else (hidden, joined)
 
     return network
 
@@ -217,9 +246,9 @@ def action_expert(
     noisy_actions: Tensor,
     time_modulation: Tensor,
     action_rotary: Tensor,
-    prefix_keys: Tensor,
-    prefix_mask: Tensor,
-    prefix_values: Tensor,
+    first_states: Tensor,
+    prefix_padding: Tensor,
+    *later_states: Tensor,
 ) -> Tensor:
     """One denoising step. Every action attends to the prefix and to all actions."""
     import torch
@@ -228,12 +257,11 @@ def action_expert(
     modulations = [row.split(EXPERT_WIDTH, dim=1) for row in time_modulation.split(1, dim=3)]
     # The scales of these normalizations come from time_modulation.
     unscaled = torch.ones(1, EXPERT_WIDTH, 1, 1)
-    mask = torch.cat([prefix_mask, torch.zeros(1, ACTION_HORIZON, 1, 1)], dim=1)
+    mask = torch.cat([prefix_padding * MASK_VALUE, torch.zeros(1, ACTION_HORIZON, 1, 1)], dim=1)
 
     hidden = policy.linear("action_in_proj", noisy_actions, bias=True)
-    for index, (prefix_key, prefix_value) in enumerate(
-        zip(prefix_keys.split(1, dim=2), prefix_values.split(1, dim=2), strict=True)
-    ):
+    for index, layer_states in enumerate((first_states, *later_states)):
+        prefix_key, prefix_value = layer_states.split(1, dim=2)
         layer = Layer(weights, f"{EXPERT}layers.{index}.")
         scale, shift, gate = modulations[2 * index]
         query, key, value = layer.query_key_value(rms_norm(hidden, unscaled) * scale + shift, HEAD_DIM)

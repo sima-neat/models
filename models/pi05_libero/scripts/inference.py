@@ -38,8 +38,6 @@ class Pi05Libero:
     STATE_SIZE, STATE_BINS = 8, 256
     # The network reads and returns each action padded to 32 values.
     ACTION_HORIZON, ACTION_SIZE, PADDED_ACTION_SIZE = 50, 7, 32
-    # Added to the attention scores of padding tokens.
-    MASK_VALUE = -10_000.0
     TIMEOUT_MS = 120_000
 
     def __init__(
@@ -118,13 +116,13 @@ class Pi05Libero:
         frames = self.frame_tensors(images)
         for frame in frames:
             self.push("vision", [frame])
-        prompt_embeddings, prefix_mask, action_rotary = self.text_tensors(state, instruction)
+        prompt_embeddings, prefix_padding, action_rotary = self.text_tensors(state, instruction)
         image_tokens = [self.pull("vision")[0] for _ in frames]
 
-        # Attention keys and values of the prefix, stacked over all 18 layers.
+        # Attention keys and values of the prefix, one tensor for each of the 18 layers.
         # Computed once per request, then read by every denoising step.
-        prefix_keys, prefix_values = self.run("llm", [*image_tokens, prompt_embeddings, prefix_mask])
-        return [action_rotary, prefix_keys, prefix_mask, prefix_values]
+        first_states, *later_states = self.run("llm", [*image_tokens, prompt_embeddings, prefix_padding])
+        return [action_rotary, first_states, prefix_padding, *later_states]
 
     def denoise_actions(self, noise: np.ndarray, prefix: list[Any]) -> np.ndarray:
         """Walk from noise to actions in robot units. Each step needs the actions of the step before it."""
@@ -150,7 +148,7 @@ class Pi05Libero:
         ]
 
     def text_tensors(self, state: np.ndarray, instruction: str) -> tuple[Any, Any, Any]:
-        """The LLM's prompt embeddings, the padding mask, and the rotary embedding of the actions."""
+        """The LLM's prompt embeddings, 1 for each padding token, and the rotary embedding of the actions."""
         state = np.asarray(state, np.float64)
         if state.shape != (self.STATE_SIZE,) or not np.isfinite(state).all():
             raise ValueError(f"expected {self.STATE_SIZE} finite state values, got shape {state.shape}")
@@ -170,10 +168,10 @@ class Pi05Libero:
         embeddings[0, 0, : len(tokens)] = rows * np.sqrt(width, dtype=np.float32)
 
         used_tokens = self.CAMERAS * self.IMAGE_TOKENS + len(tokens)
-        mask = np.zeros((1, 1, 1, self.PADDED_PREFIX_TOKENS), np.float32)
-        mask[..., used_tokens:] = self.MASK_VALUE
+        padding = np.zeros((1, 1, 1, self.PADDED_PREFIX_TOKENS), np.float32)
+        padding[..., used_tokens:] = 1
         action_rotary = self._rotary(used_tokens + np.arange(self.ACTION_HORIZON))
-        return self.tensor(embeddings), self.tensor(mask), action_rotary
+        return self.tensor(embeddings), self.tensor(padding), action_rotary
 
     def _rotary(self, positions: np.ndarray) -> Any:
         """The cosines, then the sines, of each token's rotary position embedding."""

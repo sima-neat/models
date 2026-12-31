@@ -25,7 +25,7 @@ from model_utils.compile import (
 )
 from quantize import quantization_config
 from surgery import COMPONENTS, INPUTS, OUTPUTS, parts
-from utils.compile_helpers import channels_last, save_outputs
+from utils.compile_helpers import channels_last, restore_fp32_weights, save_outputs
 from utils.mpk_utils import merge_mpks
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
@@ -66,6 +66,7 @@ def compile_graph(graph: Path, name: str, build_dir: Path, parameters: dict[str,
     # Limit simulator memory on the compile runner.
     os.environ.setdefault("SIMA_MLA_SIM_PARALLEL", "1")
 
+    graph = restore_fp32_weights(graph, build_dir.with_suffix(".onnx"))
     importer = onnx_source(str(graph), layout="NCHW", flexible_batch_size=False)
     loaded = load_model(importer, target=gen2_target)
     quantized = loaded.quantize(

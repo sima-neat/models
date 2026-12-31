@@ -18,6 +18,7 @@ from surgery import (
     LLM_WIDTH,
     PADDED_ACTION_SIZE,
     PADDED_PROMPT_TOKENS,
+    PREFIX_STATES,
     PREFIX_TOKENS,
     parts,
     rotary_embedding,
@@ -30,7 +31,6 @@ MAX_PROMPT_TOKENS = 200
 DENOISING_STEPS = 10
 # The periods of the time embedding, as config.json sets them.
 MIN_PERIOD, MAX_PERIOD = 4e-3, 4.0
-MASK_VALUE = -10_000.0
 
 
 def write_policy_files(checkpoint: Path, normalizer: Path, tokenizer: Path, directory: Path) -> None:
@@ -157,10 +157,10 @@ def run_graphs(directory: Path, request: dict[str, np.ndarray]) -> dict[str, np.
     rows = (embeddings.astype(np.uint32) << 16).view(np.float32) * np.sqrt(LLM_WIDTH, dtype=np.float32)
     prompt[0, :, 0, : len(rows)] = rows.T
     used = CAMERAS * IMAGE_TOKENS + len(rows)
-    mask = np.zeros((1, PREFIX_TOKENS, 1, 1), np.float32)
-    mask[:, used:] = MASK_VALUE
+    padding = np.zeros((1, PREFIX_TOKENS, 1, 1), np.float32)
+    padding[:, used:] = 1
 
-    tensors: dict[str, np.ndarray] = {"prompt_embeddings": prompt, "prefix_mask": mask}
+    tensors: dict[str, np.ndarray] = {"prompt_embeddings": prompt, "prefix_padding": padding}
     vision = open_session(directory / "vision.onnx")
     for camera, frame in enumerate(request["frames"]):
         (tensors[f"image_tokens_{camera}"],) = vision.run(None, {"frame": frame[None]})
@@ -177,9 +177,11 @@ def run_graphs(directory: Path, request: dict[str, np.ndarray]) -> dict[str, np.
         (velocity,) = expert.run(None, {name: tensors[name] for name in names})
         actions = actions - velocity / DENOISING_STEPS
 
+    # Each layer's key and value in turn: [2 * LAYERS, tokens, HEAD_DIM].
+    states = np.concatenate([tensors[name] for name in PREFIX_STATES], axis=2)[0].transpose(1, 2, 0)[:, :used]
     return {
         "image_tokens": np.stack([tensors[f"image_tokens_{camera}"][0, :, 0].T for camera in range(CAMERAS)]),
-        "prefix_keys": tensors["prefix_keys"][0].transpose(1, 2, 0)[:, :used],
-        "prefix_values": tensors["prefix_values"][0].transpose(1, 2, 0)[:, :used],
+        "prefix_keys": states[::2],
+        "prefix_values": states[1::2],
         "actions": actions[0, :, 0].T,
     }

@@ -60,20 +60,16 @@ def synthetic_request(image_size: int, instruction: str) -> Request:
     )
 
 
-def component_inputs(policy: Pi05Libero, request: Request) -> dict[str, list[pyneat.Tensor]]:
-    """What each component reads in one request, in copies, so that every runner keeps all its output buffers."""
-
-    def run(component: str, inputs: list[pyneat.Tensor]) -> list[pyneat.Tensor]:
-        return [policy.tensor(policy.array(tensor)) for tensor in policy.run(component, inputs)]
-
-    frames = policy.frame_tensors(request.images)
-    prompt_embeddings, prefix_mask, action_rotary = policy.text_tensors(request.state, request.instruction)
-    llm = [*(run("vision", [frame])[0] for frame in frames), prompt_embeddings, prefix_mask]
+def component_inputs(policy: Pi05Libero, request: Request, component: str) -> list[pyneat.Tensor]:
+    """What one component reads in a request. The outputs of the components before it stay in the buffers they wrote."""
+    if component == "vision":
+        return policy.frame_tensors(request.images)[:1]
+    if component == "llm":
+        image_tokens = [policy.run("vision", [frame])[0] for frame in policy.frame_tensors(request.images)]
+        prompt_embeddings, prefix_padding, _ = policy.text_tensors(request.state, request.instruction)
+        return [*image_tokens, prompt_embeddings, prefix_padding]
     noisy_actions = policy.tensor(request.noise.reshape(1, 1, *request.noise.shape))
-    prefix_keys, prefix_values = run("llm", llm)
-    prefix = [action_rotary, prefix_keys, prefix_mask, prefix_values]
-    action_expert = [noisy_actions, policy.time_modulation[0], *prefix]
-    return {"vision": frames[:1], "llm": llm, "action_expert": action_expert}
+    return [noisy_actions, policy.time_modulation[0], *policy.encode_prefix(*request.inputs)]
 
 
 def core_report(latencies: list[float], throughput: Throughput) -> pyneat.BenchmarkReport:

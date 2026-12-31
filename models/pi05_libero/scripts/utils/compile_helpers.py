@@ -7,6 +7,8 @@ import shutil
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+import numpy as np
+import onnx
 from model_registry.fetch import sha256_file
 
 # The files inference.py reads beside the MPKs. The conversion writes them, and the package holds them unchanged.
@@ -26,6 +28,23 @@ the token embeddings, normalization statistics and time modulation are stored in
 def channels_last(shapes: Mapping[str, Sequence[int]]) -> dict[str, list[int]]:
     """The shapes Neat reads and returns for a graph's [batch, channels, height, width] tensors."""
     return {name: [batch, height, width, channels] for name, (batch, channels, height, width) in shapes.items()}
+
+
+def restore_fp32_weights(graph: Path, restored: Path) -> Path:
+    """Write the graph as it was before surgery.py stored its weights in BF16 for the registry's 5 GiB limit.
+
+    The compiler does not import BF16 weights.
+    """
+    model = onnx.load(graph)
+    stored = [tensor for tensor in model.graph.initializer if tensor.data_type == onnx.TensorProto.BFLOAT16]
+    # The graph starts with one cast per stored weight, in the same order.
+    for tensor, cast in zip(stored, model.graph.node):
+        tensor.name = cast.output[0]
+        tensor.data_type = onnx.TensorProto.FLOAT
+        tensor.raw_data = (np.frombuffer(tensor.raw_data, np.uint16).astype(np.uint32) << 16).tobytes()
+    del model.graph.node[: len(stored)]
+    onnx.save(model, restored)
+    return restored
 
 
 def save_outputs(

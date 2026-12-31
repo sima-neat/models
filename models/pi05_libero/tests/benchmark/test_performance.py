@@ -21,9 +21,12 @@ def test_performance_meets_its_expected_values(performance, model_dir, build_pro
     assert measured_shortfalls(model_dir, "performance", build_profile, performance) == []
 
 
-def test_performance_reports_every_component_on_the_mla(performance):
+def test_performance_reports_the_mla_times_core_can_measure(performance):
     assert set(performance["components"]) == {"vision", "llm", "action_expert"}
     for name, component in performance["components"].items():
+        if name == "action_expert":
+            assert component["mla_stage_stats"]["status"].startswith("unavailable")
+            continue
         assert component["mla_stage_stats"]["status"] == "ok"
         # The compiler writes the LLM's layer statistics as YAML that Neat cannot read. Remove this exception once a
         # published report has them.
@@ -70,9 +73,11 @@ class Runner:
 
     def push(self, inputs):
         self.calls.append((self.component, inputs))
-        # Image tokens hold their image's largest value, keys 1 and values 2. Ten steps add a move of 1 to the noise.
-        values = {"vision": (inputs[0].max(),), "llm": (1, 2), "action_expert": (-1,)}[self.component]
-        self.outputs.append([np.full(shape, value, np.float32) for shape, value in zip(self.shapes, values)])
+        # Image tokens hold their image's largest value, and the LLM's outputs 1 to 18. Ten steps move the noise by 1.
+        values = {"vision": (inputs[0].max(),), "llm": range(1, 19), "action_expert": (-1,)}[self.component]
+        shaped = zip(self.shapes, values, strict=True)
+        # Views of memory they do not own, as Neat's outputs are.
+        self.outputs.append([np.broadcast_to(np.float32(value), shape) for shape, value in shaped])
         return True
 
     def pull(self, timeout_ms):
@@ -139,7 +144,7 @@ def test_command_line_turns_images_state_and_text_into_actions(inference, load_s
 
     assert status == 0
     assert [name for name, _ in inference.calls[:13]] == ["vision"] * 2 + ["llm"] + ["action_expert"] * 10
-    *image_tokens, prompt_embeddings, prefix_mask = inference.calls[2][1]
+    *image_tokens, prompt_embeddings, prefix_padding = inference.calls[2][1]
     assert [tokens.max() for tokens in image_tokens] == [0, 200]
     assert inference.calls[1][1][0][0, 0].tolist() == [200, 0, 0]
 
@@ -147,19 +152,21 @@ def test_command_line_turns_images_state_and_text_into_actions(inference, load_s
     prompt = "<bos> Task: open the drawer, State: -1 0 64 128 255 255 255 255; Action:".split()
     assert tokens[: len(prompt)].tolist() == [WORDS.index(word) for word in prompt]
     used = 512 + len(prompt)
-    assert not prefix_mask[..., :used].any() and (prefix_mask[..., used:] == -10_000).all()
+    assert not prefix_padding[..., :used].any() and (prefix_padding[..., used:] == 1).all()
 
     # Neat matches inputs by position, in the order the compiled packages list them.
-    noisy_actions, time_modulation, action_rotary, keys, mask, values = inference.calls[4][1]
-    assert list(surgery.INPUTS["llm"])[-2:] == ["prompt_embeddings", "prefix_mask"]
+    noisy_actions, time_modulation, action_rotary, first_states, padding, *later_states = inference.calls[4][1]
+    assert list(surgery.INPUTS["llm"])[-2:] == ["prompt_embeddings", "prefix_padding"]
     assert list(surgery.INPUTS["action_expert"]) == (
-        ["noisy_actions", "time_modulation", "action_rotary", "prefix_keys", "prefix_mask", "prefix_values"]
+        ["noisy_actions", "time_modulation", "action_rotary", "prefix_states_0", "prefix_padding"]
+        + list(surgery.OUTPUTS["llm"])[1:]
     )
     np.testing.assert_allclose(noisy_actions, 0.1)
     assert [inputs[1].flat[0] for _, inputs in inference.calls[3:13]] == list(range(10))
-    assert mask is prefix_mask and (keys.max(), values.max()) == (1, 2)
+    assert padding is prefix_padding
+    assert [tensor.max() for tensor in (first_states, *later_states)] == list(range(1, 19))
     # The compiled packages accept these shapes only.
-    sent = {"prompt_embeddings": prompt_embeddings, "prefix_mask": prefix_mask, "noisy_actions": noisy_actions}
+    sent = {"prompt_embeddings": prompt_embeddings, "prefix_padding": prefix_padding, "noisy_actions": noisy_actions}
     sent |= {"time_modulation": time_modulation, "action_rotary": action_rotary}
     expected = channels_last(surgery.INPUTS["llm"] | surgery.INPUTS["action_expert"])
     assert {name: list(tensor.shape) for name, tensor in sent.items()} == {name: expected[name] for name in sent}
@@ -185,8 +192,8 @@ def test_tensors_hold_bf16_rounded_to_the_nearest_value(load_script, monkeypatch
 def test_long_instructions_are_cut_and_bad_requests_refused(inference, package):
     policy = inference.Pi05Libero(package)
 
-    _, mask, _ = policy.text_tensors(np.zeros(8), "drawer " * 400)
-    assert int((mask == 0).sum()) == 512 + 200
+    _, padding, _ = policy.text_tensors(np.zeros(8), "drawer " * 400)
+    assert int((padding == 0).sum()) == 512 + 200
     with pytest.raises(ValueError, match="8 finite state values"):
         policy.text_tensors(np.full(8, np.nan), "open")
     with pytest.raises(ValueError, match="uint8 RGB"):
@@ -299,13 +306,19 @@ def test_the_report_holds_the_request_and_each_component(inference, pipeline, lo
     assert list(report["components"]) == ["vision", "llm", "action_expert"]
     for name, component in report["components"].items():
         assert component["workload"].startswith(f"{name} alone, on ")
-        # Core gives the MLA times, and the script its own latency and rate.
-        assert component["mla_stage_stats"] == CORE_REPORT["mla_stage_stats"]
+        # Core gives the MLA times it can measure, and the script its own latency and rate.
+        unavailable = {"status": performance.MLA_STATS_UNAVAILABLE, "stages": []}
+        assert component["mla_stage_stats"] == (
+            unavailable if name == "action_expert" else CORE_REPORT["mla_stage_stats"]
+        )
         assert component["metrics"]["latency_avg_ms"] != CORE_REPORT["latency_ms"]
     # Requests and components alone pass the same tensors, in the order the compiled packages list them.
     for name in ("llm", "action_expert"):
         shapes = {tuple(tuple(x.shape) for x in inputs) for ran, inputs in inference.calls if ran == name}
         assert shapes == {tuple(tuple(shape) for shape in channels_last(surgery.INPUTS[name]).values())}
+    # Neat takes 16 separate buffers per run. The LLM's 18 outputs share one, and a copy of each would not.
+    steps = [inputs for ran, inputs in inference.calls if ran == "action_expert"]
+    assert all(states.base is not None for inputs in steps for states in (inputs[3], *inputs[5:]))
 
 
 def test_a_failing_request_stops_the_benchmark_before_timing(load_script, tmp_path, monkeypatch):

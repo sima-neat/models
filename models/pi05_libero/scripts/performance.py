@@ -42,6 +42,9 @@ COMPONENT_INPUTS = {
     "llm": "the tensors of one request, already in BF16",
     "action_expert": "the tensors of a request's first denoising step, already in BF16",
 }
+# Neat takes at most 16 separate buffers per run. Model.benchmark gives each input it generates a buffer of its own, and
+# the action expert has 22 inputs. In a request, 18 of them share the buffer the LLM wrote.
+MLA_STATS_UNAVAILABLE = "unavailable: Model.benchmark does not run a model with 22 inputs"
 
 
 def measure_latency(run: Callable[[], object]) -> list[float]:
@@ -106,25 +109,32 @@ def measure_rate(run: Callable[[], object]) -> Throughput:
 def component_report(
     name: str, model: pyneat.Model, latencies: list[float], throughput: Throughput
 ) -> model_report.Report:
-    """Core builds its own runner for the MLA times, so nothing else may run on the MLA."""
+    layer_stats, stage_stats = mla_stats(name, model)
+    return model_report.from_performance(
+        core_report(latencies, throughput),
+        reported_models({name: model}),
+        workload=(
+            f"{name} alone, on {COMPONENT_INPUTS[name]}, through the runner a request uses. Latency is one run at a "
+            "time. Throughput keeps a second run waiting. Any MLA times come from a separate run on inputs that Core "
+            "generates."
+        ),
+        telemetry=throughput.telemetry,
+        mla_layer_stats={name: layer_stats},
+        mla_stage_stats={name: stage_stats},
+    )
+
+
+def mla_stats(name: str, model: pyneat.Model) -> tuple[dict, dict]:
+    """The MLA's time per layer and per stage. Core builds its own runner, so nothing else may run on the MLA."""
+    if name == "action_expert":
+        return {"status": MLA_STATS_UNAVAILABLE, "layers": []}, {"status": MLA_STATS_UNAVAILABLE, "stages": []}
+
     options = pyneat.BenchmarkOptions()
     options.include_mla_layer_stats = True
     options.include_mla_stage_stats = True
-    models = reported_models({name: model})
-    mla = model_report.from_performance(model.benchmark(options), models, workload=name).document["components"][name]
-
-    return model_report.from_performance(
-        core_report(latencies, throughput),
-        models,
-        workload=(
-            f"{name} alone, on {COMPONENT_INPUTS[name]}, through the runner a request uses. Latency is one run at a "
-            "time. Throughput keeps a second run waiting. Core measured the MLA times in a separate run on its own "
-            "synthetic inputs."
-        ),
-        telemetry=throughput.telemetry,
-        mla_layer_stats={name: mla["mla_layer_stats"]},
-        mla_stage_stats={name: mla["mla_stage_stats"]},
-    )
+    report = model_report.from_performance(model.benchmark(options), reported_models({name: model}), workload=name)
+    component = report.document["components"][name]
+    return component["mla_layer_stats"], component["mla_stage_stats"]
 
 
 def reported_models(models: dict[str, pyneat.Model]) -> dict[str, pyneat.Model | ModelWithoutExecutionPlan]:
@@ -150,8 +160,10 @@ def main(argv: list[str] | None = None) -> None:
             policy.infer(*request.inputs, noise=request.noise)
             latencies = measure_latency(lambda: policy.infer(*request.inputs, noise=request.noise))
             throughput = measure_throughput(policy, request)
-            inputs = component_inputs(policy, request)
-            alone = {name: measure_component(policy, name, inputs[name]) for name in Pi05Libero.COMPONENTS}
+            alone = {
+                name: measure_component(policy, name, component_inputs(policy, request, name))
+                for name in Pi05Libero.COMPONENTS
+            }
 
         # The runners above have closed, so nothing else runs on the MLA.
         models = {name: getattr(policy, name) for name in Pi05Libero.COMPONENTS}
