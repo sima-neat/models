@@ -7,3 +7,5 @@ numpy==2.2.6
 onnx==1.17.0
 onnxruntime==1.21.1
 onnxsim==0.7.3
+# The conversion test imports inference.py.
+pillow==13.0.0

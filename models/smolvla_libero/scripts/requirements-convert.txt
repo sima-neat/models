@@ -11,3 +11,5 @@ einops==0.8.2
 draccus==0.11.6
 gymnasium==1.4.0
 accelerate==1.16.0
+# Importing any LeRobot policy imports requests.
+requests==2.34.2
