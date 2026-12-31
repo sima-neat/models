@@ -1,0 +1,10 @@
+conversion:
+  run_tests: true
+compile:
+  run_tests: true
+performance:
+  run_tests: true
+  expected:
+    w8a16:
+      # Measured on a local DevKit with Neat 0.6.2. Replace it with the first published result.
+      throughput_fps: 5.81
