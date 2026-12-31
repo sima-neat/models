@@ -1,0 +1,75 @@
+display_name: SmolVLA LIBERO
+parameter_count_billion: 0.45
+description: Turns camera images, the robot's state and a task instruction into a chunk of robot arm actions.
+model_type: vla
+tasks:
+- robot_manipulation
+modalities:
+  inputs:
+  - image
+  - robot_state
+  - text
+  outputs:
+  - robot_actions
+architecture: smolvla
+license:
+  spdx: Apache-2.0
+  redistribution: allowed
+  attribution: Derived from lerobot/smolvla_libero and HuggingFaceTB/SmolVLM2-500M-Video-Instruct under Apache-2.0.
+upstream:
+  paper_url: https://arxiv.org/abs/2506.01844
+  repository: https://huggingface.co/lerobot/smolvla_libero
+  revision: 1611e7bf8e0769ca05e39c7604fdee32a96dd82d
+conversion:
+  outputs: [vision.onnx, llm.onnx, action_expert.onnx, tokenizer.json, token_embeddings.npy, normalization.npz]
+  source:
+    repository: lerobot/smolvla_libero
+    revision: 1611e7bf8e0769ca05e39c7604fdee32a96dd82d
+    main_file: model.safetensors
+    files:
+      model.safetensors: {sha256: 9a9f6413e42c0f332fccbce9a0dc796af2790f82cf002f791cdbf7e01e1afca8, size_bytes: 906712520}
+      config.json: {sha256: 44ad85cc2dd848a2bfa57fbc827bf28947dd0b9fe77f2676ff69c688bc259084, size_bytes: 2241}
+      policy_postprocessor.json: {sha256: 3b51f092c70c710ce0213ee1b63bf51b4878ec67828dd2d67daf9ef51081a41a, size_bytes: 660}
+      policy_postprocessor_step_0_unnormalizer_processor.safetensors: {sha256: b0cdde6e8a6f49a8e19eefb376728e47c09d3b3cc20ce3a97c45619fe7a732d9, size_bytes: 5676}
+      policy_preprocessor.json: {sha256: 7beef33479fc22c9a45670154b3c7b909fb6d51dac3cd6db6f23376638b4ac11, size_bytes: 1866}
+      policy_preprocessor_step_5_normalizer_processor.safetensors: {sha256: b0cdde6e8a6f49a8e19eefb376728e47c09d3b3cc20ce3a97c45619fe7a732d9, size_bytes: 5676}
+      # The policy names its vision-language backbone in config.json. LeRobot reads the backbone's configuration and
+      # tokenizer, never its weights, so only those files are pinned.
+      SmolVLM2-500M-Video-Instruct/chat_template.json: {uri: hf://models/HuggingFaceTB/SmolVLM2-500M-Video-Instruct@4cde9d208e19519c36917aa170fffc7e381aa0ad/chat_template.json, sha256: 9bc4f36b8d064f824368648472a4a09268c4bbf9bf930f04fae47f1f596dae92, size_bytes: 517}
+      SmolVLM2-500M-Video-Instruct/config.json: {uri: hf://models/HuggingFaceTB/SmolVLM2-500M-Video-Instruct@4cde9d208e19519c36917aa170fffc7e381aa0ad/config.json, sha256: ea6bc1237e96247f6258de3e202e2e62b93d6f386dc47e7b36b5588bf3a15e17, size_bytes: 3767}
+      SmolVLM2-500M-Video-Instruct/preprocessor_config.json: {uri: hf://models/HuggingFaceTB/SmolVLM2-500M-Video-Instruct@4cde9d208e19519c36917aa170fffc7e381aa0ad/preprocessor_config.json, sha256: 149e315d9410368e5491455bb06e0f763426e9e56cca731c13b24404a29b6374, size_bytes: 599}
+      SmolVLM2-500M-Video-Instruct/processor_config.json: {uri: hf://models/HuggingFaceTB/SmolVLM2-500M-Video-Instruct@4cde9d208e19519c36917aa170fffc7e381aa0ad/processor_config.json, sha256: f3ad45028447b3562b4752be0d5916d6806c1ef589091a469608dcf0faa1737c, size_bytes: 67}
+      SmolVLM2-500M-Video-Instruct/special_tokens_map.json: {uri: hf://models/HuggingFaceTB/SmolVLM2-500M-Video-Instruct@4cde9d208e19519c36917aa170fffc7e381aa0ad/special_tokens_map.json, sha256: 2dfea2a426162316ff1567c82bc6d36d9690cd9f90455f075c77daca78b45c60, size_bytes: 868}
+      SmolVLM2-500M-Video-Instruct/tokenizer.json: {uri: hf://models/HuggingFaceTB/SmolVLM2-500M-Video-Instruct@4cde9d208e19519c36917aa170fffc7e381aa0ad/tokenizer.json, sha256: 5ece781dc8d2b2f3e2f289ca0ae50b17cfc27dd27bfe7971bb8241e0b964331a, size_bytes: 3548256}
+      SmolVLM2-500M-Video-Instruct/tokenizer_config.json: {uri: hf://models/HuggingFaceTB/SmolVLM2-500M-Video-Instruct@4cde9d208e19519c36917aa170fffc7e381aa0ad/tokenizer_config.json, sha256: 8b262ec2acb7773caac7b1e59edf921671cdb4c7c815a9c714242540d3fcb531, size_bytes: 28713}
+compilation:
+  format: onnx
+  source: conversion
+  components: [vision, llm, action_expert]
+resources:
+  license:
+    # Neither checkpoint repository has a LICENSE file; this is SPDX's Apache-2.0 text.
+    source:
+      uri: https://raw.githubusercontent.com/spdx/license-list-data/31846481de7ea17d92f2f46fad76abe58b2e9bb0/text/Apache-2.0.txt
+      sha256: 074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff
+      size_bytes: 10280
+    install_path: licenses/LICENSE
+build_profiles:
+  w8a16:
+    components:
+      vision:
+        parameters: {precision: w8a16}
+      llm:
+        parameters: {precision: w8a16}
+      action_expert:
+        parameters: {precision: w8a16}
+
+pipeline:
+- cpu: Images padded to a square, instruction tokens, normalized state, mask and rotary embeddings
+- component: vision
+- component: llm
+- cpu: Random normal starting actions
+- component: action_expert
+- cpu: Ten denoising steps around the action expert, then actions in robot units
+
+performance: {}
