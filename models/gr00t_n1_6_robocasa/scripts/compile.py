@@ -31,8 +31,8 @@ from utils.mpk_utils import merge_mpks
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = MODEL_DIR.name
-# Each part takes one CPU and up to 9 GB.
-PARALLEL_PARTS = 3
+# Each part takes one CPU and up to 9 GB. Lower this on a machine with less than 110 GB.
+PARALLEL_PARTS = 12
 
 
 def compile_model(converted: dict[str, Path], output_dir: Path, profile_id: str) -> None:
