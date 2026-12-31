@@ -7,4 +7,4 @@ performance:
   expected:
     # Measured on a local DevKit. Replace it with the first published result.
     w8a16:
-      throughput_fps: 7.6
+      throughput_fps: 8.2
