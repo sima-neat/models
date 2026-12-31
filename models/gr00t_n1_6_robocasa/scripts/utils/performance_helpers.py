@@ -45,7 +45,7 @@ class ModelWithoutExecutionPlan:
         return self
 
     def to_json(self) -> str:
-        reason = "Core cannot export the execution plan of an MPK that runs more than one MLA program."
+        reason = "Core exports no execution plan for a component that runs several MLA programs or reads BF16 tensors."
         return json.dumps({"status": "unavailable", "reason": reason})
 
 
@@ -69,10 +69,10 @@ def component_inputs(policy: Gr00t_N1_6_Robocasa, request: Request) -> dict[str,
     frames = list(policy.frame_tensors(request.images))
     text_embeddings, text_mask = policy.text_tensors(request.instruction)
     llm = [text_embeddings, *(run("vision", [frame])[0] for frame in frames), text_mask]
-    image_context, text_context = run("llm", llm)
+    first_keys_values, *keys_values = run("llm", llm)
     noisy_actions = policy.tensor(request.noise[None])
     step = [policy.state_tensor(request.state), noisy_actions, policy.step_modulation[0]]
-    return {"vision": frames[:1], "llm": llm, "action_expert": [*step, text_context, text_mask, image_context]}
+    return {"vision": frames[:1], "llm": llm, "action_expert": [*step, first_keys_values, text_mask, *keys_values]}
 
 
 def core_report(latencies: list[float], throughput: Throughput) -> pyneat.BenchmarkReport:

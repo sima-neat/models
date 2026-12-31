@@ -46,9 +46,9 @@ class Tensor:
         return self.bits.copy()
 
 
-def bfloat16(value: float, rows: int, width: int) -> Tensor:
+def bfloat16(value: float, *shape: int) -> Tensor:
     """What a component returns. BF16 holds the values used here exactly."""
-    return Tensor((np.full((1, rows, width), value, np.float32).view(np.uint32) >> 16).astype(np.uint16))
+    return Tensor((np.full((1, *shape), value, np.float32).view(np.uint32) >> 16).astype(np.uint16))
 
 
 def values(tensor: Tensor) -> np.ndarray:
@@ -65,7 +65,8 @@ class Device:
         self.closed: list[str] = []
         self.encoded = 0
         self.outputs = {
-            "llm": [bfloat16(0, 243, WIDTH), bfloat16(0, 112, WIDTH)],
+            # Keys and values of the text and of the images in turn.
+            "llm": [bfloat16(0, 128, rows, 48) for rows in (112, 243) * 4],
             # The four steps add up to a move of 0.5 from the noise.
             "action_expert": [bfloat16(0.5, 50, 128)],
         }
@@ -198,10 +199,10 @@ def test_command_line_turns_images_state_and_text_into_actions(inference, device
     assert values(text_embeddings)[0, padding:, 0].tolist()[-1] == 7
 
     for step, (_, inputs) in enumerate(device.calls[4:]):
-        state, noisy_actions, modulation, text_context, mask, image_context = inputs
+        state, noisy_actions, modulation, first_keys_values, mask, *keys_values = inputs
         assert (values(noisy_actions) == step * 0.125).all() and (values(modulation) == step).all()
         assert values(state)[0, 0, :17].tolist() == [0.5] * 4 + [0] + [0.5] * 11 + [0]
-        assert [image_context, text_context] == device.outputs["llm"] and mask is text_mask
+        assert [first_keys_values, *keys_values] == device.outputs["llm"] and mask is text_mask
     # 0.5 on the scale from -1 to 1 lies three quarters of the way from 10 to 30.
     np.testing.assert_allclose(np.load(output), np.full((16, 12), 25))
     assert sorted(device.closed) == sorted(COMPONENTS)
@@ -290,6 +291,7 @@ def test_the_benchmark_and_a_request_pass_inputs_in_the_order_of_the_mla(
 ):
     pytest.importorskip("cv2")
     performance, surgery = load_script("performance"), load_script("surgery")
+    channels_last = load_script("utils.compile_helpers").channels_last
     for name, value in {"WARMUP_RUNS": 1, "MEASURED_RUNS": 2, "MIN_DURATION_S": 0}.items():
         monkeypatch.setattr(performance, name, value)
     request = performance.synthetic_request(256, "drawer")
@@ -302,7 +304,7 @@ def test_the_benchmark_and_a_request_pass_inputs_in_the_order_of_the_mla(
     for component in ("llm", "action_expert"):
         runs = [inputs for name, inputs in [*device.calls, *alone.items()] if name == component]
         shapes = {tuple(tensor.bits.shape for tensor in inputs) for inputs in runs}
-        assert shapes == {tuple(map(tuple, surgery.INPUTS[component].values()))}
+        assert shapes == {tuple(map(tuple, channels_last(surgery.INPUTS[component]).values()))}
 
 
 def test_a_component_is_timed_in_the_runner_of_a_request(load_script, monkeypatch):

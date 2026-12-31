@@ -31,7 +31,7 @@ from utils.mpk_utils import merge_mpks
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = MODEL_DIR.name
-# Each part takes one CPU and up to 9 GB. Lower this on a machine with less than 110 GB.
+# A part takes one CPU and up to 9 GB, the action expert 28 GB. Lower this on a machine with less than 100 GB.
 PARALLEL_PARTS = 12
 
 

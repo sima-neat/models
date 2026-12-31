@@ -4,9 +4,9 @@
 
 ## Overview
 
-GR00T N1.6 RoboCasa controls a robot arm from camera images and a written task, such as "open the right drawer". It suits research on household manipulation, such as picking, placing and operating appliances in RoboCasa's simulated kitchens.
+GR00T N1.6 RoboCasa controls a robot arm from camera images and a written task, such as "open the right drawer". It suits research on household manipulation in RoboCasa's simulated kitchens.
 
-Each request returns the next 16 actions for the gripper and the mobile base. Send new images and the new robot state to continue the task. The model fits RoboCasa's Panda arm with three cameras. Other robots, camera positions or action formats need their own fine-tuning.
+Each request returns the next 16 actions for the gripper and the mobile base. Send new images and the new robot state to continue. The model fits RoboCasa's Panda arm with three cameras. Other robots, camera positions or action formats need their own fine-tuning.
 
 ## Inputs
 
@@ -30,16 +30,17 @@ Preprocessing:
 
 1. Run `vision` on each image.
 2. Run `llm` on `text_embeddings`, the three `image_tokens` and `text_mask`.
-3. Run `action_expert` four times on `state`, `noisy_actions`, the step's `step_modulation`, `text_context`, `text_mask` and `image_context`. Add `velocity / 4` to `noisy_actions` after each run.
+3. Run `action_expert` four times on `state`, `noisy_actions`, the step's `step_modulation`, the first `llm` output, `text_mask` and the other seven. Add `velocity / 4` to `noisy_actions` after each run.
 
-Pass the tensors in these orders. Each component can read the BF16 outputs of the one before it where they are, without a conversion or a copy.
+Pass the tensors in these orders. Each component can read the BF16 outputs of the one before it without a copy.
 
 ## Outputs
 
 | Output | Size | Holds |
 | --- | --- | --- |
 | `image_tokens` | 1×81×2048 | One image |
-| `image_context`, `text_context` | 1×243×2048, 1×112×2048 | What the actions depend on |
+| `text_keys_values_0` to `_24` | 1×128×112×48 | Four `llm` outputs: attention keys and values |
+| `image_keys_values_2` to `_26` | 1×128×243×48 | The four others, after each text output |
 | `velocity` | 1×50×128 | The change of the actions |
 
 Postprocessing:

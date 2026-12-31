@@ -14,7 +14,16 @@ from typing import Any
 import numpy as np
 from model_registry.model import conversion_outputs
 from model_utils.convert import fetch_source, parse_arguments
-from surgery import LLM, TOKENIZER, load_tokenizer, load_weights, marker_tokens, prepare_model, step_modulation
+from surgery import (
+    EXPERT_WEIGHTS,
+    LLM,
+    TOKENIZER,
+    load_tokenizer,
+    load_weights,
+    marker_tokens,
+    prepare_model,
+    step_modulation,
+)
 from utils.convert_helpers import UPSTREAM_MODULES, run_graphs, run_upstream, synthetic_request
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
@@ -53,7 +62,7 @@ def convert(source: Path, output_dir: Path) -> None:
         difference = compare_outputs(weights, source, directory)
 
         output_dir.mkdir()
-        for name in conversion_outputs(MODEL_DIR):
+        for name in (*conversion_outputs(MODEL_DIR), EXPERT_WEIGHTS):
             shutil.move(directory / name, output_dir / name)
     print(
         f"Check against upstream's networks passed with seeds {SEEDS.start}-{SEEDS.stop - 1}, "
@@ -85,7 +94,7 @@ def write_policy_files(weights: dict[str, Any], source: Path, directory: Path) -
 
 
 def compare_outputs(weights: dict[str, Any], source: Path, directory: Path) -> float:
-    """Compare the context and the actions of seeded requests and return the largest relative difference."""
+    """Compare the keys, the values and the actions of seeded requests and return the largest relative difference."""
     vocabulary = len(weights[f"{LLM}embed_tokens.weight"])
     requests = [synthetic_request(seed, size, vocabulary) for seed, size in zip(SEEDS, PROMPT_TOKENS, strict=True)]
     references = run_upstream(weights, marker_tokens(source), source.parent, requests)

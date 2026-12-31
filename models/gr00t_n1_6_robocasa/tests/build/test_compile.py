@@ -39,6 +39,7 @@ def test_the_policy_and_the_graphs_agree_on_their_sizes(load_script):
 def compile_with(load_script, model_dir, tmp_path, monkeypatch):
     """Runs compile_model() with a compiler that writes the graph's name, except for the graphs in failing."""
     compile_script, surgery = load_script("compile"), load_script("surgery")
+    channels_last = load_script("utils.compile_helpers").channels_last
     converted = {name: tmp_path / name for name in conversion_outputs(model_dir)}
     for path in converted.values():
         path.write_text(path.name)
@@ -55,11 +56,9 @@ def compile_with(load_script, model_dir, tmp_path, monkeypatch):
         layers = surgery.PARTS[component]
         assert [part.read_text() for part in parts] == [surgery.graph_name(component, part) for part in layers]
         assert list(parts.values()) == [list(surgery.part_interface(component, part)[1]) for part in layers]
-        image = {"image": [1, surgery.IMAGE_SIZE, surgery.IMAGE_SIZE, 3]}
-        expected = image if component == "vision" else surgery.INPUTS[component]
         # inference.py passes the tensors by position.
-        assert list(inputs.items()) == list(expected.items())
-        assert list(outputs.items()) == list(surgery.OUTPUTS[component].items())
+        assert list(inputs.items()) == list(channels_last(surgery.INPUTS[component]).items())
+        assert list(outputs.items()) == list(channels_last(surgery.OUTPUTS[component]).items())
         destination.write_text(component)
 
     def run(failing: tuple[str, ...] = ()):
@@ -78,6 +77,16 @@ def test_the_parts_of_each_component_join_in_run_order(compile_with, load_script
     joined = {item["component_id"]: (build / item["mpk_path"]).read_text() for item in outputs}
     assert joined == {component: component for component in load_script("surgery").COMPONENTS}
     assert (build / "policy" / "normalization.npz").read_text() == "normalization.npz"
+
+
+def test_shapes_move_the_channels_of_images_keys_and_values_last(load_script):
+    channels_last = load_script("utils.compile_helpers").channels_last
+
+    assert channels_last({"image": [1, 3, 252, 252], "keys_values": [1, 48, 128, 112], "state": [1, 1, 128]}) == {
+        "image": [1, 252, 252, 3],
+        "keys_values": [1, 128, 112, 48],
+        "state": [1, 1, 128],
+    }
 
 
 def test_a_part_that_does_not_compile_is_named_and_leaves_no_package(compile_with, tmp_path):

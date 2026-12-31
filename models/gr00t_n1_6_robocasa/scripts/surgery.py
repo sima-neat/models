@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+import tempfile
+from collections.abc import Callable, Sequence
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from model_registry.dependencies import onnx_opset_version
 from model_utils.onnx_graph import fold_constants, validate_export
+from utils.surgery_helpers import save_export
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -33,7 +35,7 @@ VISION_WIDTH, VISION_HEADS, VISION_HEAD_DIM = 1152, 16, 72
 # The MLA splits heads much faster when their channels are a multiple of 16, so each head gets 8 channels of zeros.
 PADDED_HEAD_DIM = 80
 LLM_WIDTH, LLM_HEADS, KEY_VALUE_HEADS, HEAD_DIM = 2048, 16, 8, 128
-EXPERT_WIDTH, EXPERT_HEADS = 1536, 32
+EXPERT_WIDTH, EXPERT_HEADS, EXPERT_HEAD_DIM = 1536, 32, 48
 VISION_LAYERS, LLM_LAYERS, EXPERT_LAYERS = 27, 16, 32
 ROTARY_BASE = 1_000_000
 # Added to the attention scores of tokens a query must not read. BF16 rounds float32's minimum to minus infinity.
@@ -45,9 +47,18 @@ EMBODIMENT = 13
 
 IMAGE_TOKENS_SHAPE = [1, IMAGE_TOKENS, LLM_WIDTH]
 TEXT_MASK = {"text_mask": [1, 1, PADDED_TEXT_TOKENS]}
-IMAGE_CONTEXT = {"image_context": [1, CAMERAS * IMAGE_TOKENS, LLM_WIDTH]}
-TEXT_CONTEXT = {"text_context": [1, PADDED_TEXT_TOKENS, LLM_WIDTH]}
 VELOCITY_SHAPE = [1, ACTION_HORIZON, PADDED_VALUES]
+# Layers 0, 4, 8, ... of the action expert attend to the text and layers 2, 6, 10, ... to the images. The LLM returns
+# their keys and values, because no denoising step changes them. One tensor holds those of two layers.
+KEY_VALUE_LAYERS = {
+    f"{'image' if layer % 4 else 'text'}_keys_values_{layer}": (layer, layer + 4)
+    for layer in range(EXPERT_LAYERS)
+    if layer % 8 in (0, 2)
+}
+KEYS_VALUES = {
+    name: [1, EXPERT_HEAD_DIM, 4 * EXPERT_HEADS, PADDED_TEXT_TOKENS if "text" in name else CAMERAS * IMAGE_TOKENS]
+    for name in KEY_VALUE_LAYERS
+}
 # Each component's inputs and outputs, in order. The MLA reads the inputs in the order in which the layers first use
 # them, and inference.py passes them by position, so both use this order.
 INPUTS = {
@@ -61,35 +72,31 @@ INPUTS = {
         "state": [1, 1, PADDED_VALUES],
         "noisy_actions": VELOCITY_SHAPE,
         "step_modulation": [1, MODULATIONS, EXPERT_WIDTH],
-        **TEXT_CONTEXT,
+        # Layer 0 reads the mask right after its keys and values.
+        "text_keys_values_0": KEYS_VALUES["text_keys_values_0"],
         **TEXT_MASK,
-        **IMAGE_CONTEXT,
+        **KEYS_VALUES,
     },
 }
 OUTPUTS = {
     "vision": {"image_tokens": IMAGE_TOKENS_SHAPE},
-    "llm": IMAGE_CONTEXT | TEXT_CONTEXT,
+    "llm": KEYS_VALUES,
     "action_expert": {"velocity": VELOCITY_SHAPE},
 }
 COMPONENTS = tuple(INPUTS)
-# The layers of each part. One program with all layers of a component would take hours to compile.
+# The layers of each part. All layers of vision or of the LLM in one part would take hours to compile. The action expert
+# is one part, because Neat gives a package's inputs to the first part only.
 PARTS = {
     "vision": (range(0, 7), range(7, 14), range(14, 21), range(21, VISION_LAYERS)),
     "llm": (range(0, 4), range(4, 8), range(8, 12), range(12, LLM_LAYERS)),
-    "action_expert": (range(0, 8), range(8, 16), range(16, 24), range(24, EXPERT_LAYERS)),
+    "action_expert": (range(EXPERT_LAYERS),),
 }
-# What a part computes for the next one, and the package inputs that every part of a component reads. Neat gives those
-# to the first part only, so it returns them for the later parts, as rows after its hidden tokens.
-HIDDEN_SHAPES = {
-    "vision": [1, PATCHES, VISION_WIDTH],
-    "llm": [1, TOKENS, LLM_WIDTH],
-    "action_expert": [1, 1 + ACTION_HORIZON, EXPERT_WIDTH],
-}
-SHARED_INPUTS = {
-    "vision": (),
-    "llm": ("text_mask",),
-    "action_expert": ("step_modulation", "text_context", "text_mask", "image_context"),
-}
+# What a part computes for the next one. Every part of the LLM reads the text mask, so the first one also returns it, as
+# a row after its hidden tokens.
+HIDDEN_SHAPES = {"vision": [1, PATCHES, VISION_WIDTH], "llm": [1, TOKENS, LLM_WIDTH]}
+JOINED_ROWS = {"joined_rows": [1, TOKENS + 1, LLM_WIDTH]}
+# An ONNX file holds at most 2 GB, so the action expert keeps its weights in a file beside its graph.
+EXPERT_WEIGHTS = "action_expert_0.onnx.ext"
 
 # The backbone's folder in NVIDIA's repository, which holds the tokenizer.
 TOKENIZER = "Eagle-Block2A-2B-v2"
@@ -107,51 +114,60 @@ def graph_name(component: str, layers: range) -> str:
 def part_interface(component: str, layers: range) -> tuple[dict[str, list[int]], dict[str, list[int]]]:
     """The inputs and outputs of the graph with these layers of a component."""
     first, last = PARTS[component][0], PARTS[component][-1]
-    shapes = joined_shapes(component)
-    joined = {"joined_rows": [1, sum(rows for _, rows, _ in shapes), LLM_WIDTH]} if len(shapes) > 1 else {}
 
     def handover(layer: int) -> dict[str, list[int]]:
-        return joined if joined and layer == first.stop else {f"hidden_{layer}": HIDDEN_SHAPES[component]}
+        if component == "llm" and layer == first.stop:
+            return JOINED_ROWS
+        return {f"hidden_{layer}": HIDDEN_SHAPES[component]}
 
-    inputs = INPUTS[component] if layers == first else joined | handover(layers.start)
+    shared = JOINED_ROWS if component == "llm" else {}
+    inputs = INPUTS[component] if layers == first else shared | handover(layers.start)
     outputs = OUTPUTS[component] if layers == last else handover(layers.stop)
     return inputs, outputs
 
 
-def joined_shapes(component: str) -> list[list[int]]:
-    """The tensors in the rows that the first part returns."""
-    return [HIDDEN_SHAPES[component], *(INPUTS[component][name] for name in SHARED_INPUTS[component])]
-
-
 def prepare_model(source: Path, output_dir: Path) -> list[Path]:
     """Export every part of the original checkpoint, in the order the packages run them."""
-    import torch
-
     weights = load_weights(source)
-    networks = {
-        "vision": vision,
-        "llm": partial(llm, marker_tokens=marker_tokens(source)),
-        "action_expert": action_expert,
-    }
+    networks = {"vision": vision, "llm": partial(llm, marker_tokens=marker_tokens(source))}
     graphs = []
-    for component, parts in PARTS.items():
-        for layers in parts:
-            inputs, outputs = part_interface(component, layers)
+    for component, network in networks.items():
+        for layers in PARTS[component]:
             path = output_dir / graph_name(component, layers)
-            with torch.no_grad():
-                torch.onnx.export(
-                    _network(networks[component], weights, layers),
-                    tuple(torch.zeros(shape) for shape in inputs.values()),
-                    str(path),
-                    input_names=list(inputs),
-                    output_names=list(outputs),
-                    opset_version=onnx_opset_version(),
-                    dynamo=False,
-                )
+            inputs, outputs = part_interface(component, layers)
+            export_network(partial(network, weights, layers), inputs, outputs, path)
             fold_constants(path)
             validate_export(path, inputs, outputs, forbidden_ops=("Shape", "Constant", "Expand"))
             graphs.append(path)
-    return graphs
+
+    path = output_dir / graph_name("action_expert", *PARTS["action_expert"])
+    # Above 2 GB torch writes each weight to its own file beside the graph, so it gets a directory of its own.
+    with tempfile.TemporaryDirectory(dir=output_dir) as temporary:
+        exported = Path(temporary) / path.name
+        export_network(partial(action_expert, weights), INPUTS["action_expert"], OUTPUTS["action_expert"], exported)
+        save_export(exported, path, EXPERT_WEIGHTS)
+    return [*graphs, path]
+
+
+def export_network(
+    function: Callable[..., Any], inputs: dict[str, list[int]], outputs: dict[str, list[int]], path: Path
+) -> None:
+    import torch
+
+    class Network(torch.nn.Module):
+        def forward(self, *tensors: Tensor) -> Any:
+            return function(*tensors)
+
+    with torch.no_grad():
+        torch.onnx.export(
+            Network().eval(),
+            tuple(torch.zeros(shape) for shape in inputs.values()),
+            str(path),
+            input_names=list(inputs),
+            output_names=list(outputs),
+            opset_version=onnx_opset_version(),
+            dynamo=False,
+        )
 
 
 def load_weights(source: Path) -> dict[str, Tensor]:
@@ -172,16 +188,6 @@ def load_tokenizer(source: Path) -> Any:
 def marker_tokens(source: Path) -> list[list[int]]:
     tokenizer = load_tokenizer(source)
     return [tokenizer.encode(marker, add_special_tokens=False).ids for marker in MARKERS]
-
-
-def _network(function: Any, weights: dict[str, Tensor], layers: range) -> Any:
-    import torch
-
-    class Network(torch.nn.Module):
-        def forward(self, *tensors: Tensor) -> Any:
-            return function(weights, layers, *tensors)
-
-    return Network().eval()
 
 
 # Each network below takes and returns [1, tokens, channels] tensors and works on [1, channels, 1, tokens], so every
@@ -265,8 +271,8 @@ def projector(weights: dict[str, Tensor], hidden: Tensor) -> Tensor:
 
 def llm(
     weights: dict[str, Tensor], layers: range, *inputs: Tensor, marker_tokens: list[list[int]]
-) -> Tensor | tuple[Tensor, Tensor]:
-    """The first 16 layers of Qwen3, split into what the action expert reads: image tokens and all other tokens."""
+) -> Tensor | tuple[Tensor, ...]:
+    """The first 16 layers of Qwen3, then the keys and values that the action expert reads."""
     import torch
 
     if layers.start == 0:
@@ -278,7 +284,7 @@ def llm(
             rows += [before, image]
         hidden = torch.cat([*rows, end], dim=3)
     else:
-        hidden, text_mask = split_rows("llm", *inputs)
+        hidden, text_mask = split_rows(*inputs)
 
     # Every token reads itself and earlier tokens, except the padding in front of the prompt.
     padding = torch.cat(
@@ -313,44 +319,51 @@ def llm(
     for tokens in marker_tokens[1:]:
         lengths += [IMAGE_TOKENS, len(tokens)]
     text_and_images = hidden.split(lengths, dim=3)
-    return tuple(channels_last(torch.cat(rows, dim=3)) for rows in (text_and_images[1::2], text_and_images[::2]))
+    images, text = (torch.cat(rows, dim=3) for rows in (text_and_images[1::2], text_and_images[::2]))
+    return tuple(
+        keys_values(weights, pair, text if "text" in name else images) for name, pair in KEY_VALUE_LAYERS.items()
+    )
 
 
-def action_expert(weights: dict[str, Tensor], layers: range, *inputs: Tensor) -> Tensor:
+def keys_values(weights: dict[str, Tensor], layers: tuple[int, ...], context: Tensor) -> Tensor:
+    """Each of these action expert layers' key heads and value heads, [1, head_dim, heads, tokens] in total."""
+    import torch
+
+    heads = []
+    for index in layers:
+        layer = Layer(weights, f"{EXPERT}transformer_blocks.{index}.")
+        # One convolution per layer takes less MLA time than one per projection or one for both layers.
+        heads += [split_heads(rows, EXPERT_HEAD_DIM) for rows in layer.linears(["attn1.to_k", "attn1.to_v"], context)]
+    return torch.cat(heads, dim=2)
+
+
+def action_expert(weights: dict[str, Tensor], *inputs: Tensor) -> Tensor:
     """One denoising step. Odd layers attend to the state and actions, even ones to the text or the images in turn."""
     import torch
 
-    if layers.start == 0:
-        state, noisy_actions, *shared = map(channels_first, inputs)
-    else:
-        hidden, *shared = split_rows("action_expert", *inputs)
-    step_modulation, text_context, text_mask, image_context = shared
-    modulation = step_modulation.split(1, dim=3)
-    if layers.start == 0:
-        hidden = torch.cat(
-            [encode_state(weights, state), encode_actions(weights, noisy_actions, modulation[-1])], dim=3
-        )
-    text, images = (text_context, text_mask), (image_context, None)
+    tensors = dict(zip(INPUTS["action_expert"], inputs, strict=True))
+    modulation = channels_first(tensors["step_modulation"]).split(1, dim=3)
+    text_mask = channels_first(tensors["text_mask"])
+    context = {}
+    for name, (first, second) in KEY_VALUE_LAYERS.items():
+        heads = tensors[name].split(EXPERT_HEADS, dim=2)
+        context |= {first: heads[:2], second: heads[2:]}
 
-    head_dim = EXPERT_WIDTH // EXPERT_HEADS
-    for index in layers:
+    state = encode_state(weights, channels_first(tensors["state"]))
+    actions = encode_actions(weights, channels_first(tensors["noisy_actions"]), modulation[-1])
+    hidden = torch.cat([state, actions], dim=3)
+    for index in range(EXPERT_LAYERS):
         layer = Layer(weights, f"{EXPERT}transformer_blocks.{index}.")
         normalized = modulate(layer_norm(hidden, 1e-5), modulation, index)
-        query = layer.linear("attn1.to_q", normalized, head_dim**-0.5)
-        if index % 2:
-            # With so few tokens, one convolution each takes less MLA time than a joined one.
-            key, value = (layer.linear(f"attn1.to_{name}", normalized) for name in "kv")
-            mask = None
+        query = split_heads(layer.linear("attn1.to_q", normalized, EXPERT_HEAD_DIM**-0.5), EXPERT_HEAD_DIM)
+        if index in context:
+            key, value = context[index]
         else:
-            context, mask = text if index % 4 == 0 else images
-            key, value = layer.linears(["attn1.to_k", "attn1.to_v"], context)
-        attended = attention(*(split_heads(tensor, head_dim) for tensor in (query, key, value)), mask)
+            # With so few tokens, one convolution each takes less MLA time than a joined one.
+            key, value = (split_heads(layer.linear(f"attn1.to_{name}", normalized), EXPERT_HEAD_DIM) for name in "kv")
+        attended = attention(query, key, value, None if index % 4 else text_mask)
         hidden = hidden + layer.linear_over_heads("attn1.to_out.0", attended)
         hidden = hidden + layer.linear("ff.net.2", tanh_gelu(layer.linear("ff.net.0.proj", layer_norm(hidden, 1e-5))))
-    if layers.start == 0:
-        return join_rows(hidden, *shared)
-    if layers.stop < EXPERT_LAYERS:
-        return channels_last(hidden)
 
     # Only the actions have a velocity.
     hidden = modulate(layer_norm(hidden[:, :, :, 1:], 1e-6), modulation, EXPERT_LAYERS)
@@ -440,7 +453,9 @@ class Layer:
         """A linear layer of [1, head_dim, heads, tokens]. One convolution over all heads saves joining them first."""
         from torch.nn import functional as F
 
-        weight = self[name + ".weight"].unflatten(1, (heads.shape[2], heads.shape[1])).transpose(1, 2)
+        # Integers, because the export would otherwise trace the sizes and reshape the weight in every run.
+        _, head_dim, count, _ = map(int, heads.shape)
+        weight = self[name + ".weight"].unflatten(1, (count, head_dim)).transpose(1, 2)
         return F.conv2d(heads, weight.unsqueeze(3), self.weights.get(f"{self.prefix}{name}.bias"))
 
 
@@ -459,24 +474,19 @@ def channels_last(hidden: Tensor) -> Tensor:
     return hidden.squeeze(2).transpose(1, 2)
 
 
-def join_rows(*tensors: Tensor) -> Tensor:
-    """Tensors of [1, channels, 1, rows] as one [1, rows, LLM_WIDTH] tensor, with zeros for the missing channels."""
+def join_rows(hidden: Tensor, text_mask: Tensor) -> Tensor:
+    """Both as one [1, TOKENS + 1, LLM_WIDTH] tensor, with zeros for the mask's missing channels."""
     import torch
 
-    def padded(tensor: Tensor) -> Tensor:
-        missing = LLM_WIDTH - tensor.shape[1]
-        return torch.cat([tensor, torch.zeros(1, missing, 1, tensor.shape[3])], dim=1) if missing else tensor
-
-    return channels_last(torch.cat([padded(tensor) for tensor in tensors], dim=3))
+    mask_row = torch.cat([text_mask, torch.zeros(1, LLM_WIDTH - PADDED_TEXT_TOKENS, 1, 1)], dim=1)
+    return channels_last(torch.cat([hidden, mask_row], dim=3))
 
 
-def split_rows(component: str, joined: Tensor, hidden: Tensor | None = None) -> list[Tensor]:
-    """The hidden tokens and the package inputs that a later part reads. The second part finds both in the rows of the
-    first, the parts after it get newer hidden tokens."""
-    shapes = joined_shapes(component)
-    parts = channels_first(joined).split([rows for _, rows, _ in shapes], dim=3)
-    first_hidden, *shared = (part[:, :channels] for part, (*_, channels) in zip(parts, shapes, strict=True))
-    return [first_hidden if hidden is None else channels_first(hidden), *shared]
+def split_rows(joined: Tensor, hidden: Tensor | None = None) -> tuple[Tensor, Tensor]:
+    """The hidden tokens and the text mask that a later part of the LLM reads. The second part finds both in the rows of
+    the first, the parts after it get newer hidden tokens."""
+    first_hidden, mask_row = channels_first(joined).split([TOKENS, 1], dim=3)
+    return first_hidden if hidden is None else channels_first(hidden), mask_row[:, :PADDED_TEXT_TOKENS]
 
 
 def split_heads(hidden: Tensor, head_dim: int) -> Tensor:

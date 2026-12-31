@@ -16,6 +16,7 @@ from surgery import (
     DENOISING_STEPS,
     EMBODIMENT,
     EXPERT,
+    EXPERT_HEAD_DIM,
     EXPERT_HEADS,
     EXPERT_LAYERS,
     EXPERT_WIDTH,
@@ -23,13 +24,13 @@ from surgery import (
     IMAGE_SIZE,
     IMAGE_TOKENS,
     KEY_VALUE_HEADS,
+    KEY_VALUE_LAYERS,
     LLM,
     LLM_HEADS,
     LLM_LAYERS,
     LLM_WIDTH,
     MASK_VALUE,
     MERGE,
-    OUTPUTS,
     PADDED_PROMPT_TOKENS,
     PADDED_TEXT_TOKENS,
     PADDED_VALUES,
@@ -65,7 +66,7 @@ def synthetic_request(seed: int, prompt_tokens: int, vocabulary: int) -> dict[st
 
 
 def run_graphs(directory: Path, request: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
-    """The context without its padding, and the actions."""
+    """The keys and values without the prompt's padding, and the actions."""
     embeddings = np.load(directory / "token_embeddings.npy", mmap_mode="r")
     padding = PADDED_PROMPT_TOKENS - len(request["prompt"])
     tensors = {
@@ -85,11 +86,8 @@ def run_graphs(directory: Path, request: dict[str, np.ndarray]) -> dict[str, np.
         tensors["step_modulation"] = modulation
         run_component(directory, "action_expert", [tensors])
         tensors["noisy_actions"] = tensors["noisy_actions"] + tensors["velocity"] / DENOISING_STEPS
-    return {
-        "image_context": tensors["image_context"],
-        "text_context": tensors["text_context"][:, padding:],
-        "actions": tensors["noisy_actions"],
-    }
+    keys_values = {name: tensors[name][..., padding if "text" in name else 0 :] for name in KEY_VALUE_LAYERS}
+    return keys_values | {"actions": tensors["noisy_actions"]}
 
 
 def run_component(directory: Path, component: str, feeds: list[dict[str, np.ndarray]]) -> None:
@@ -113,11 +111,10 @@ def run_upstream(
     with torch.inference_mode():
         contexts = [upstream_context(weights, marker_tokens, request) for request in requests]
         actions = upstream_actions(weights, source_dir, requests, contexts)
-    return [
-        {name: context[:, chosen].numpy() for name, chosen in zip(OUTPUTS["llm"], (is_image, ~is_image), strict=True)}
-        | {"actions": action.numpy()}
-        for (context, is_image), action in zip(contexts, actions, strict=True)
-    ]
+        return [
+            upstream_keys_values(weights, *context) | {"actions": action.numpy()}
+            for context, action in zip(contexts, actions, strict=True)
+        ]
 
 
 def upstream_context(
@@ -181,6 +178,21 @@ def upstream_context(
     return F.layer_norm(context, (LLM_WIDTH,), norm["weight"], norm["bias"]), is_image
 
 
+def upstream_keys_values(weights: dict[str, Tensor], context: Tensor, is_image: Tensor) -> dict[str, np.ndarray]:
+    """What the action expert's cross-attention computes from the context, laid out as the LLM's graph returns it."""
+    import torch
+    from torch.nn import functional as F
+
+    keys_values = {}
+    for name, layers in KEY_VALUE_LAYERS.items():
+        tokens = context[:, ~is_image if "text" in name else is_image]
+        projections = [f"{EXPERT}transformer_blocks.{index}.attn1.to_{kind}" for index in layers for kind in "kv"]
+        rows = [F.linear(tokens, weights[f"{path}.weight"], weights[f"{path}.bias"]) for path in projections]
+        heads = torch.cat(rows, dim=2).unflatten(2, (-1, EXPERT_HEAD_DIM))
+        keys_values[name] = heads.permute(0, 3, 2, 1).numpy()
+    return keys_values
+
+
 def upstream_actions(
     weights: dict[str, Tensor],
     source_dir: Path,
@@ -195,7 +207,7 @@ def upstream_actions(
     expert = with_weights(
         dit.AlternateVLDiT(
             num_attention_heads=EXPERT_HEADS,
-            attention_head_dim=EXPERT_WIDTH // EXPERT_HEADS,
+            attention_head_dim=EXPERT_HEAD_DIM,
             output_dim=hidden,
             num_layers=EXPERT_LAYERS,
             positional_embeddings=None,

@@ -106,8 +106,8 @@ class Gr00t_N1_6_Robocasa:
         text_embeddings, text_mask = self.text_tensors(instruction)
         image_tokens = [self.pull("vision")[0] for _ in self.CAMERAS]
 
-        image_context, text_context = self.run("llm", [text_embeddings, *image_tokens, text_mask])
-        return [normalized_state, text_context, text_mask, image_context]
+        first_keys_values, *keys_values = self.run("llm", [text_embeddings, *image_tokens, text_mask])
+        return [normalized_state, first_keys_values, text_mask, *keys_values]
 
     def denoise_actions(self, noise: np.ndarray, prefix: list[Any]) -> np.ndarray:
         """Walk from noise to actions in robot units. Each step needs the actions of the step before it."""

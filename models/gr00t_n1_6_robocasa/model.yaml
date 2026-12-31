@@ -20,7 +20,7 @@ upstream:
   paper_url: https://arxiv.org/abs/2503.14734
 
 conversion:
-  # Neat loads one MPK per component. Each component compiles in parts, which its MPK runs in order.
+  # Neat loads one MPK per component. Vision and the LLM compile in four parts each, which their MPK runs in order.
   outputs:
   - vision_0.onnx
   - vision_1.onnx
@@ -31,9 +31,6 @@ conversion:
   - llm_2.onnx
   - llm_3.onnx
   - action_expert_0.onnx
-  - action_expert_1.onnx
-  - action_expert_2.onnx
-  - action_expert_3.onnx
   - tokenizer.json
   - token_embeddings.npy
   - normalization.npz

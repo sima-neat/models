@@ -14,7 +14,8 @@ POLICY_FILES = ("tokenizer.json", "token_embeddings.npy", "normalization.npz", "
 
 
 def channels_last(shapes: Mapping[str, Sequence[int]]) -> dict[str, list[int]]:
-    """The shapes the compiled MPK states: an image moves from [1, 3, height, width] to [1, height, width, 3]."""
+    """The shapes the compiled MPK states. An image moves from [1, 3, height, width] to [1, height, width, 3], keys and
+    values move from [1, head_dim, heads, tokens] to [1, heads, tokens, head_dim]."""
     return {
         name: [shape[i] for i in (0, 2, 3, 1)] if len(shape) == 4 else list(shape) for name, shape in shapes.items()
     }

@@ -369,6 +369,7 @@ Choose a rewrite by the computation it preserves.
   elsewhere, one token per call, such as a speech recognizer with a CPU decoder. Each
   decoder layer projects the same encoder output to cross-attention keys and values,
   optionally through a shared linear bridge and a per-head key norm.
+  A denoiser that runs several steps per request on the same context matches too.
 - **Rewrite:** End the compiled encoder with every layer's keys and values, concatenated
   on the channel axis, and give the decoder step that tensor as an input. Fold a
   bias-free bridge into each key and value weight with `constant-affine-fold`, and keep
@@ -382,6 +383,10 @@ Choose a rewrite by the computation it preserves.
   layer's keys followed by its values (4 layers × 2 projections × 1024).
   Only the audio projections are shared across tokens. The query still
   depends on the token being decoded.
+- **Measured:** GR00T N1.6's action expert runs four steps with 16 cross-attention layers. On a
+  DevKit with the MLA at 1 GHz, moving their keys and values into the LLM adds 3.1 ms of MLA time
+  once and saves 3.8 ms in every step. A request falls from 245.7 to 231.5 ms, and no action
+  changes. [How many layers share a tensor](#stacked-key-value-interface) depends on the model.
 
 ## `stacked-key-value-interface`
 
