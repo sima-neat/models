@@ -109,9 +109,10 @@ class Gr00t_N1_7_LiberoObject:
             self.push("vision", [frame])
         normalized_state = self.state_tensor(state)
         text_embeddings, text_mask = self.text_tensors(instruction)
-        image_context, text_context = self.run("llm", self.llm_inputs(text_embeddings, text_mask))
+        # The keys and values that the action expert's cross-attention reads.
+        first, *others = self.run("llm", self.llm_inputs(text_embeddings, text_mask))
 
-        return [normalized_state, text_context, text_mask, image_context]
+        return [normalized_state, first, text_mask, *others]
 
     def llm_inputs(self, text_embeddings: Any, text_mask: Any) -> list[Any]:
         """The text with each camera's image tokens and Qwen's "deepstack" features of vision layers 5, 11 and 17."""

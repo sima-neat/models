@@ -7,4 +7,4 @@ performance:
   expected:
     w8a16:
       # Measured on a local DevKit with Neat 0.6.2. Replace it with the first published result.
-      throughput_fps: 5.81
+      throughput_fps: 6.55

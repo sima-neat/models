@@ -28,8 +28,8 @@ Preprocessing:
 Pass a component its inputs in this order.
 
 1. Run `vision` on each image. It returns image tokens and the features of three layers, each 64 rows of 2,048 values.
-2. Run `llm` on both images' tokens, text, both images' features layer by layer, and mask. It returns 128 image rows and 80 text rows.
-3. Start with the noise as actions. Four times, run `action_expert` on state, actions, the next entry of `step_modulation.npy`, text rows, mask and image rows, and add a quarter of its velocity to the actions.
+2. Run `llm` on both images' tokens, text, both images' features layer by layer, and mask. It returns eight tensors for `action_expert`.
+3. Start with the noise as actions. Four times, run `action_expert` on state, actions, the next entry of `step_modulation.npy`, the first `llm` output, mask, then the other outputs, and add a quarter of its velocity to the actions.
 
 ## Outputs
 

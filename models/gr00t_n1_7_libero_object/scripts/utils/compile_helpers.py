@@ -11,7 +11,7 @@ from model_registry.fetch import sha256_file
 
 
 def channels_last(shapes: Mapping[str, Sequence[int]]) -> dict[str, list[int]]:
-    """The shapes the compiled MPK states: an image moves from [1, 3, height, width] to [1, height, width, 3]."""
+    """The shapes the compiled MPK states, which moves the channels of a 4D tensor from its second axis to its last."""
     return {
         name: [shape[i] for i in (0, 2, 3, 1)] if len(shape) == 4 else list(shape) for name, shape in shapes.items()
     }

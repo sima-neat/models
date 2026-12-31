@@ -60,19 +60,19 @@ def synthetic_request(image_size: int, instruction: str) -> Request:
 
 
 def component_inputs(policy: Gr00t_N1_7_LiberoObject, request: Request) -> dict[str, list[pyneat.Tensor]]:
-    """What each component reads in one request, in copies, so that every runner keeps all its output buffers."""
+    """What each component reads in one request.
 
-    def copies(tensors: list[pyneat.Tensor]) -> list[pyneat.Tensor]:
-        return [policy.tensor(policy.array(tensor)) for tensor in tensors]
-
+    The LLM reads copies, so that vision's runner keeps all its output buffers. The action expert reads the LLM's own
+    outputs, because they share one buffer and Neat refuses inputs in more than 16.
+    """
     frames = list(policy.frame_tensors(request.images))
     text_embeddings, text_mask = policy.text_tensors(request.instruction)
     for frame in frames:
         policy.push("vision", [frame])
-    llm = copies(policy.llm_inputs(text_embeddings, text_mask))
-    image_context, text_context = copies(policy.run("llm", llm))
+    llm = [policy.tensor(policy.array(tensor)) for tensor in policy.llm_inputs(text_embeddings, text_mask)]
+    first, *others = policy.run("llm", llm)
     state, noisy_actions = policy.state_tensor(request.state), policy.tensor(request.noise[None])
-    action_expert = [state, noisy_actions, policy.step_modulation[0], text_context, text_mask, image_context]
+    action_expert = [state, noisy_actions, policy.step_modulation[0], first, text_mask, *others]
     return {"vision": frames[:1], "llm": llm, "action_expert": action_expert}
 
 

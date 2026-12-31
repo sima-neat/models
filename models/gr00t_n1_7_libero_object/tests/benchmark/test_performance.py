@@ -26,11 +26,9 @@ def test_performance_meets_its_expected_values(performance, model_dir, build_pro
 
 def test_performance_times_a_whole_request_and_each_component(performance):
     assert set(performance["components"]) == {"vision", "llm", "action_expert"}
-    for name, component in performance["components"].items():
+    for component in performance["components"].values():
         assert component["mla_stage_stats"]["stages"]
-        # The compiler writes one cycle count of the action expert in a form that Neat cannot read.
-        if name != "action_expert":
-            assert component["mla_layer_stats"]["status"] == "ok"
+        assert component["mla_layer_stats"]["status"] == "ok"
     assert "Not timed:" in performance["workload"]
 
 
@@ -74,7 +72,8 @@ class Runner:
         if self.component == "vision":
             outputs = [np.full((1, 64, 2048), arrays[0].mean() + index) for index in range(4)]
         elif self.component == "llm":
-            outputs = [np.full((1, 128, 2048), 3), np.full((1, 80, 2048), 5)]
+            # The keys and values of text and image blocks in turn.
+            outputs = [np.full((1, 48, 128, 128 if index % 2 else 80), index) for index in range(8)]
         else:
             # Each step moves every action by the time's modulation divided by the number of steps.
             outputs = [np.full((1, 40, 136), arrays[2].mean())]
@@ -205,11 +204,11 @@ def test_infer_passes_each_component_the_tensors_it_reads(load_script, pushed, p
     assert embeddings[0, :used, 0].tolist().count(WORDS["soup"]) == 1
     assert not embeddings[0, used:].any()
 
-    state, noisy_actions, modulation, text_context, text_mask, image_context = next(
+    state, noisy_actions, modulation, first, text_mask, *others = next(
         inputs for component, inputs in pushed if component == "action_expert"
     )
     assert not noisy_actions.any() and noisy_actions.shape == (1, 40, 132) and modulation.shape == (1, 67, 1536)
-    assert (text_context.mean(), image_context.mean()) == (5, 3) and np.array_equal(text_mask, mask)
+    assert [tensor.mean() for tensor in (first, *others)] == list(range(8)) and np.array_equal(text_mask, mask)
     # Values outside the training range are clipped.
     assert state.shape == (1, 1, 8) and state[0, 0, :5].tolist() == [-1, 0, 1, 1, 0]
     # Four steps add (0.1 + 0.2 + 0.3 + 0.4) / 4, and 0.25 is 2.5 on a range of -10 to 10.
@@ -307,6 +306,17 @@ def test_report_times_the_request_and_each_component(load_script, pushed, packag
         runs = [arrays for component, arrays in pushed if component == name and arrays != "closed"]
         expected = tuple(tuple(shape) for shape in surgery.INPUTS[name].values())
         assert {tuple(array.shape for array in arrays) for arrays in runs} == {expected}
+
+
+def test_action_expert_alone_reads_the_llms_own_outputs(load_script, pushed, package, monkeypatch):
+    pytest.importorskip("cv2")
+    benchmark, policy = load_script("performance"), load_script("inference").Gr00t_N1_7_LiberoObject(package)
+    outputs = [Tensor.bf16(np.zeros(1)) for _ in range(8)]
+    monkeypatch.setattr(policy, "run", lambda component, inputs: outputs)
+
+    inputs = benchmark.component_inputs(policy, benchmark.synthetic_request(256, "pick up"))["action_expert"]
+    # They share one buffer. Copies would count as separate ones, and Neat refuses more than 16.
+    assert [tensor for tensor in inputs if tensor in outputs] == outputs
 
 
 def test_failed_request_stops_the_benchmark_before_timing(load_script, pushed, package, tmp_path, monkeypatch):

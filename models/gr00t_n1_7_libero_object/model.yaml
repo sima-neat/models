@@ -23,14 +23,13 @@ upstream:
   revision: 658540327860f93dd2cb9c1ed3e3b10fb792a0eb
 
 conversion:
-  # The graphs surgery.py exports, the LLM and the action expert in parts, then the files the package ships for the CPU.
+  # The graphs surgery.py exports, the LLM in parts, then the files the package ships for the CPU.
   outputs:
   - vision.onnx
   - llm_0.onnx
   - llm_1.onnx
   - llm_2.onnx
-  - action_expert_0.onnx
-  - action_expert_1.onnx
+  - action_expert.onnx
   - tokenizer.json
   - token_embeddings.npy
   - normalization.npz

@@ -5,12 +5,14 @@ from __future__ import annotations
 import functools
 import json
 import math
+import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from model_registry.dependencies import onnx_opset_version
 from model_utils.onnx_graph import fold_constants, validate_export
+from utils import surgery_helpers as graph
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -27,11 +29,13 @@ CAMERAS = ("scene", "wrist")
 TEXT_BEFORE_IMAGES = (4, 2)
 TEXT_TOKENS = 80
 # The LLM's rows: both images, then the padded text. Positions and masks keep the order the prompt has.
-ROWS = len(CAMERAS) * IMAGE_TOKENS + TEXT_TOKENS
+IMAGE_ROWS = len(CAMERAS) * IMAGE_TOKENS
+ROWS = IMAGE_ROWS + TEXT_TOKENS
 
 VISION_LAYERS, LLM_LAYERS, CONTEXT_LAYERS, BLOCKS = 24, 16, 4, 32
 VISION_WIDTH, LLM_WIDTH, EXPERT_WIDTH = 1024, 2048, 1536
 VISION_HEAD_DIM, LLM_HEAD_DIM, CONTEXT_HEAD_DIM, EXPERT_HEAD_DIM = 64, 128, 64, 48
+EXPERT_HEADS = EXPERT_WIDTH // EXPERT_HEAD_DIM
 # The LLM has 16 query heads and 8 key and value heads.
 QUERIES_PER_KEY = 2
 # The LLM adds features of these vision layers to its image rows, one after each of its first layers.
@@ -53,20 +57,28 @@ MODULATION_ROWS = TIME_ROW + 1
 # Added to the attention scores of tokens a query must not read. BF16 rounds float32's minimum to minus infinity.
 MASK_VALUE = -10_000.0
 
-# An ONNX file holds at most 2 GB, so a second part of the LLM and of the action expert starts at this layer and block.
-LLM_CUT, EXPERT_CUT = 8, 16
+# An ONNX file holds at most 2 GB, so a second part of the LLM starts at this layer.
+LLM_CUT = 8
+# The action expert runs in every denoising step and stays whole, so its weights go into this file beside its graph.
+EXPERT_WEIGHTS_FILE = "action_expert.onnx.ext"
 
 IMAGE_TOKENS_SHAPE = [1, IMAGE_TOKENS, LLM_WIDTH]
 VISION_OUTPUTS = {
     "image_tokens": IMAGE_TOKENS_SHAPE,
     **{f"deepstack_{layer}": IMAGE_TOKENS_SHAPE for layer in DEEPSTACK_LAYERS},
 }
-CONTEXT = {
-    "image_context": [1, len(CAMERAS) * IMAGE_TOKENS, LLM_WIDTH],
-    "text_context": [1, TEXT_TOKENS, LLM_WIDTH],
+# Blocks 0, 4, 8, ... of the action expert read the text and blocks 2, 6, 10, ... the images. The LLM returns their keys
+# and values, because no denoising step changes them. One tensor holds those of two blocks.
+KEY_VALUE_BLOCKS = {
+    f"{'image' if block % 4 else 'text'}_keys_values_{block}": (block, block + 4)
+    for block in range(BLOCKS)
+    if block % 8 in (0, 2)
+}
+KEYS_VALUES = {
+    name: [1, EXPERT_HEAD_DIM, 2 * len(blocks) * EXPERT_HEADS, TEXT_TOKENS if name.startswith("text") else IMAGE_ROWS]
+    for name, blocks in KEY_VALUE_BLOCKS.items()
 }
 TEXT_MASK = {"text_mask": [1, 1, TEXT_TOKENS]}
-STEP_MODULATION = {"step_modulation": [1, MODULATION_ROWS, EXPERT_WIDTH]}
 # Each component's inputs, in the order its first ELF reads them, and its outputs.
 INPUTS = {
     "vision": {"image": [1, 3, IMAGE_SIZE, IMAGE_SIZE]},
@@ -79,25 +91,22 @@ INPUTS = {
     "action_expert": {
         "state": [1, 1, STATE_VALUES],
         "noisy_actions": [1, ACTION_HORIZON, PADDED_VALUES],
-        **STEP_MODULATION,
-        "text_context": CONTEXT["text_context"],
+        "step_modulation": [1, MODULATION_ROWS, EXPERT_WIDTH],
+        # Block 0 reads the mask right after its keys and values.
+        "text_keys_values_0": KEYS_VALUES["text_keys_values_0"],
         **TEXT_MASK,
-        "image_context": CONTEXT["image_context"],
+        **KEYS_VALUES,
     },
 }
 OUTPUTS = {
     "vision": VISION_OUTPUTS,
-    "llm": CONTEXT,
+    "llm": KEYS_VALUES,
     "action_expert": {"velocity": [1, ACTION_HORIZON, PADDED_VALUES]},
 }
 COMPONENTS = tuple(INPUTS)
-# Neat gives the package inputs only to the first part, so a part also returns the inputs that later parts read.
-# These are the rows and channels of each tensor in that one output, padded to LLM_WIDTH channels.
+# Neat gives the package inputs only to the first part, so a part of the LLM hands the text mask on with its rows. These
+# are the rows and channels of each tensor in that one output, padded to LLM_WIDTH channels.
 LLM_ROWS = {"hidden": (ROWS, LLM_WIDTH), "text_mask": (1, TEXT_TOKENS)}
-EXPERT_ROWS = {
-    "hidden": (STATE_ACTION_ROWS, EXPERT_WIDTH),
-    **{name: tuple(shape[1:]) for name, shape in {**STEP_MODULATION, **CONTEXT, **TEXT_MASK}.items()},
-}
 
 VISION = "backbone.model.model.visual."
 LLM = "backbone.model.model.language_model.layers."
@@ -129,7 +138,6 @@ class Part(NamedTuple):
 def component_parts() -> dict[str, list[Part]]:
     """The graphs of each component, in the order they run."""
     llm_rows = [1, sum(rows for rows, _ in LLM_ROWS.values()), LLM_WIDTH]
-    expert_rows = {"expert_rows": [1, sum(rows for rows, _ in EXPERT_ROWS.values()), LLM_WIDTH]}
     return {
         "vision": [Part("vision", INPUTS["vision"], OUTPUTS["vision"], vision)],
         "llm": [
@@ -137,10 +145,7 @@ def component_parts() -> dict[str, list[Part]]:
             Part("llm_1", {"llm_rows_0": llm_rows}, {"llm_rows_1": llm_rows}, last_llm_layers),
             Part("llm_2", {"llm_rows_1": llm_rows}, OUTPUTS["llm"], context_layers),
         ],
-        "action_expert": [
-            Part("action_expert_0", INPUTS["action_expert"], expert_rows, first_expert_blocks),
-            Part("action_expert_1", expert_rows, OUTPUTS["action_expert"], last_expert_blocks),
-        ],
+        "action_expert": [Part("action_expert", INPUTS["action_expert"], OUTPUTS["action_expert"], action_expert)],
     }
 
 
@@ -199,6 +204,20 @@ class Weights:
 
 
 def export_part(part: Part, weights: Weights, path: Path) -> None:
+    if part.name == "action_expert":
+        # Above 2 GB torch writes each weight to its own file beside the graph, so it gets a directory of its own.
+        with tempfile.TemporaryDirectory(dir=path.parent) as temporary:
+            exported = Path(temporary) / path.name
+            export_network(part, weights, exported)
+            graph.save_export(exported, path, EXPERT_WEIGHTS_FILE)
+        return
+
+    export_network(part, weights, path)
+    fold_constants(path)
+    validate_export(path, part.inputs, part.outputs, forbidden_ops=("Shape", "Constant", "Expand"))
+
+
+def export_network(part: Part, weights: Weights, path: Path) -> None:
     import torch
 
     class Network(torch.nn.Module):
@@ -215,8 +234,6 @@ def export_part(part: Part, weights: Weights, path: Path) -> None:
             opset_version=onnx_opset_version(),
             dynamo=False,
         )
-    fold_constants(path)
-    validate_export(path, part.inputs, part.outputs, forbidden_ops=("Shape", "Constant", "Expand"))
 
 
 # Each network below takes and returns [1, tokens, channels] tensors and works on [1, channels, 1, tokens], so every
@@ -366,86 +383,75 @@ def row_angles(positions: dict[str, Tensor]) -> Tensor:
     return mixed
 
 
-def context_layers(weights: Weights, llm_rows: Tensor) -> tuple[Tensor, Tensor]:
-    """The action head's layers that read the LLM's rows once per request, then the image rows and the text rows."""
+def context_layers(weights: Weights, llm_rows: Tensor) -> tuple[Tensor, ...]:
+    """The action head's layers that read the LLM's rows, then the keys and values that its cross-attention reads."""
     import torch
 
     hidden, text_mask = split_rows(llm_rows, LLM_ROWS)
     weights = weights.under(ACTION_HEAD)
-    image_rows = len(CAMERAS) * IMAGE_TOKENS
-    mask = torch.cat([torch.zeros(1, image_rows, 1, 1), text_mask], dim=1)
+    mask = torch.cat([torch.zeros(1, IMAGE_ROWS, 1, 1), text_mask], dim=1)
     hidden = layer_norm(hidden, 1e-5, weights["vlln.weight"], weights["vlln.bias"])
     for index in range(CONTEXT_LAYERS):
         layer = weights.under(f"vl_self_attention.transformer_blocks.{index}.")
         normalized = layer_norm(hidden, 1e-5, layer["norm1.weight"], layer["norm1.bias"])
-        hidden = hidden + expert_attention(layer, normalized, normalized, CONTEXT_HEAD_DIM, mask)
+        hidden = hidden + expert_attention(layer, normalized, CONTEXT_HEAD_DIM, mask)
         hidden = hidden + feed_forward(layer, layer_norm(hidden, 1e-5, layer["norm3.weight"], layer["norm3.bias"]))
 
-    image_context, text_context = hidden.split([image_rows, TEXT_TOKENS], dim=3)
-    return channels_last(image_context), channels_last(text_context)
+    images, text = hidden.split([IMAGE_ROWS, TEXT_TOKENS], dim=3)
+    keys_values = []
+    for blocks in KEY_VALUE_BLOCKS.values():
+        rows = images if blocks[0] % 4 else text
+        pairs = [key_and_value(expert_block(weights, index), rows, EXPERT_HEAD_DIM) for index in blocks]
+        keys_values.append(torch.cat([tensor for pair in pairs for tensor in pair], dim=2))
+    return tuple(keys_values)
 
 
-def first_expert_blocks(weights: Weights, *inputs: Tensor) -> Tensor:
-    """The first blocks of one denoising step, after the layers that encode the state and the actions."""
+def action_expert(weights: Weights, *inputs: Tensor) -> Tensor:
+    """One denoising step: the layers that encode the state and the actions, the blocks, and the velocity's layers."""
     import torch
     from torch.nn import functional as F
 
-    state, noisy_actions, step_modulation, text_context, text_mask, image_context = map(channels_first, inputs)
-    read = image_context, text_context, text_mask
-    head = weights.under(ACTION_HEAD)
-    weight, bias = head.robot("state_encoder.layer1")
-    state = linear(F.relu(linear(state, weight[:, :STATE_VALUES], bias)), *head.robot("state_encoder.layer2"))
+    named = dict(zip(INPUTS["action_expert"], inputs, strict=True))
+    state, actions, step_modulation, text_mask = (
+        channels_first(named[name]) for name in ("state", "noisy_actions", "step_modulation", "text_mask")
+    )
+    weights = weights.under(ACTION_HEAD)
+    weight, bias = weights.robot("state_encoder.layer1")
+    state = linear(F.relu(linear(state, weight[:, :STATE_VALUES], bias)), *weights.robot("state_encoder.layer2"))
     # GR00T joins the projected actions and the time embedding, then applies one layer to both. The part that the time
     # adds is in step_modulation.
-    weight, bias = head.robot("action_encoder.W2")
-    first_weight, first_bias = head.robot("action_encoder.W1")
+    weight, bias = weights.robot("action_encoder.W2")
+    first_weight, first_bias = weights.robot("action_encoder.W1")
     weight = weight[:, :EXPERT_WIDTH]
-    actions = linear(noisy_actions, weight @ first_weight, weight @ first_bias + bias)
+    actions = linear(actions, weight @ first_weight, weight @ first_bias + bias)
     actions = F.silu(actions + step_modulation[:, :, :, TIME_ROW:])
-    positions = head["position_embedding.weight"][None, :ACTION_HORIZON]
-    actions = linear(actions, *head.robot("action_encoder.W3")) + channels_first(positions)
+    positions = weights["position_embedding.weight"][None, :ACTION_HORIZON]
+    actions = linear(actions, *weights.robot("action_encoder.W3")) + channels_first(positions)
 
-    hidden = expert_blocks(range(EXPERT_CUT), weights, torch.cat([state, actions], dim=3), step_modulation, *read)
-    return join_rows(hidden, step_modulation, *read)
+    context = {}
+    for name, blocks in KEY_VALUE_BLOCKS.items():
+        keys_values = named[name].split(EXPERT_HEADS, dim=2)
+        context.update(zip(blocks, zip(keys_values[::2], keys_values[1::2], strict=True), strict=True))
 
-
-def last_expert_blocks(weights: Weights, expert_rows: Tensor) -> Tensor:
-    """The remaining blocks and the layers that turn the action rows into velocities."""
-    from torch.nn import functional as F
-
-    hidden, step_modulation, *read = split_rows(expert_rows, EXPERT_ROWS)
-    hidden = expert_blocks(range(EXPERT_CUT, BLOCKS), weights, hidden, step_modulation, *read)
-    head = weights.under(ACTION_HEAD)
-    actions = modulate(layer_norm(hidden[:, :, :, 1:], 1e-6), step_modulation, OUTPUT_ROW)
-    # Two linear layers in a row are one.
-    weight, bias = head.robot("action_decoder.layer1")
-    bias = weight @ head["model.proj_out_2.bias"] + bias
-    actions = F.relu(linear(actions, weight @ head["model.proj_out_2.weight"], bias))
-    return channels_last(linear(actions, *head.robot("action_decoder.layer2")))
-
-
-def expert_blocks(
-    blocks: range,
-    weights: Weights,
-    hidden: Tensor,
-    step_modulation: Tensor,
-    image_context: Tensor,
-    text_context: Tensor,
-    text_mask: Tensor,
-) -> Tensor:
-    """Even blocks read the text or the images in turn, odd blocks the state and actions."""
-    for index in blocks:
-        block = weights.under(f"{ACTION_HEAD}model.transformer_blocks.{index}.")
+    hidden = torch.cat([state, actions], dim=3)
+    # Even blocks read the text or the images in turn, odd blocks the state and actions.
+    for index in range(BLOCKS):
+        block = expert_block(weights, index)
         normalized = modulate(layer_norm(hidden, 1e-5), step_modulation, 2 * index)
-        read, mask = normalized, None
-        if index % 4 == 0:
-            read, mask = text_context, text_mask
-        elif index % 2 == 0:
-            read = image_context
-        hidden = hidden + expert_attention(block, normalized, read, EXPERT_HEAD_DIM, mask)
+        mask = None if index % 4 else text_mask
+        hidden = hidden + expert_attention(block, normalized, EXPERT_HEAD_DIM, mask, context.get(index))
         hidden = hidden + feed_forward(block, layer_norm(hidden, 1e-5))
 
-    return hidden
+    actions = modulate(layer_norm(hidden[:, :, :, 1:], 1e-6), step_modulation, OUTPUT_ROW)
+    # Two linear layers in a row are one.
+    weight, bias = weights.robot("action_decoder.layer1")
+    bias = weight @ weights["model.proj_out_2.bias"] + bias
+    actions = F.relu(linear(actions, weight @ weights["model.proj_out_2.weight"], bias))
+    return channels_last(linear(actions, *weights.robot("action_decoder.layer2")))
+
+
+def expert_block(action_head: Weights, index: int) -> Weights:
+    return action_head.under(f"model.transformer_blocks.{index}.")
 
 
 def modulate(hidden: Tensor, step_modulation: Tensor, row: int) -> Tensor:
@@ -485,12 +491,22 @@ def step_modulation(weights: Weights) -> Tensor:
     return torch.stack(steps)
 
 
-def expert_attention(layer: Weights, hidden: Tensor, read: Tensor, head_dim: int, mask: Tensor | None) -> Tensor:
-    """Attention of hidden to read, which is hidden itself for self-attention."""
+def expert_attention(
+    layer: Weights,
+    hidden: Tensor,
+    head_dim: int,
+    mask: Tensor | None = None,
+    read: Sequence[Tensor] | None = None,
+) -> Tensor:
+    """Attention of hidden to the key and value in read, or to itself."""
     # Unlike in the other two networks, one convolution for all three projections takes the MLA longer here.
     query = split_heads(layer.linear("attn1.to_q", hidden, scale=head_dim**-0.5), head_dim)
-    key, value = (split_heads(layer.linear(f"attn1.to_{name}", read), head_dim) for name in "kv")
+    key, value = read or key_and_value(layer, hidden, head_dim)
     return layer.linear("attn1.to_out.0", attention(query, key, value, mask))
+
+
+def key_and_value(layer: Weights, hidden: Tensor, head_dim: int) -> list[Tensor]:
+    return [split_heads(layer.linear(f"attn1.to_{name}", hidden), head_dim) for name in "kv"]
 
 
 def feed_forward(layer: Weights, hidden: Tensor) -> Tensor:

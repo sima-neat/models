@@ -16,6 +16,7 @@ from model_registry.model import conversion_outputs
 from model_utils.convert import fetch_source, parse_arguments
 from surgery import (
     ACTION_HORIZON,
+    EXPERT_WEIGHTS_FILE,
     IMAGE_SIZE,
     PADDED_VALUES,
     STATE_VALUES,
@@ -52,7 +53,7 @@ def convert(source: Path, output_dir: Path) -> None:
         difference = compare_outputs(source, directory)
 
         output_dir.mkdir()
-        for name in conversion_outputs(MODEL_DIR):
+        for name in (*conversion_outputs(MODEL_DIR), EXPERT_WEIGHTS_FILE):
             shutil.move(directory / name, output_dir / name)
 
     print(f"Actions match NVIDIA's policy with seeds {SEEDS}, largest difference {difference:.2e}: {output_dir}")
