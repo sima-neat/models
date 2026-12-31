@@ -33,15 +33,19 @@ VISION_WIDTH, LLM_WIDTH, EXPERT_WIDTH = 768, 960, 720
 HEAD_DIM, KEY_VALUE_HEADS = 64, 5
 # In the LLM and the action expert, this many query heads share each key and value head.
 QUERIES_PER_KEY = 3
-KEY_VALUE_WIDTH = KEY_VALUE_HEADS * HEAD_DIM
 LAYER_NORM_EPSILON, RMS_NORM_EPSILON = 1e-6, 1e-5
 ROTARY_BASE = 10_000
 # Added to the attention scores of tokens a query must not read. BF16 rounds float32's minimum to minus infinity.
 MASK_VALUE = -10_000.0
 
 IMAGE_TOKENS_SHAPE = [1, IMAGE_TOKENS, LLM_WIDTH]
-# Every layer's keys or values. The package takes and returns them as [1, layers, tokens, width].
-PREFIX_SHAPE = [1, KEY_VALUE_WIDTH, LAYERS, PREFIX_TOKENS]
+# The prefix's keys and values of two layers, a row per head: keys, values, keys, values. The package takes and returns
+# them as [1, rows, tokens, HEAD_DIM]. In every step, the action expert copies each layer out of a larger tensor, and
+# Neat spends time on each tensor. A request takes 140 ms with two layers per tensor, 146 ms with 32 separate tensors,
+# and 148 ms with one tensor for all keys and one for all values.
+LAYERS_PER_TENSOR = 2
+KEY_VALUE_TENSORS = LAYERS // LAYERS_PER_TENSOR
+KEY_VALUE_SHAPE = [1, HEAD_DIM, 2 * LAYERS_PER_TENSOR * KEY_VALUE_HEADS, PREFIX_TOKENS]
 MASK_SHAPE = [1, 1, PADDED_PREFIX_TOKENS]
 # Each component's graph inputs and outputs. The inputs are in the order the compiled program reads them, because
 # inference.py hands them to the MLA by position.
@@ -58,14 +62,14 @@ INPUTS = {
         "noisy_actions": [1, ACTION_HORIZON, PADDED_VALUES],
         "time_embedding": [1, 1, EXPERT_WIDTH],
         "action_rotary": [1, ACTION_HORIZON, HEAD_DIM],
-        "prefix_keys": PREFIX_SHAPE,
+        "prefix_key_values_0": KEY_VALUE_SHAPE,
         "prefix_mask": MASK_SHAPE,
-        "prefix_values": PREFIX_SHAPE,
+        **{f"prefix_key_values_{index}": KEY_VALUE_SHAPE for index in range(1, KEY_VALUE_TENSORS)},
     },
 }
 OUTPUTS = {
     "vision": {"image_tokens": IMAGE_TOKENS_SHAPE},
-    "llm": {"prefix_keys": PREFIX_SHAPE, "prefix_values": PREFIX_SHAPE},
+    "llm": {f"prefix_key_values_{index}": KEY_VALUE_SHAPE for index in range(KEY_VALUE_TENSORS)},
     "action_expert": {"velocity": [1, ACTION_HORIZON, PADDED_VALUES]},
 }
 COMPONENTS = tuple(INPUTS)
@@ -173,7 +177,7 @@ def vision(weights: dict[str, Tensor], frame: Tensor) -> Tensor:
     return tokens.reshape(1, LLM_WIDTH, IMAGE_TOKENS).transpose(1, 2)
 
 
-def llm(weights: dict[str, Tensor], *inputs: Tensor) -> tuple[Tensor, Tensor]:
+def llm(weights: dict[str, Tensor], *inputs: Tensor) -> tuple[Tensor, ...]:
     """The first 16 layers of SmolLM2, returning what the action expert reads: every layer's keys and values.
 
     The expert's cross-attention layers project the prefix keys and values once more. The result is the same in every
@@ -191,36 +195,30 @@ def llm(weights: dict[str, Tensor], *inputs: Tensor) -> tuple[Tensor, Tensor]:
     state_mask[:, -1, :, :-1] = MASK_VALUE
     mask = key_mask(prefix_mask) + state_mask.repeat(1, 1, 1, QUERIES_PER_KEY)
 
-    prefix_keys, prefix_values = [], []
+    key_values = []
     for index in range(LAYERS):
         layer, expert = Layer(weights, f"{LLM}layers.{index}."), Layer(weights, f"{EXPERT}layers.{index}.")
         query, key, value = layer.query_key_value(rms_norm(layer, "input_layernorm", hidden))
         key = rotate(key, rotary)
-        joined = [merge_heads(key), merge_heads(value)]
         if is_cross_attention(index):
-            joined = [expert.linear("self_attn.k_proj", joined[0]), expert.linear("self_attn.v_proj", joined[1])]
-        prefix_keys.append(joined[0])
-        prefix_values.append(joined[1])
+            key_values.append(split_heads(expert.linear("self_attn.k_proj", merge_heads(key))))
+            key_values.append(split_heads(expert.linear("self_attn.v_proj", merge_heads(value))))
+        else:
+            key_values += [key, value]
         if index < LAYERS - 1:
             attended = attention(rotate(query, query_rotary), key, value, mask)
             hidden = hidden + layer.output("self_attn.o_proj", attended)
             hidden = hidden + gated_mlp(layer, rms_norm(layer, "post_attention_layernorm", hidden))
-    return torch.cat(prefix_keys, dim=2), torch.cat(prefix_values, dim=2)
+    per_tensor = 2 * LAYERS_PER_TENSOR
+    return tuple(torch.cat(key_values[i : i + per_tensor], dim=2) for i in range(0, len(key_values), per_tensor))
 
 
-def action_expert(
-    weights: dict[str, Tensor],
-    noisy_actions: Tensor,
-    time_embedding: Tensor,
-    action_rotary: Tensor,
-    prefix_keys: Tensor,
-    prefix_mask: Tensor,
-    prefix_values: Tensor,
-) -> Tensor:
+def action_expert(weights: dict[str, Tensor], *inputs: Tensor) -> Tensor:
     """One denoising step. Even layers attend to the prefix and earlier actions, odd layers to the prefix alone."""
     import torch
     from torch.nn import functional as F
 
+    noisy_actions, time_embedding, action_rotary, first_layers, prefix_mask, *other_layers = inputs
     # LeRobot joins the projected actions and the time embedding, then applies one linear layer to both. Applying each
     # half of its weight to its own input gives the same sum and needs no copy of the time for every action.
     action_weight, time_weight = weights["model.action_time_mlp_in.weight"].split(EXPERT_WIDTH, dim=1)
@@ -242,8 +240,8 @@ def action_expert(
     joint_mask = torch.cat([cross_mask, torch.zeros(1, ACTION_HORIZON, 1, 1)], dim=1)
     joint_mask = joint_mask + later_actions.repeat(1, 1, 1, QUERIES_PER_KEY)
 
-    keys, values = prefix_keys.split(1, dim=2), prefix_values.split(1, dim=2)
-    for index, (key, value) in enumerate(zip(map(split_heads, keys), map(split_heads, values), strict=True)):
+    key_values = [part for layers in (first_layers, *other_layers) for part in layers.split(KEY_VALUE_HEADS, dim=2)]
+    for index, (key, value) in enumerate(zip(key_values[::2], key_values[1::2], strict=True)):
         layer = Layer(weights, f"{EXPERT}layers.{index}.")
         normalized = rms_norm(layer, "input_layernorm", hidden)
         if is_cross_attention(index):

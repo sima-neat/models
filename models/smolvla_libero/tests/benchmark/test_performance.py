@@ -15,8 +15,6 @@ from model_registry.model_tests import measured_shortfalls
 COMPONENTS = ("vision", "llm", "action_expert")
 # Half the distance between two BF16 values just below 1.
 BF16_ERROR = 2**-9
-# What the stand-in LLM returns.
-PREFIX = {"prefix_keys": 5, "prefix_values": 6}
 
 
 def test_performance_meets_its_expected_values(
@@ -176,7 +174,8 @@ def requests(load_script, monkeypatch, tmp_path):
     closed = received["closed"] = []
     outputs = {
         "vision": lambda inputs: [bf16(np.full((1, 64, 960), inputs[0].array[-1, -1, 0] // 10))],
-        "llm": lambda _: [bf16(np.full((1, 16, 177, 320), PREFIX[name])) for name in surgery.OUTPUTS["llm"]],
+        # Each of the LLM's outputs is filled with its own number.
+        "llm": lambda _: [bf16(np.full((1, 20, 177, 64), number)) for number, _ in enumerate(surgery.OUTPUTS["llm"])],
         "action_expert": lambda inputs: [Tensor(inputs[0].array, "BF16")],
     }
 
@@ -281,8 +280,8 @@ def test_each_component_gets_the_request_and_the_actions_come_back_in_robot_unit
     np.testing.assert_allclose(time_embedding[0, 0, 719], np.cos(2 * np.pi * 0.9 / 4), atol=BF16_ERROR)
     np.testing.assert_array_equal(expert["prefix_mask"], mask)
     np.testing.assert_allclose(action_rotary[0, [0, 49], 32], np.sin([132, 181]), atol=BF16_ERROR)
-    for name, value in PREFIX.items():
-        assert (expert[name] == value).all(), name
+    for number, name in enumerate(load_script("surgery").OUTPUTS["llm"]):
+        assert (expert[name] == number).all(), name
     np.testing.assert_allclose(actions, noise[:, :7] * 0.9**10 * 4 + 3, atol=4 * BF16_ERROR)
 
 

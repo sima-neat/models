@@ -28,7 +28,8 @@ TOKEN_EMBEDDINGS = "model.vlm_with_expert.vlm.model.text_model.embed_tokens.weig
 SEEDS = range(440, 443)
 # One short instruction, one of typical length, and one longer than the 48 tokens the policy reads.
 INSTRUCTIONS = ("open the drawer", "put the white mug on the left plate", "pick up the red book and " * 12)
-# The largest difference measured was 2.1e-5.
+# The largest difference measured was 2.1e-5 on x86 and 7.5e-5 on arm64. LeRobot's own actions differ by up to 6.6e-5
+# between the two.
 ATOL = 2e-4
 
 

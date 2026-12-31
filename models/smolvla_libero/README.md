@@ -24,7 +24,7 @@ Preprocessing:
 4. Subtract `state_mean`, divide by `state_std` + 1e-8, and pad with 0 to 32 values.
 5. `prefix_mask` holds 192 values: 0 for the image tokens, the instruction's own tokens and the state token (the 177th value), -10,000 elsewhere.
 6. Number the tokens that are not padding from 0. `prefix_rotary` holds the 32 cosines, then the 32 sines, of position × 10000^(−i/32).
-7. Run `llm` on these inputs for `prefix_keys` and `prefix_values`, each 16×177×320 (layer, token, channel).
+7. Run `llm` for eight `prefix_key_values` of 20×177×64 (row, token, channel): two layers of 5 key rows, then 5 value rows.
 
 ## Between the components
 

@@ -4,7 +4,9 @@ transformers==5.22.0
 numpy==2.2.6
 safetensors==0.8.0
 onnx==1.17.0
-onnxruntime==1.21.1
+# On arm64, 1.21.1 and 1.22.1 return -6e-8 instead of 0 for the sigmoid of -18 or less. Vision's GELU reads such inputs
+# for most values of its last two layers, which moved an action by 2.8e-4.
+onnxruntime==1.23.2
 onnxsim==0.7.3
 opencv-python-headless==5.1.0.95
 einops==0.8.2

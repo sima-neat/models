@@ -386,11 +386,28 @@ Choose a rewrite by the computation it preserves.
 ## `stacked-key-value-interface`
 
 - **Match:** One compiled component returns the keys and values of several layers, and another
-  component reads them.
-- **Rewrite:** Stack the layers on their own axis, `[1, width, layers, tokens]` in the graph and
-  `[1, layers, tokens, width]` in the package, instead of joining them on the channels. The
-  reader splits axis 2. With Model Compiler 3.0.1.0 on a DevKit, the MLA time of a two-layer decoder
-  that reads the keys and values of two layers fell from 0.87 to 0.55 ms, and its writer's from 0.57
-  to 0.56 ms.
-- **Guards:** Every layer needs the same width and token count. Keep the last axis of the package's
-  tensor a multiple of 16.
+  component reads them, perhaps many times, such as in every denoising step.
+- **Rewrite:** Put a few layers into each tensor, with the heads as attention reads them:
+  `[1, head width, rows, tokens]` in the graph and `[1, rows, tokens, head width]` in the package.
+  For two layers, the rows are the first layer's key heads, its value heads, then the second layer's.
+  The reader splits axis 2 and needs no other reshaping.
+
+  Two costs decide how many layers share a tensor. The reader copies every layer out of a larger
+  tensor in every run, and Neat spends time on every input and output tensor. For a `w8a16` LLM with
+  16 layers, 177 tokens and 5 key heads of width 64, and an action expert that reads its keys and
+  values in ten steps per request, on a DevKit with Neat 0.6.2 and the MLA at 1 GHz:
+
+  | Keys and values, in the package | Expert's inputs | Expert's MLA time | One step through Neat | Request | CPU time |
+  |---|---|---|---|---|---|
+  | One tensor for all keys, one for all values, `[1, 16, 177, 320]` | 6 | 4.76 ms | 6.44 ms | 148.0 ms | 38 ms |
+  | Two layers per tensor, `[1, 20, 177, 64]` | 12 | 3.69 ms | 5.61 ms | 139.9 ms | 41 ms |
+  | Each layer's keys and values apart, `[1, 5, 177, 64]` | 36 | 3.18 ms | 6.03 ms | 146.4 ms | 54 ms |
+
+  Neat needed about 0.04 ms more per step for each extra tensor. The lowest MLA time was
+  therefore not the fastest request, so compare whole requests. The actions were identical.
+- **Guards:** Neat refuses a run whose inputs lie in more than 16 separate buffers. All outputs of
+  one run share a buffer, so pass the writer's output tensors on as they are. `Tensor.from_numpy`
+  makes a new buffer per call. The compiled program can read the tensors in another order than
+  the graph lists them. Take the order from the first MLA step of `*_mpk.json`. Neat matches inputs
+  by position and cannot report two swapped tensors of the same size, so compare the values with
+  the float graph. Keep the head width a multiple of 16.

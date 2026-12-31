@@ -41,8 +41,8 @@ def run_graphs(
             rotary_embedding(positions).numpy(),
             mask,
         ]
-        prefix_keys, prefix_values = _run(llm, prefix)
-        context = [rotary_embedding(action_positions).numpy(), prefix_keys, mask, prefix_values]
+        first_layers, *other_layers = _run(llm, prefix)
+        context = [rotary_embedding(action_positions).numpy(), first_layers, mask, *other_layers]
         actions = request["noise"].numpy()
         for time_embedding in time_embeddings:
             (velocity,) = _run(action_expert, [actions, time_embedding[None, None], *context])

@@ -114,12 +114,12 @@ class SmolvlaLibero:
         normalized_state = self.state_tensor(state)
         image_tokens = [self.pull("vision")[0] for _ in frames]
 
-        # Attention keys and values of the prefix, stacked over all 16 layers.
+        # Attention keys and values of the prefix, two of the 16 layers in each tensor.
         # Computed once per request, then read by every denoising step.
-        prefix_keys, prefix_values = self.run(
+        first_layers, *other_layers = self.run(
             "llm", [*image_tokens, instruction_embeddings, normalized_state, prefix_rotary, prefix_mask]
         )
-        return [action_rotary, prefix_keys, prefix_mask, prefix_values]
+        return [action_rotary, first_layers, prefix_mask, *other_layers]
 
     def denoise_actions(self, noise: np.ndarray, prefix: list[Any]) -> np.ndarray:
         """Walk from noise to actions in robot units. Each step needs the actions of the step before it."""

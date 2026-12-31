@@ -57,17 +57,17 @@ def synthetic_request(image_size: int, instruction: str) -> Request:
 
 
 def component_inputs(policy: SmolvlaLibero, request: Request) -> dict[str, list[pyneat.Tensor]]:
-    """What each component reads in one request, in copies, so that every runner keeps all its output buffers."""
+    """What each component reads in one request.
 
-    def copies(tensors: list[pyneat.Tensor]) -> list[pyneat.Tensor]:
-        return [policy.tensor(policy.array(tensor)) for tensor in tensors]
-
+    The image tokens are copies, so that vision's runner keeps all its output buffers. The action expert reads the LLM's
+    own outputs, as in a request.
+    """
     frames = policy.frame_tensors(request.images)
-    image_tokens = [copies(policy.run("vision", [frame]))[0] for frame in frames]
+    image_tokens = [policy.tensor(policy.array(policy.run("vision", [frame])[0])) for frame in frames]
     instruction_embeddings, prefix_rotary, prefix_mask, action_rotary = policy.text_tensors(request.instruction)
     state = policy.state_tensor(request.state)
     llm = [*image_tokens, instruction_embeddings, state, prefix_rotary, prefix_mask]
-    prefix_keys, prefix_values = copies(policy.run("llm", llm))
+    first_layers, *other_layers = policy.run("llm", llm)
     noisy_actions = policy.tensor(request.noise[None])
     return {
         "vision": frames[:1],
@@ -76,9 +76,9 @@ def component_inputs(policy: SmolvlaLibero, request: Request) -> dict[str, list[
             noisy_actions,
             policy.time_embeddings[0],
             action_rotary,
-            prefix_keys,
+            first_layers,
             prefix_mask,
-            prefix_values,
+            *other_layers,
         ],
     }
 
