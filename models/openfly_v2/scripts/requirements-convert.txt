@@ -1,0 +1,9 @@
+torch==2.8.0
+# The original code calls a cache method that later releases of transformers changed.
+transformers==5.5.0
+tokenizers==0.22.2
+safetensors==0.8.0
+numpy==2.2.6
+onnx==1.17.0
+onnxruntime==1.21.1
+onnxsim==0.7.3

@@ -1,0 +1,89 @@
+display_name: OpenFlyV2
+parameter_count_billion: 1.16
+description: Turns a drone's camera image, its position and a navigation instruction into its next 12 waypoints.
+model_type: vla
+tasks: [drone_navigation]
+
+modalities:
+  inputs: [image, robot_state, text]
+  outputs: [robot_actions]
+
+architecture: openfly
+
+# The weights are for non-commercial use, so SiMa.ai offers no package for download.
+license:
+  spdx: CC-BY-NC-4.0
+  redistribution: restricted
+  attribution: Derived from IPEC-COMMUNITY/AeroBrain by the OpenFlyV2 authors, under CC BY-NC 4.0 for non-commercial use only.
+
+upstream:
+  paper_url: https://arxiv.org/abs/2610.39287
+  repository: https://huggingface.co/IPEC-COMMUNITY/AeroBrain
+  revision: 7398d5b2c7df782425a109c82651e315a6c982ca
+
+conversion:
+  # The graphs surgery.py exports, the LLM in six parts, then the files the package ships for the CPU.
+  outputs:
+  - vision.onnx
+  - llm_0.onnx
+  - llm_4.onnx
+  - llm_8.onnx
+  - llm_12.onnx
+  - llm_16.onnx
+  - llm_20.onnx
+  - action_expert.onnx
+  - tokenizer.json
+  - token_embeddings.npy
+  - normalization.npz
+  - motion_prior.npz
+  source:
+    repository: IPEC-COMMUNITY/AeroBrain
+    revision: 7398d5b2c7df782425a109c82651e315a6c982ca
+    main_file: model.safetensors
+    files:
+      model.safetensors: {sha256: 95f561636237f4f0ffa4ac55f78518ef4a532e90a8b0581f5865504522dbfea8, size_bytes: 2902092532}
+      config.json: {sha256: aa0ed5ddeb57516592e10be73041f2457d2b1d8486eb48c68c117240e71e7cbb, size_bytes: 148692}
+      tokenizer.json: {sha256: f6b67d984465625fc98ae8d441a9fd0fcfb62c6993484662c4f7fdc4ed29038d, size_bytes: 19989537}
+      # The authors' code, which convert.py compares the graphs with. It also holds the value ranges of the actions.
+      inference/preprocessing.py: {uri: "https://raw.githubusercontent.com/SHAILAB-IPEC/OpenFlyV2/58eada9f3a674ec643f46acfe02a450fd0c1091f/inference/preprocessing.py", sha256: 541c4b064ecc79556e6605f60e402ff9566d75c6f61c9b8bdaa24ac55d42d8fc, size_bytes: 8126}
+      model/__init__.py: {uri: "https://raw.githubusercontent.com/SHAILAB-IPEC/OpenFlyV2/58eada9f3a674ec643f46acfe02a450fd0c1091f/model/__init__.py", sha256: 6a8f61126d8524161a9a31f202ac5128290d3a01643426bf213d6cfc5b12a416, size_bytes: 344}
+      model/aerobrain.py: {uri: "https://raw.githubusercontent.com/SHAILAB-IPEC/OpenFlyV2/58eada9f3a674ec643f46acfe02a450fd0c1091f/model/aerobrain.py", sha256: 750db1480e018f1194edade0349ea0f5e03f67d6b4157a24f511247e2a4e0a32, size_bytes: 108555}
+      model/backbone.py: {uri: "https://raw.githubusercontent.com/SHAILAB-IPEC/OpenFlyV2/58eada9f3a674ec643f46acfe02a450fd0c1091f/model/backbone.py", sha256: fd8cf5286b491b8ec9c0fe97e4f21b69690d116b64c527b1804da55434c3a7a8, size_bytes: 22279}
+      model/configuration.py: {uri: "https://raw.githubusercontent.com/SHAILAB-IPEC/OpenFlyV2/58eada9f3a674ec643f46acfe02a450fd0c1091f/model/configuration.py", sha256: 0293295ba8b55b0972378ec71849d0b66c91e9298c797bafbc71a8ff840b1693, size_bytes: 13818}
+      model/constants.py: {uri: "https://raw.githubusercontent.com/SHAILAB-IPEC/OpenFlyV2/58eada9f3a674ec643f46acfe02a450fd0c1091f/model/constants.py", sha256: 316ccb6719064954ae3116c3ea0c41dd94447bbbbebf46b4e3683d15bf227ffe, size_bytes: 442}
+      model/expert.py: {uri: "https://raw.githubusercontent.com/SHAILAB-IPEC/OpenFlyV2/58eada9f3a674ec643f46acfe02a450fd0c1091f/model/expert.py", sha256: 16e1f9da772c2e9c6472b72abeedddaa1a8add39750b34bd0b47de3404f7cf74, size_bytes: 19307}
+      model/mam/__init__.py: {uri: "https://raw.githubusercontent.com/SHAILAB-IPEC/OpenFlyV2/58eada9f3a674ec643f46acfe02a450fd0c1091f/model/mam/__init__.py", sha256: 617566b44231bd60b830c2ae9e81c27a2d724078f01c276632d3633719763935, size_bytes: 804}
+      model/mam/encoder.py: {uri: "https://raw.githubusercontent.com/SHAILAB-IPEC/OpenFlyV2/58eada9f3a674ec643f46acfe02a450fd0c1091f/model/mam/encoder.py", sha256: 26a3cdf341576aefb258f534718159f71e423c8e0319120aba6d1dfda2282cfa, size_bytes: 16439}
+      model/mam/saliency.py: {uri: "https://raw.githubusercontent.com/SHAILAB-IPEC/OpenFlyV2/58eada9f3a674ec643f46acfe02a450fd0c1091f/model/mam/saliency.py", sha256: c51d299b38581843aa9c47b024dd0f2caf4e8f9491a0176c15852276caeac54c, size_bytes: 20443}
+      model/mam/segment_encoder.py: {uri: "https://raw.githubusercontent.com/SHAILAB-IPEC/OpenFlyV2/58eada9f3a674ec643f46acfe02a450fd0c1091f/model/mam/segment_encoder.py", sha256: 016a823ee8d0cf8bd2420997cc1087512610127deb71d80dab82b2f99bc9bd6f, size_bytes: 7631}
+      model/msp/motion_prediction_head.py: {uri: "https://raw.githubusercontent.com/SHAILAB-IPEC/OpenFlyV2/58eada9f3a674ec643f46acfe02a450fd0c1091f/model/msp/motion_prediction_head.py", sha256: cb43cab0c2388608fa91ff2077178a06835183b60e7ce91bcd8f95f200fa07c2, size_bytes: 2618}
+      model/msp/motion_prior_config.py: {uri: "https://raw.githubusercontent.com/SHAILAB-IPEC/OpenFlyV2/58eada9f3a674ec643f46acfe02a450fd0c1091f/model/msp/motion_prior_config.py", sha256: 649e090fefb9dc17cad98b0586af2fe9b1d5bffd799e288ad1c953074fe79a76, size_bytes: 6301}
+      model/msp/template_motion_prior.py: {uri: "https://raw.githubusercontent.com/SHAILAB-IPEC/OpenFlyV2/58eada9f3a674ec643f46acfe02a450fd0c1091f/model/msp/template_motion_prior.py", sha256: fee4b7abfd0032cff9f272a131c2da5d5824ea9b3828d1330101b4701c8e3641, size_bytes: 7531}
+      model/msp/template_prior_calibration.py: {uri: "https://raw.githubusercontent.com/SHAILAB-IPEC/OpenFlyV2/58eada9f3a674ec643f46acfe02a450fd0c1091f/model/msp/template_prior_calibration.py", sha256: 73cadf6479a2bfcdb9f5680e127bebe014f56a4b13f22ddf322913c730ad5acf, size_bytes: 2725}
+      model/msp/template_prior_loading.py: {uri: "https://raw.githubusercontent.com/SHAILAB-IPEC/OpenFlyV2/58eada9f3a674ec643f46acfe02a450fd0c1091f/model/msp/template_prior_loading.py", sha256: e3e8086e454fe17569d393539dda43fcb427d8cc3bb6ec98bae767f1c1bb2fa2, size_bytes: 2415}
+
+compilation:
+  format: onnx
+  source: conversion
+  components: [vision, llm, action_expert]
+
+build_profiles:
+  w8a16:
+    components:
+      vision:
+        parameters: {precision: w8a16}
+      llm:
+        parameters: {precision: w8a16}
+      action_expert:
+        parameters: {precision: w8a16}
+
+pipeline:
+- cpu: Resizes the frame to 320 x 192 and embeds the instruction
+- component: vision
+- cpu: Cuts the flight so far into events, and joins their waypoints and images to the prompt
+- component: llm
+- cpu: Turns the predicted motion and random noise into starting waypoints
+- component: action_expert
+- cpu: Finishes the waypoints in one step, scales them and applies the stop rule
+
+performance: {}
