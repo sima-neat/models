@@ -456,6 +456,10 @@ because synthetic inputs can fail `BoxDecodeType.DetrFocal` and hide input-size
 resize cliffs. Only stateful or diffusion components whose isolated inputs cannot
 be fed directly (`edgetam` for 3 of 4 stateful components and `supertonic_3` for
 both components) use synthetic inputs in isolated component benchmarks. When
+`inference.py` hands BF16 tensors from one component to the next through its own
+graphs, `Model.benchmark()` adds an input conversion that a request never runs.
+Such a script times each component through the runners of `inference.py` and takes
+only the MLA stats from `Model.benchmark()`. When
 copying real intermediate tensors between components for isolated decoder
 benchmarking, strip mismatched image metadata while preserving layout with
 `pyneat.Tensor.from_numpy(tensor.to_numpy(copy=True), copy=True, layout=tensor.layout)`.

@@ -2,13 +2,16 @@
 
 Choose a rewrite by the computation it preserves.
 
-- **Attention** · [attention layout](#llima-nchw-attention), [head packing](#attention-head-pack-merge),
-  [RMSNorm](#rmsnorm-fusion-preservation), [cross-attention keys and values](#cross-attention-kv-hoisting).
+- **Attention** · [attention layout](#llima-nchw-attention), [grouped query heads](#grouped-query-token-axis),
+  [long sequences](#attention-query-split), [head packing](#attention-head-pack-merge), [RMSNorm](#rmsnorm-fusion-preservation),
+  [cross-attention keys and values](#cross-attention-kv-hoisting),
+  [keys and values between components](#stacked-key-value-interface).
 - **Projections** · [parallel branches](#parallel-projection-fusion), [flattened features](#flattened-feature-projection),
   [constant affine layers](#constant-affine-fold).
 - **Layout** · [4D tensors](#rank4-nchw-canonicalization), [redundant transforms](#layout-noop-elimination),
   [singleton reductions](#singleton-reduction-specialization), [DepthToSpace](#reshape-shuffle-to-depthtospace),
   [shift stacks](#sequential-shift-stack).
+- **Recurrence** · [Gated DeltaNet](#gated-delta-net-without-a-loop).
 - **Other patterns** · [static controls](#static-control-fold-and-prune), [binary masks](#binary-mask-simplification),
   [softmax readout](#centred-softmax-readout), [finite domains](#finite-domain-subgraph-externalization),
   [static lookups](#large-static-lookup-offload).
@@ -29,11 +32,43 @@ Choose a rewrite by the computation it preserves.
   Split(axis=2) -> Concat(axis=1) -> [B,H*D,1,Q]
   ```
 
-  Expand GQA heads with `Split`/repeated `Concat` when it
-  produces the same ordering.
+  Expand GQA heads with [`grouped-query-token-axis`](#grouped-query-token-axis).
 - **Guards:** Do not rewrite attention with different normalization, head
   mapping, mask domain, cache semantics, or output ordering. Preserve chunked
   reductions required for long contexts.
+
+## `grouped-query-token-axis`
+
+- **Match:** Attention where `G` query heads read each key and value head (GQA), so the graph
+  repeats every key and value head `G` times before the scores.
+- **Rewrite:** Keep `[B,D,KV heads,L]` keys and values, and put the `G` query heads of each key
+  side by side on the query token axis:
+
+  ```text
+  Q [B,D,KV heads,G*Q]    scores [B,L,KV heads,G*Q]    attended [B,D,KV heads,G*Q]
+  ```
+
+  Reorder the rows of the query projection's weights so that the first query head of every key comes
+  first, then the second of every key. The query heads then need only a `Split` and a `Concat`.
+  Reorder the columns of the output projection the same way. Repeat the query's rotary
+  embedding, and every part of the mask that depends on the query token, `G` times on the
+  query axis. With Model Compiler 3.0.1.0 on a DevKit, the MLA time of two `w8a16` decoder layers
+  with 15 query and 5 key heads fell from 0.62 to 0.57 ms over 177 tokens, and from 0.91 to 0.87 ms
+  for a 50-token decoder that also reads those 177 keys.
+- **Guards:** The result is exact, so the float graph must match the original within float32
+  rounding. Do not use it when each query head has its own key head.
+
+## `attention-query-split`
+
+- **Match:** Attention with 1,024 or more query tokens, such as a vision encoder's on a 512x512
+  image with 16x16 patches.
+- **Rewrite:** Split the query on its token axis, let each part attend to all keys and values, and
+  concatenate the results on the token axis. The result is exact. With Model Compiler 3.0.1.0, 12
+  heads and 1,024 tokens, one `w8a16` attention block took 1.65 M simulated cycles in 4 parts of 256
+  queries and 1.82 M unsplit. Both reached cosine 0.99999 against ONNX Runtime on a DevKit.
+- **Guards:** Compile one block both ways and compare the cycles, because the best size depends on
+  the heads, their width and the token count. Do not split the keys: each query's softmax needs
+  all of them.
 
 ## `attention-head-pack-merge`
 
@@ -42,6 +77,16 @@ Choose a rewrite by the computation it preserves.
   fan-out.
 - **Rewrite:** Replace head-packing or merging `Reshape/Transpose` operations
   with channel-axis `Split/Concat`, preserving exact head order.
+- **Head sizes that are not a multiple of 16:** Splitting, multiplying and joining
+  such heads is slow on the MLA. Pad each head to the next multiple of 16 with zero
+  rows in the Q, K and V projections' weights and biases, and with zero columns in
+  the output projection's weights. The result does not change as long as the
+  softmax scale stays `1/sqrt` of the original head size. Project the attended
+  heads with one `[heads, 1]` convolution instead of joining them: reshape its
+  weights from `[out, H*D]` to `[out, H, D]`, transpose them to `[out, D, H]` and
+  add a last axis of 1. With Model Compiler 3.0.1.0, both changes cut one `w8a16`
+  SigLIP layer with 16 heads of 72 channels over 256 tokens from 1.41 to 0.99 million
+  simulated cycles.
 - **Guards:** Do not infer head order from shapes alone or rewrite dynamic,
   interleaved, grouped, or permuted heads.
 
@@ -69,6 +114,22 @@ Choose a rewrite by the computation it preserves.
 - **Guards:** Apply before quantization unless QDQ contracts are compatible. Do
   not fuse different groups, strides, pads, dilations, precision requirements,
   or branch-specific activations.
+- **Measure:** Compile one layer both ways, because the joined convolution can be
+  slower or fail to compile. After a LayerNorm over 1,024 tokens of width 768, one joined
+  `w8a16` projection stopped Model Compiler 3.0.1.0 with `Simulation has detected a failure`,
+  and three separate ones compiled. MLA time on a DevKit with `w8a16` and per-token rounding:
+
+  | Projections | Tokens | Joined | Separate |
+  |---|---|---|---|
+  | Two gated feed-forward branches, 2,048 to 6,144 channels, in one decoder layer | 208 | 2.07 ms | 1.42 ms |
+  | Q, K and V of the same layer, 2,048 to 4,096 channels in all | 208 | 1.42 ms | 1.43 ms |
+  | Q, K and V in two decoder layers | 177 | 0.56 ms | 0.54 ms |
+  | Q, K and V, 1,024 to 3,072 channels, in one encoder layer | 256 | 1.33 ms | 1.33 ms |
+  | Q, K and V, 1,536 channels each, in two decoder blocks, one of which reads 128 other tokens | 41 | 1.44 ms | 1.34 ms |
+
+  Compare variants on a DevKit. The last `end_cycle` of `*_mla_stats.yaml` in the MPK
+  is simulated and can be too low. At 1 GHz, the separate decoder layer took 3% longer
+  than simulated, the encoder layer 23%, and the two blocks with 41 tokens 83%.
 
 ## `flattened-feature-projection`
 
@@ -109,8 +170,9 @@ Choose a rewrite by the computation it preserves.
 ## `rmsnorm-fusion-preservation`
 
 - **Match:** Channel-axis RMSNorm with static 4D input, reduction axis 1,
-  `keepdims=1`, positive constant epsilon, weight `[1,C,1,1]`, no mean
-  subtraction or beta, and single-purpose intermediates.
+  `keepdims=1`, positive constant epsilon, constant weight `[1,C,1,1]`, no mean
+  subtraction or beta, and single-purpose intermediates. A norm without that
+  weight needs [one of ones](composite_patterns.md#rmsnorm-onnx-opset-22-and-earlier).
 - **Rewrite:** Preserve AFE's recognized form:
 
   ```text
@@ -222,6 +284,36 @@ Choose a rewrite by the computation it preserves.
   for LightStereo-S, 4.0% to 3.9% for M and 4.3% to 4.5% for L. The `w16a16` accuracy of S
   and M did not change.
 
+## `gated-delta-net-without-a-loop`
+
+- **Match:** A Gated DeltaNet layer, the linear attention of Qwen3-Next and Qwen3.5, over a
+  fixed number of tokens. At token `t` each head decays its state and corrects it:
+
+  ```text
+  S = exp(a_t) * S
+  S = S + k_t * b_t * (v_t - k_t S)
+  out_t = q_t S
+  ```
+
+- **Rewrite:** The corrections `u_t = b_t * (v_t - k_t S)` depend on each other only through
+  earlier tokens. For a chunk of tokens they solve `(I - A) u = r`, with `A` strictly lower
+  triangular.
+
+  1. Cut the tokens into chunks of 64 and put the chunks on the head axis, so that everything
+     but the state runs for all chunks at once.
+  2. Get the decay between two tokens from `Exp` of a `MatMul` with a constant triangular
+     matrix, in place of `CumSum`.
+  3. Invert `I - A` by halves, `[[P,0],[C,Q]]^-1 = [[P^-1,0],[-Q^-1 C P^-1,Q^-1]]`, both halves
+     in one `MatMul`. At 4 tokens the series `I + A + A^2 + A^3` is exact.
+  4. Carry the state `[1,D,heads,D]` from chunk to chunk with `MatMul`.
+
+  A graph of four Qwen3.5 0.8B layers, three of them Gated DeltaNets, over 512 tokens compiles
+  to one ELF in `w8a16` and takes 10.9 ms of MLA time on a DevKit, against ONNX Runtime with a
+  cosine of 0.9999 on the hidden state.
+- **Guards:** Tokens before the first used one must be exact zeros, because the layer takes no
+  mask. Compare the float graph with a loop over the tokens. An input shorter than one chunk
+  needs zeros after its last token, up to a power of two.
+
 ## `centred-softmax-readout`
 
 - **Match:** A regression that averages positions by their softmax probabilities, such as a
@@ -290,3 +382,15 @@ Choose a rewrite by the computation it preserves.
   layer's keys followed by its values (4 layers × 2 projections × 1024).
   Only the audio projections are shared across tokens. The query still
   depends on the token being decoded.
+
+## `stacked-key-value-interface`
+
+- **Match:** One compiled component returns the keys and values of several layers, and another
+  component reads them.
+- **Rewrite:** Stack the layers on their own axis, `[1, width, layers, tokens]` in the graph and
+  `[1, layers, tokens, width]` in the package, instead of joining them on the channels. The
+  reader splits axis 2. With Model Compiler 3.0.1.0 on a DevKit, the MLA time of a two-layer decoder
+  that reads the keys and values of two layers fell from 0.87 to 0.55 ms, and its writer's from 0.57
+  to 0.56 ms.
+- **Guards:** Every layer needs the same width and token count. Keep the last axis of the package's
+  tensor a multiple of 16.

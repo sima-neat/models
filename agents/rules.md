@@ -320,7 +320,8 @@ later or never. Apply them while you write.
     YOLO-World do, and never combine their rates.
   - Only components that feed each other in one prediction, such as RF-DETR's, need their own
     end-to-end measurement: latency one frame at a time, throughput with the stages overlapped
-    under `pyneat.TelemetryMonitor`, then `Model.benchmark` on each component
+    under `pyneat.TelemetryMonitor`, then `Model.benchmark` on each component, or the class's own
+    runners when they take BF16 tensors
     ([dependent components](skills/models-write-scripts/references/performance.md#dependent-components)).
 - **Validate only real runtime footguns.** Guard against silent corruption and PyNeat
   requirements: HWC `uint8` image layout, `max_frame_width`/`max_frame_height` capacity,

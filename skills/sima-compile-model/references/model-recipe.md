@@ -399,6 +399,15 @@ with the official model.
   encoder block, join the parts with `onnx.compose`, and save the result with
   external data. Parakeet TDT 0.6B v3 and Nemotron 3.5 ASR Streaming 0.6B both
   export their encoders this way.
+- When parts are compiled on their own and joined as several ELFs of one MPK,
+  Neat 0.6.2 hands the package inputs to the first ELF only. A later part may
+  need one of them, such as a padding mask. If the first part returns it
+  unchanged, the compiler copies it outside that part's ELF. Join it to the
+  hidden state instead, as one more token rather than as extra channels of every
+  token. With Model Compiler 3.0.1.0, one `w8a16` layer of 2,048 channels over
+  720 tokens took 8.7 million simulated cycles with its mask of 720 values in 16
+  extra channels, and 7.8 million with the mask as one extra token, padded with
+  zeros to 2,048 values.
 - Check a streaming encoder against its checkpoint over at least two
   consecutive chunks. The first chunk runs on zero caches, so it does not
   measure the cache path. Nemotron 3.5 ASR Streaming 0.6B shows this check.
@@ -409,6 +418,11 @@ with the official model.
   padding, and keep that comparison in the conversion so that every conversion
   runs it. Fluid Speech Pro's frame cleaner is such a block. Its upstream check
   found its verbatim encoder within 9.56e-4 of the upstream encoder.
+- Give every input that will hold BF16 values straight from another component or
+  from the CPU a multiple of 8 values. The MLA reads multiples of 16 bytes, and
+  Neat 0.6.2 refuses a BF16 robot state of 132 values, because it expects 272
+  bytes, not 264. When only the first values of a padded input are ever used,
+  drop the rest and the matching weights of the layer that reads them.
 - An export for a fixed window pads its input. A stage with a bias, such as a
   projection, leaves nonzero values in the padded rows, where the upstream model
   on the unpadded input has no rows. A convolution over rows after that stage,

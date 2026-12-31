@@ -358,6 +358,8 @@ does it in this order:
    to 384×384 and applies ImageNet normalization. Both passes reuse
    `RfDetrNano.decoder_inputs()` to select 300 proposals on the CPU and copy
    them to DSP memory.
+   When the next component reads an output unchanged, neither convert nor copy it: see
+   [a component that reads another's output](#a-component-that-reads-anothers-output).
 2. A latency pass calls `infer()` one frame at a time. A separate throughput pass uses
    `push()` and `pull()` with a queue depth of four and one thread
    per stage, so the backbone, the CPU step, and the decoder with its box decoding each work on a
@@ -418,6 +420,10 @@ at a time. RF-DETR needs one backbone and one decoder inference per frame; Super
 needs 16 vector-estimator inferences, eight batch-2 steps, and one vocoder inference
 per sentence. A result near that rate is limited by the MLA, and one well below it
 by the CPU work or the pipeline.
+
+When `inference.py` runs a component in [a graph that takes BF16](#an-encoder-whose-state-stays-on-the-device),
+`Model.benchmark` adds an input cast that a request never runs. Time that component through the
+runner `inference.py` builds, and take only the MLA stats from `Model.benchmark`.
 
 A model that carries state from one input to the next cannot give every stage a
 different input. EdgeTAM's throughput pass lets only the image encoder work
@@ -549,6 +555,25 @@ report.save(output)
   in as the next call's inputs without leaving the device. It passes
   `speech_performance.ModelWithoutExecutionPlan(reason)` in place of the Model,
   and its report says that no plan exists.
+
+### A component that reads another's output
+
+When one component's output goes unchanged into the next component, or into its own next call,
+use the [graph an encoder's state goes through](#an-encoder-whose-state-stays-on-the-device).
+`Model.build` converts each BF16 output to FP32 and each FP32 input back to BF16.
+With Neat 0.6.2, a robot policy that runs its vision encoder twice, its LLM once and its action
+expert ten times per answer needs 148 ms this way instead of 176 ms, and 38 ms of CPU time
+instead of 115 ms, with the same accuracy.
+
+- A component with Neat's image preprocessing keeps `Model.build`, with `mla_only` for its
+  outputs. `Model.inference()` drops the preprocessing.
+- `Model.inference()` binds the inputs by position, in the order the first MLA step of
+  `*_mpk.json` lists them. Neat does not report a wrong order.
+- Each input of such a graph must hold a multiple of 8 values, because the MLA reads multiples of
+  16 bytes. Neat 0.6.2 refuses a robot state of 132 values with
+  `expected 272 bytes, got 264 bytes`. The fix is a recompile with another input shape.
+- An output buffer stays in use as long as Python holds its tensor. Convert fixed inputs, such
+  as a table per step, once when the model loads.
 
 ### An encoder whose state stays on the device
 

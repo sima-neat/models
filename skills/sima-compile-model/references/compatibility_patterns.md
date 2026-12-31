@@ -79,3 +79,20 @@ Find each Pad by its tensor name, not by this shape, so an upstream change that
 moves a Pad fails the check. Validate the rewrite in ONNX Runtime on several
 random inputs: it only copies values and appends zeros, so the outputs match
 within floating-point rounding (typically exact on CPU).
+
+## Constant minus a quotient
+
+`1 - x / c` with a constant `c`, such as an attention mask turned into zeros and ones, stops a
+`w8a16` quantization while the compiler translates the graph. The process can still exit with
+code 0, so check that the MPK exists. Write the same value as `x * (-1 / c) + 1`, one
+`Mul` and one `Add`. Choose a power of two for `c`, which BF16 holds exactly, so that the result
+is an exact 0 or 1.
+
+## An output that shares no computation with the others
+
+A branch that reads only graph inputs and ends in an output of its own, such as
+`Concat(mask, Linear(state))`, compiles to a second ELF even when every operator runs on MLA. The
+compiler reports `The model was split into 2 MLA partitions`. An input that both branches read
+does not join them. Let the main branch read a tensor the small one computes. Here it takes the
+mask from a `Split` of the `Concat` result instead of from the input. The values stay the same,
+and the graph compiles to one ELF.

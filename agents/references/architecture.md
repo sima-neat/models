@@ -142,7 +142,8 @@ model = Model(model_package_dir, **overrides)
 accuracy.py     → CPU prefetch → configured handles: bounded push/pull, or infer() when justified
                 → ordered predictions → dataset format → scoring
 performance.py  → image or features: infer once → close the runners → real tensor → Model.benchmark
-                → components that feed each other: overlapped end-to-end run → Model.benchmark on each
+                → components that feed each other: overlapped end-to-end run → Model.benchmark on each,
+                  or the class's runners when they take BF16 tensors
                 → speech: warm up → time recordings with fresh state
 baseline_accuracy.py       → converted or pinned ONNX graph + host preprocessing and decoding → scoring → reference-metrics.yaml
 ```

@@ -201,6 +201,9 @@ per pass. Its throughput queue holds four frames.
    image metadata while preserving layout with
    `pyneat.Tensor.from_numpy(tensor.to_numpy(copy=True), copy=True, layout=tensor.layout)`. Name
    the input in each component's `workload`. Keep the pipeline rate separate.
+   When `infer()` hands BF16 tensors from one component to the next through its own graphs,
+   `model.benchmark` adds an input cast the request never runs. Time each component through the
+   class's runners, take only the MLA stats from `model.benchmark`, and say so in `workload`.
 
 ```python
 # Bad: the rate comes from the latency loop, although the two components can run at the same time.

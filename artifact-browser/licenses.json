@@ -19,6 +19,11 @@
     "summary": "Redistribution must give attribution, include the license or a link to it, and indicate modifications.",
     "downloadable": true
   },
+  "CC-BY-NC-4.0": {
+    "name": "Creative Commons Attribution-NonCommercial 4.0 International",
+    "summary": "Non-commercial use only. Whoever shares the model or an adaptation must credit its authors, link the license and indicate changes. SiMa.ai does not offer this model for download.",
+    "downloadable": false
+  },
   "BSD-3-Clause": {
     "name": "BSD 3-Clause License",
     "summary": "Permissive license. Redistribution must keep the copyright notice and disclaimer.",
@@ -32,6 +37,11 @@
   "LicenseRef-DINOv3": {
     "name": "DINOv3 License",
     "summary": "Use and redistribution of the model and its derivatives are subject to Meta’s DINOv3 License, which must accompany every copy and bars military, nuclear, espionage, weapons and other uses that trade controls prohibit. Include the license.",
+    "downloadable": true
+  },
+  "LicenseRef-Gemma": {
+    "name": "Gemma Terms of Use",
+    "summary": "Use and redistribution of the model and its derivatives are subject to Google’s Gemma Terms of Use and its Prohibited Use Policy, whose use restrictions every recipient must also accept. Include a copy of the terms, the notice that Gemma is provided under them, and a statement of any change made.",
     "downloadable": true
   },
   "LicenseRef-LFM-Open-1.0": {
@@ -53,6 +63,16 @@
     "name": "Magic Leap noncommercial research license",
     "summary": "Noncommercial research use only. The license does not permit redistribution, so SiMa.ai does not offer this model for download.",
     "downloadable": false
+  },
+  "LicenseRef-NVIDIA-Noncommercial": {
+    "name": "NVIDIA License (noncommercial)",
+    "summary": "Noncommercial research and evaluation use only, including for derivative works, so SiMa.ai does not offer this model for download.",
+    "downloadable": false
+  },
+  "LicenseRef-NVIDIA-Open-Model-License": {
+    "name": "NVIDIA Open Model License",
+    "summary": "Commercial use and redistribution of the model and its derivatives are allowed. Redistribution must include the agreement and a notice file saying “Licensed by NVIDIA Corporation under the NVIDIA Open Model License”; a product built on an NVIDIA Cosmos model says “Built on NVIDIA Cosmos”. Bypassing the model’s safety guardrails ends the license.",
+    "downloadable": true
   },
   "LicenseRef-NVIDIA-Source-Code-License-SegFormer": {
     "name": "NVIDIA Source Code License for SegFormer",
