@@ -126,10 +126,13 @@ Choose a rewrite by the computation it preserves.
   | Q, K and V in two decoder layers | 177 | 0.56 ms | 0.54 ms |
   | Q, K and V, 1,024 to 3,072 channels, in one encoder layer | 256 | 1.33 ms | 1.33 ms |
   | Q, K and V, 1,536 channels each, in two decoder blocks, one of which reads 128 other tokens | 41 | 1.44 ms | 1.34 ms |
+  | K and V, 2,048 to 1,536 channels each, for 16 decoder blocks, in one program with four encoder layers | 80 or 128 | 9.92 ms | 9.92 ms |
 
   Compare variants on a DevKit. The last `end_cycle` of `*_mla_stats.yaml` in the MPK
   is simulated and can be too low. At 1 GHz, the separate decoder layer took 3% longer
-  than simulated, the encoder layer 23%, and the two blocks with 41 tokens 83%.
+  than simulated, the encoder layer 23%, and the two blocks with 41 tokens 83%. For the
+  last row, the simulator predicted 3% less time with joined convolutions, and the DevKit
+  showed none.
 
 ## `flattened-feature-projection`
 
@@ -369,7 +372,6 @@ Choose a rewrite by the computation it preserves.
   elsewhere, one token per call, such as a speech recognizer with a CPU decoder. Each
   decoder layer projects the same encoder output to cross-attention keys and values,
   optionally through a shared linear bridge and a per-head key norm.
-  A denoiser that runs several steps per request on the same context matches too.
 - **Rewrite:** End the compiled encoder with every layer's keys and values, concatenated
   on the channel axis, and give the decoder step that tensor as an input. Fold a
   bias-free bridge into each key and value weight with `constant-affine-fold`, and keep
@@ -383,10 +385,23 @@ Choose a rewrite by the computation it preserves.
   layer's keys followed by its values (4 layers × 2 projections × 1024).
   Only the audio projections are shared across tokens. The query still
   depends on the token being decoded.
-- **Measured:** GR00T N1.6's action expert runs four steps with 16 cross-attention layers. On a
-  DevKit with the MLA at 1 GHz, moving their keys and values into the LLM adds 3.1 ms of MLA time
-  once and saves 3.8 ms in every step. A request falls from 245.7 to 231.5 ms, and no action
-  changes. [How many layers share a tensor](#stacked-key-value-interface) depends on the model.
+- **Compiled reader:** The same move helps a compiled component that runs several times per
+  request on an unchanged context, such as an action expert in every denoising step. Return
+  the keys and values as `[1, head size, heads, rows]` tensors with a few layers in each.
+  A `w8a16` action expert with 32 blocks, 16 of them cross-attention, runs four steps per
+  request. Without the 16 pairs of projections it also fitted one program instead of two.
+  On a DevKit with Neat 0.6.2 and the MLA at 1 GHz, the actions were bit-identical:
+
+  | Keys and values | LLM, MLA time | One step, MLA time | One step through Neat | Request |
+  |---|---|---|---|---|
+  | Computed in every step | 28.9 ms | 24.7 ms | 27.2 ms | 194.1 ms |
+  | From the LLM, 8 tensors with two blocks each | 31.6 ms | 20.0 ms | 22.4 ms | 178.1 ms |
+  | From the LLM, 16 tensors with one block each | 31.9 ms | not measured | 21.9 ms | 177.0 ms |
+
+  GR00T N1.6's action expert, with the same layout and Neat 0.7.0's development build, went from
+  245.7 to 231.5 ms per request. `Model.benchmark` makes a buffer for every input, and Neat takes
+  at most 16, so it fails on a component with more inputs, such as the one in the last row. See
+  [how many layers share a tensor](#stacked-key-value-interface).
 
 ## `stacked-key-value-interface`
 
@@ -410,6 +425,10 @@ Choose a rewrite by the computation it preserves.
 
   Neat needed about 0.04 ms more per step for each extra tensor. The lowest MLA time was
   therefore not the fastest request, so compare whole requests. The actions were identical.
+
+  Larger slices favor fewer layers per tensor. π0.5's action expert reads 18 layers over 720 tokens
+  with one key head of width 256. A request took 324.9 ms with one tensor for all keys and one for
+  all values, 319.3 ms with two layers per tensor, and 315.4 ms with one layer per tensor.
 - **Guards:** Neat refuses a run whose inputs lie in more than 16 separate buffers. All outputs of
   one run share a buffer, so pass the writer's output tensors on as they are. `Tensor.from_numpy`
   makes a new buffer per call. The compiled program can read the tensors in another order than

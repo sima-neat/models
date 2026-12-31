@@ -398,16 +398,31 @@ with the official model.
   larger graph cannot be simplified as a whole. Export each part, such as one
   encoder block, join the parts with `onnx.compose`, and save the result with
   external data. Parakeet TDT 0.6B v3 and Nemotron 3.5 ASR Streaming 0.6B both
-  export their encoders this way.
+  export their encoders this way. When `torch.onnx.export` leaves only `Constant`
+  nodes to fold, one export is enough: turn each `Constant` node into an
+  initializer, then save with external data. The TorchScript exporter writes each
+  weight of such a graph to its own file, so give it an empty directory. GR00T
+  N1.7 exports its 32-block action expert this way.
+- When a checkpoint's weights are BF16, an FP32 export stores two zero bytes per
+  weight, and gzip removes them only partly. To halve such a file, store those
+  weights as BF16 initializers, each followed by a `Cast` to FP32. ONNX Runtime
+  reads that file, but the compiler does not ("Loading into TVM error"), so
+  restore FP32 in a temporary copy before `load_model`. π0.5's files shrink from
+  11.6 to 6.4 GB this way, and the restored graphs are byte-identical.
 - When parts are compiled on their own and joined as several ELFs of one MPK,
   Neat 0.6.2 hands the package inputs to the first ELF only. A later part may
   need one of them, such as a padding mask. If the first part returns it
-  unchanged, the compiler copies it outside that part's ELF. Join it to the
-  hidden state instead, as one more token rather than as extra channels of every
-  token. With Model Compiler 3.0.1.0, one `w8a16` layer of 2,048 channels over
-  720 tokens took 8.7 million simulated cycles with its mask of 720 values in 16
-  extra channels, and 7.8 million with the mask as one extra token, padded with
-  zeros to 2,048 values.
+  unchanged, the compiler copies it outside that part's ELF. Let the first part
+  compute it instead: take a padding flag of 0 or 1, multiply it by the mask
+  value, use the mask and return it as an output of its own. Do not join it to
+  the hidden state. On a DevKit at 1 GHz, a `w8a16` part of four layers with
+  2,048 channels over 720 tokens took 31.3 ms on the MLA with the mask as one
+  extra token of the hidden state, and 29.4 ms with it as a tensor of its own.
+- Neat returns only what the last ELF of an MPK writes, so the last part passes on
+  the outputs of the earlier ones. Concatenate them with the part's own result
+  first, then split. In π0.5's last LLM part, 18 outputs split from that
+  concatenation compiled to one ELF. Splitting each input on its own gave 17 ELFs,
+  because those splits share no operation with the rest of the graph.
 - Check a streaming encoder against its checkpoint over at least two
   consecutive chunks. The first chunk runs on zero caches, so it does not
   measure the cache path. Nemotron 3.5 ASR Streaming 0.6B shows this check.
