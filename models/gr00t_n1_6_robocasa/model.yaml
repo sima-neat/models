@@ -1,0 +1,78 @@
+display_name: GR00T N1.6 RoboCasa
+parameter_count_billion: 3.29
+description: Turns three camera images, the robot's state and a task instruction into the next 16 robot arm actions.
+model_type: vla
+tasks: [robot_manipulation]
+modalities:
+  inputs: [image, robot_state, text]
+  outputs: [robot_actions]
+architecture: gr00t_n1_6
+
+license:
+  # Section 3.3 limits use to research or evaluation, never commercial, and carries over to derived weights.
+  spdx: LicenseRef-NVIDIA-Noncommercial
+  redistribution: restricted
+  attribution: GR00T N1.6 is developed by NVIDIA. Research and evaluation only under the NVIDIA License.
+
+upstream:
+  repository: https://huggingface.co/nvidia/GR00T-N1.6-3B
+  revision: d0814e7ecb19202e7c8468b46098b0b7ef3a6d61
+  paper_url: https://arxiv.org/abs/2503.14734
+
+conversion:
+  # Neat loads one MPK per component. Each component compiles in parts, which its MPK runs in order.
+  outputs:
+  - vision_0.onnx
+  - vision_1.onnx
+  - vision_2.onnx
+  - vision_3.onnx
+  - llm_0.onnx
+  - llm_1.onnx
+  - llm_2.onnx
+  - llm_3.onnx
+  - action_expert_0.onnx
+  - action_expert_1.onnx
+  - action_expert_2.onnx
+  - action_expert_3.onnx
+  - tokenizer.json
+  - token_embeddings.npy
+  - normalization.npz
+  - step_modulation.npy
+  source:
+    repository: nvidia/GR00T-N1.6-3B
+    revision: d0814e7ecb19202e7c8468b46098b0b7ef3a6d61
+    main_file: model-00001-of-00002.safetensors
+    files:
+      model-00001-of-00002.safetensors: {sha256: 9710d31d331b79cfa229fd23605ba9ad47e207cb0f4c7722fe0bacdc666c8326, size_bytes: 4991091456}
+      model-00002-of-00002.safetensors: {sha256: eb79bbd7893068897cda18c86ed91064e92e20e356dea97bc398bf9c8bf2fa35, size_bytes: 1582283096}
+      statistics.json: {sha256: cefa9f4c612a350a4d406a501c6640d0a2371004d63d7b7e3c9703aac41a455b, size_bytes: 262849}
+      # convert.py checks the graphs against NVIDIA's own action expert.
+      dit.py: {uri: https://raw.githubusercontent.com/NVIDIA/Isaac-GR00T/5dc80c4afd726b34faad1d8f7e007a13b34e4c88/gr00t/model/modules/dit.py, sha256: 26809bbe5872ef3e27e59cc0935334d57f868e98c5805a1a54f0f03e39f8f3e4, size_bytes: 17643}
+      embodiment_conditioned_mlp.py: {uri: https://raw.githubusercontent.com/NVIDIA/Isaac-GR00T/5dc80c4afd726b34faad1d8f7e007a13b34e4c88/gr00t/model/modules/embodiment_conditioned_mlp.py, sha256: 16ce8c4da96834a3844a4a892df5b6a66aa717fcc2d91e6f6e95b741847508a1, size_bytes: 8281}
+      Eagle-Block2A-2B-v2/vocab.json: {uri: https://raw.githubusercontent.com/NVIDIA/Isaac-GR00T/5dc80c4afd726b34faad1d8f7e007a13b34e4c88/gr00t/model/modules/nvidia/Eagle-Block2A-2B-v2/vocab.json, sha256: 87a257b04b17642a0688c98cd1df89c398bda4fee532d6f88b38a659ecb4ac8d, size_bytes: 3383407}
+      Eagle-Block2A-2B-v2/merges.txt: {uri: https://raw.githubusercontent.com/NVIDIA/Isaac-GR00T/5dc80c4afd726b34faad1d8f7e007a13b34e4c88/gr00t/model/modules/nvidia/Eagle-Block2A-2B-v2/merges.txt, sha256: 85407d96ccd088398c5df07b7c764ed04dcc084b0e746f70016c16968be5e490, size_bytes: 1671852}
+      Eagle-Block2A-2B-v2/tokenizer_config.json: {uri: https://raw.githubusercontent.com/NVIDIA/Isaac-GR00T/5dc80c4afd726b34faad1d8f7e007a13b34e4c88/gr00t/model/modules/nvidia/Eagle-Block2A-2B-v2/tokenizer_config.json, sha256: 82e01decc6a6a7c36bcb238cf6dbc315d68455436ca1ac2171060626ede2082b, size_bytes: 12035}
+
+compilation:
+  format: onnx
+  source: conversion
+  components: [vision, llm, action_expert]
+
+build_profiles:
+  w8a16:
+    components:
+      vision:
+        parameters: {precision: w8a16}
+      llm:
+        parameters: {precision: w8a16}
+      action_expert:
+        parameters: {precision: w8a16}
+
+pipeline:
+- cpu: crops and resizes each image, looks up the prompt's token embeddings and normalizes the state
+- component: vision
+- component: llm
+- component: action_expert
+- cpu: adds each of the four predicted velocities to the actions and scales them back to robot units
+
+performance: {}
