@@ -12,7 +12,7 @@ architecture: gr00t_n1_7
 
 license:
   spdx: LicenseRef-NVIDIA-Open-Model-License
-  redistribution: allowed
+  redistribution: restricted
   attribution: >-
     Derived from nvidia/GR00T-N1.7-LIBERO. Licensed by NVIDIA Corporation under the NVIDIA Open Model License.
     Built on NVIDIA Cosmos. The tokenizer is Qwen/Qwen3-VL-2B-Instruct's, under Apache-2.0.

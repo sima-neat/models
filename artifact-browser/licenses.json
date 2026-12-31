@@ -41,8 +41,8 @@
   },
   "LicenseRef-Gemma": {
     "name": "Gemma Terms of Use",
-    "summary": "Use and redistribution of the model and its derivatives are subject to Google’s Gemma Terms of Use and its Prohibited Use Policy, whose use restrictions every recipient must also accept. Include a copy of the terms, the notice that Gemma is provided under them, and a statement of any change made.",
-    "downloadable": true
+    "summary": "Use and redistribution of the model and its derivatives are subject to Google’s Gemma Terms of Use and its Prohibited Use Policy, whose use restrictions every recipient must also accept. Include a copy of the terms, the notice that Gemma is provided under them, and a statement of any change made. SiMa.ai does not offer this model for download.",
+    "downloadable": false
   },
   "LicenseRef-LFM-Open-1.0": {
     "name": "LFM Open License v1.0",
@@ -71,8 +71,8 @@
   },
   "LicenseRef-NVIDIA-Open-Model-License": {
     "name": "NVIDIA Open Model License",
-    "summary": "Commercial use and redistribution of the model and its derivatives are allowed. Redistribution must include the agreement and a notice file saying “Licensed by NVIDIA Corporation under the NVIDIA Open Model License”; a product built on an NVIDIA Cosmos model says “Built on NVIDIA Cosmos”. Bypassing the model’s safety guardrails ends the license.",
-    "downloadable": true
+    "summary": "Commercial use and redistribution of the model and its derivatives are allowed. Redistribution must include the agreement and a notice file saying “Licensed by NVIDIA Corporation under the NVIDIA Open Model License”; a product built on an NVIDIA Cosmos model says “Built on NVIDIA Cosmos”. Bypassing the model’s safety guardrails ends the license. SiMa.ai does not offer this model for download.",
+    "downloadable": false
   },
   "LicenseRef-NVIDIA-Source-Code-License-SegFormer": {
     "name": "NVIDIA Source Code License for SegFormer",
