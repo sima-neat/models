@@ -85,6 +85,19 @@ BlazePose GHUM Heavy keeps it: on a DevKit its BF16 sigmoid gave 634 of 921
 COCO val2017 crops a pose probability of 1, and keypoint mAP was 0.349 against
 0.360 in FP32.
 
+When a layer has many weights and few tokens, reading the weights sets its time, not the
+multiplications. INT4 weights then help less than their size suggests. One part of a robot
+policy's denoiser, with 8 transformer blocks of 1,536 channels over 51 tokens, took 6.1 ms of MLA
+time on a DevKit with INT8 weights and 6.0 ms with INT4 weights, although its MPK shrank from 209
+to 109 MB. Its feed-forward layers became 13% faster and its Q, K and V layers slower. Measure one
+part on a DevKit before you give up accuracy for INT4 weights.
+
+`quantized.compile(layer_norm_use_fp32_intermediates=True)` computes a LayerNorm's intermediate
+values in FP32. Measure it on one part before you keep it. On a DevKit, it did not help two
+`w8a16` transformer parts. With and without it, 7 vision layers of 1,152 channels reached cosine
+0.99992 and 0.99993 against ONNX Runtime, and 8 denoiser layers of 1,536 channels 0.99983 both
+times. The run times differed no more than between repeats.
+
 Every output costs time and memory, even one the application never reads,
 because the model still computes and converts it. Restoring BlazePose GHUM
 Heavy's 256x256 mask and 64x64x39 heatmap beside its three small outputs
@@ -100,8 +113,12 @@ reading the four outputs the pose needs, took 5.2 ms instead of 6.9 ms. The
 three-output package took 4.1 ms. Before you rely on it, check the package's
 `*_mpk.json` or Neat's `model.output_specs()` and `model.info()`:
 
-- Without Neat image preprocessing, `mla_only` also skips the input cast, so
-  non-image callers must supply BF16 inputs directly.
+- For a model without Neat image preprocessing, `Model.build()` keeps the input
+  cast and refuses BF16 tensors. To skip that cast too, run
+  `model.inference()` in a `Graph` whose input format is BF16. It matches
+  inputs by position, in the order the first ELF reads them, which can differ
+  from the package's order. A wrong order gives no error. The run can stall,
+  or give wrong values when the swapped inputs have the same size.
 - The MLA's outputs keep its padding. BlazePose's 195 values arrive as 200, and
   its 64x64x39 heatmap as 64x64x40, so index with the padded size.
 - A BF16 package returns BF16 values, and an INT8 package returns quantized
@@ -147,3 +164,10 @@ export SIMA_MLA_SIM_PARALLEL=<lower-thread-count>
 
 Lower values reduce peak memory but can increase compilation time. Do not
 prescribe `1` by default.
+
+Memory can peak in the last step, when the compiler writes the ELF, so a limit
+that is slightly too low loses the whole run. The limit must also cover the
+processes the compiler starts. With `SIMA_MLA_SIM_PARALLEL=1`, a 24-layer vision
+encoder with 400 MB of INT8 weights took 50 minutes and 13.8 GB in the compiler
+process alone, and a 14 GB limit for the whole job killed it. A part with 8 LLM
+layers and 390 MB of weights took 8.8 GB.

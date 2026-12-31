@@ -20,7 +20,7 @@ architecture: resnet
 
 The facets are intentionally independent:
 
-- model type describes the broad product class: Vision, Audio, LLM, or VLM;
+- model type describes the broad product class: Vision, Audio, LLM, VLM, or VLA;
 - task describes what the model does;
 - modality describes semantic inputs and outputs;
 - `architecture` names the model family, the upstream model line without its

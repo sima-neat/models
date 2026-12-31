@@ -102,6 +102,9 @@ precise name when a step has two forms, such as D-FINE's `compare_with_pytorch` 
    ([what a conversion check proves](../../../../docs/conversion-artifacts.md#what-a-conversion-check-proves)).
    For a cut graph, compare the matching intermediate outputs. [RF-DETR Nano](../../../../models/rf_detr_nano/scripts/convert.py)
    checks its two split graphs against the export they came from.
+   Vulcan Model Convert runs on arm64, where ONNX Runtime 1.21.1 and 1.22.1 return -6e-8 instead of 0
+   for the sigmoid of -18 or less. If a comparison is worse on arm64 than on x86, repeat it with
+   1.23.2 before raising the tolerance.
 7. The output directory must not exist. Export, rewrite and check in temporary storage, then move
    the outputs. A failed check then leaves no graph a later command could mistake for a result.
 

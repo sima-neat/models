@@ -1,0 +1,96 @@
+display_name: GR00T N1.7 LIBERO Object
+parameter_count_billion: 3.14
+description: Turns two camera images, the robot's state and a task instruction into the next 16 actions of a robot arm.
+model_type: vla
+tasks: [robot_manipulation]
+
+modalities:
+  inputs: [image, robot_state, text]
+  outputs: [robot_actions]
+
+architecture: gr00t_n1_7
+
+license:
+  spdx: LicenseRef-NVIDIA-Open-Model-License
+  redistribution: restricted
+  attribution: >-
+    Derived from nvidia/GR00T-N1.7-LIBERO. Licensed by NVIDIA Corporation under the NVIDIA Open Model License.
+    Built on NVIDIA Cosmos. The tokenizer is Qwen/Qwen3-VL-2B-Instruct's, under Apache-2.0.
+
+upstream:
+  paper_url: https://arxiv.org/abs/2503.14734
+  repository: https://huggingface.co/nvidia/GR00T-N1.7-LIBERO
+  revision: 658540327860f93dd2cb9c1ed3e3b10fb792a0eb
+
+conversion:
+  # The graphs surgery.py exports, the LLM in parts, then the files the package ships for the CPU.
+  outputs:
+  - vision.onnx
+  - llm_0.onnx
+  - llm_1.onnx
+  - llm_2.onnx
+  - action_expert.onnx
+  - tokenizer.json
+  - token_embeddings.npy
+  - normalization.npz
+  - step_modulation.npy
+  source:
+    repository: nvidia/GR00T-N1.7-LIBERO
+    revision: 658540327860f93dd2cb9c1ed3e3b10fb792a0eb
+    # The repository holds one checkpoint per LIBERO suite. This is the one fine-tuned on libero_object.
+    main_file: libero_object/config.json
+    files:
+      libero_object/config.json: {sha256: ce763f74ad1cda2ca9e67491229cbc5810d83cae675cb4dad839a69a9731fd97, size_bytes: 2266}
+      libero_object/model-00001-of-00002.safetensors: {sha256: cfe3a25d809ac9558375e5e6ea3e2c550dce2fb51082dbcdb05395295e50183d, size_bytes: 4990519232}
+      libero_object/model-00002-of-00002.safetensors: {sha256: 0c7e87f4c326564301e08751a2b61b9876f1062a041c5a90aae35fe8aac723de, size_bytes: 1919980184}
+      libero_object/statistics.json: {sha256: 193cbb84e44c6d53fe4736e5fcc80f5f5d35c1c0637b9b0c601d54b4cd610a69, size_bytes: 4298451}
+      # config.json names the backbone nvidia/Cosmos-Reason2-2B, whose weights the checkpoint holds. The configuration
+      # and tokenizer of that gated repository are byte for byte those of the public model it was built from.
+      Qwen3-VL-2B-Instruct/config.json: {uri: hf://models/Qwen/Qwen3-VL-2B-Instruct@89644892e4d85e24eaac8bacfd4f463576704203/config.json, sha256: bec4b3d446efa05807365c9e1cec03ac590836879d02f3a6da879971154bdd3b, size_bytes: 1505}
+      Qwen3-VL-2B-Instruct/tokenizer.json: {uri: hf://models/Qwen/Qwen3-VL-2B-Instruct@89644892e4d85e24eaac8bacfd4f463576704203/tokenizer.json, sha256: a5d85b6dcc535e6b93115a9ef287e6132fdbf30270da6218194ba742261173c7, size_bytes: 7032403}
+      Qwen3-VL-2B-Instruct/chat_template.json: {uri: hf://models/Qwen/Qwen3-VL-2B-Instruct@89644892e4d85e24eaac8bacfd4f463576704203/chat_template.json, sha256: 6f8a6a55027e3da5160105556cda5dd69f6423f1c32645f6730d32de7773d0c4, size_bytes: 5502}
+      Qwen3-VL-2B-Instruct/preprocessor_config.json: {uri: hf://models/Qwen/Qwen3-VL-2B-Instruct@89644892e4d85e24eaac8bacfd4f463576704203/preprocessor_config.json, sha256: 27225450ac9c6529872ee1924fcb0962ff5634834f817040f444118116f4e516, size_bytes: 390}
+      # NVIDIA's modules of the action head, which convert.py compares the graphs with.
+      Isaac-GR00T/dit.py: {uri: "https://raw.githubusercontent.com/NVIDIA/Isaac-GR00T/83485ee431d67abd90f3d7032e917df368bef05f/gr00t/model/modules/dit.py", sha256: 2c88f29f3c84061fc605ded3d8948ec1a4086ac26310143de23bce1a6540d2de, size_bytes: 21387}
+      Isaac-GR00T/embodiment_conditioned_mlp.py: {uri: "https://raw.githubusercontent.com/NVIDIA/Isaac-GR00T/83485ee431d67abd90f3d7032e917df368bef05f/gr00t/model/modules/embodiment_conditioned_mlp.py", sha256: d8c60775642016262e3df742e7ed10da38007d7a6bc6aa94fcb427f2ff9e1752, size_bytes: 8961}
+
+resources:
+  license:
+    source:
+      repository: nvidia/GR00T-N1.7-LIBERO
+      revision: 658540327860f93dd2cb9c1ed3e3b10fb792a0eb
+      files:
+        LICENSE: {sha256: 5e434ef2817a53e71d0c65c409ee3db0c4d1333f4e49589ec4fd4cf9dd9f44b4, size_bytes: 10350}
+        NOTICE: {sha256: 47d193b9e84f19302c148f8967bd054aa590e5e961141b0f3574d4f9f850e967, size_bytes: 91}
+    install_path: licenses
+  license_tokenizer:
+    # Qwen's repository has no LICENSE file; this is SPDX's Apache-2.0 text.
+    source:
+      uri: https://raw.githubusercontent.com/spdx/license-list-data/31846481de7ea17d92f2f46fad76abe58b2e9bb0/text/Apache-2.0.txt
+      sha256: 074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff
+      size_bytes: 10280
+    install_path: licenses/LICENSE-Qwen
+
+compilation:
+  format: onnx
+  source: conversion
+  components: [vision, llm, action_expert]
+
+build_profiles:
+  w8a16:
+    components:
+      vision:
+        parameters: {precision: w8a16}
+      llm:
+        parameters: {precision: w8a16}
+      action_expert:
+        parameters: {precision: w8a16}
+
+pipeline:
+- cpu: Crops both camera images and writes the instruction as a prompt
+- component: vision
+- component: llm
+- component: action_expert
+- cpu: Updates the actions after each of four action expert runs, then scales them to robot units
+
+performance: {}

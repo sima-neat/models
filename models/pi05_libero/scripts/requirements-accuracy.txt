@@ -1,0 +1,4 @@
+# The DevKit builds the prompt; NumPy and OpenCV come from PyNeat.
+tokenizers==0.23.3
+# Reads the recorded episodes.
+pyarrow==27.0.0

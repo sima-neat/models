@@ -1,0 +1,2 @@
+# The DevKit builds the prompt; NumPy and OpenCV come from PyNeat.
+tokenizers==0.23.3

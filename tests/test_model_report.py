@@ -564,6 +564,13 @@ def takes_images(script: Path) -> bool:
     return not {"image", "video"}.isdisjoint(manifest(script)["modalities"]["inputs"])
 
 
+def controls_a_robot(script: Path) -> bool:
+    """Whether the model is a robot policy. A request holds several camera images, a state and an instruction instead
+    of one letterboxed frame, and its components exchange BF16 tensors, which Model.benchmark would convert. The
+    model's own tests cover both."""
+    return "robot_state" in manifest(script)["modalities"]["inputs"]
+
+
 def components_measured_apart(script: Path) -> bool:
     """Whether each component answers its own requests, as an image and a text encoder do."""
     return manifest(script)["performance"].get("scope") == "components"
@@ -733,7 +740,7 @@ def test_single_component_benchmark_without_a_dataset_times_a_fixed_frame(
         path
         for components in (False, True)
         for path in performance_scripts(components=components)
-        if takes_images(path) and not components_measured_apart(path)
+        if takes_images(path) and not components_measured_apart(path) and not controls_a_robot(path)
     ],
     ids=lambda path: path.parents[1].name,
 )
@@ -751,7 +758,11 @@ def test_failed_prediction_stops_the_benchmark_before_timing(script, benchmark):
 
 @pytest.mark.parametrize(
     "script",
-    [path for path in performance_scripts(components=True) if not components_measured_apart(path)],
+    [
+        path
+        for path in performance_scripts(components=True)
+        if not components_measured_apart(path) and not controls_a_robot(path)
+    ],
     ids=lambda path: path.parents[1].name,
 )
 def test_every_multi_component_script_measures_each_component_alone(script, monkeypatch, isolated_script_dir):

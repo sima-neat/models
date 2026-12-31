@@ -328,7 +328,12 @@ def bundle_conversion(directory: Path, output: Path, outputs: list[str]) -> Path
     manifest = json.dumps({"version": 1, "entrypoint": outputs[0], "files": files}, sort_keys=True).encode()
     import io
 
-    with output.open("wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb", mtime=0, filename="") as zipped:
+    # Weights widened from BF16 to float32 compress at 1 MB/s with gzip's default level 9, which takes hours for 10 GB.
+    # Level 4 runs at 24 MB/s and writes 5 to 10% more.
+    with (
+        output.open("wb") as raw,
+        gzip.GzipFile(fileobj=raw, mode="wb", compresslevel=4, mtime=0, filename="") as zipped,
+    ):
         with tarfile.open(fileobj=zipped, mode="w") as archive:
             for item in [{"path": "manifest.json", "size_bytes": len(manifest)}, *files]:
                 name = item["path"]

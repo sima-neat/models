@@ -1,0 +1,5 @@
+# The DevKit prepares the instruction and the camera frame; NumPy and OpenCV come from PyNeat.
+tokenizers==0.23.3
+pillow==13.0.0
+# Reads the recorded flights.
+pyarrow==27.0.0

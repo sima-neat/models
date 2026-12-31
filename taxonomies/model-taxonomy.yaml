@@ -8,6 +8,8 @@ model_types:
     display_name: LLM
   vlm:
     display_name: VLM
+  vla:
+    display_name: VLA
 
 modalities:
   image:
@@ -34,6 +36,10 @@ modalities:
     display_name: Keypoints
   keypoint_matches:
     display_name: Keypoint Matches
+  robot_state:
+    display_name: Robot State
+  robot_actions:
+    display_name: Robot Actions
 
 # An architecture is the network design a family is built on. Keep it coarse.
 architecture_paradigms:
@@ -130,6 +136,16 @@ architectures:
     description: Generates text for reasoning and conversational tasks.
     paradigm: transformer
     allowed_model_types: [llm]
+  gr00t_n1_6:
+    display_name: GR00T N1.6
+    description: Turns camera images, the robot's state and an instruction into a chunk of robot actions.
+    paradigm: transformer
+    allowed_model_types: [vla]
+  gr00t_n1_7:
+    display_name: GR00T N1.7
+    description: Turns camera images, the robot's state and an instruction into a chunk of robot actions.
+    paradigm: transformer
+    allowed_model_types: [vla]
   hrnet:
     display_name: HRNet
     description: Classifies images while preserving features at multiple resolutions.
@@ -185,6 +201,11 @@ architectures:
     description: Describes a whole image as one place descriptor for recognizing places seen before.
     paradigm: cnn
     allowed_model_types: [vision]
+  openfly:
+    display_name: OpenFly
+    description: Turns a drone's camera image, its flight so far and an instruction into its next waypoints.
+    paradigm: transformer
+    allowed_model_types: [vla]
   phi:
     display_name: Phi
     description: Generates text for conversational and reasoning tasks.
@@ -195,6 +216,11 @@ architectures:
     description: Generates text for conversational and reasoning tasks.
     paradigm: transformer
     allowed_model_types: [llm]
+  pi05:
+    display_name: π0.5
+    description: Turns camera images, the robot's state and an instruction into a chunk of robot actions.
+    paradigm: transformer
+    allowed_model_types: [vla]
   qwen3:
     display_name: Qwen3
     description: Generates text for conversational, reasoning and instruction-following tasks.
@@ -245,6 +271,11 @@ architectures:
     description: Encodes images and text into shared embeddings for similarity search and classification.
     paradigm: transformer
     allowed_model_types: [vlm]
+  smolvla:
+    display_name: SmolVLA
+    description: Turns camera images, the robot's state and an instruction into a chunk of robot actions.
+    paradigm: transformer
+    allowed_model_types: [vla]
   superpoint:
     display_name: SuperPoint
     description: Finds distinctive image points and computes descriptors for matching.
@@ -434,3 +465,9 @@ tasks:
   visual_question_answering:
     display_name: Visual Question Answering
     allowed_model_types: [vlm]
+  robot_manipulation:
+    display_name: Robot Manipulation
+    allowed_model_types: [vla]
+  drone_navigation:
+    display_name: Drone Navigation
+    allowed_model_types: [vla]

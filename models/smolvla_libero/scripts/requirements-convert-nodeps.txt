@@ -1,0 +1,2 @@
+lerobot==0.7.0
+num2words==0.5.14

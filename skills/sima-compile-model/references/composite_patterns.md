@@ -30,6 +30,12 @@ Layouts measured with Model Compiler 3.0.1.0 and `SkipCalibration` on one model:
 | 4D `[1, rows, heads, head size]` per-head norm | last | `Cannot assign node mean_<n>`: off the MLA |
 | 3D `[1, rows × heads, head size]` reshape of the same keys | last | on the MLA, but quantization stops at its `Sqrt` with `Cannot quantize due to missing calibration information` |
 
+The scale decides the match too. On the same release, the 4D axis 1 form compiles when it ends in
+a constant `[1, channels, 1, 1]` scale. With a scalar scale, or none, its parts stay separate and
+quantization stops with the same calibration message. When a norm has no scale, or its scale is a
+model input, as in a transformer conditioned on a time step, multiply by a constant `[1, channels, 1, 1]`
+tensor of ones first and by the input after it.
+
 For per-head normalization, move the head size to axis 1. For example,
 transpose `[1, rows, heads, head size]` to `[1, head size, heads, rows]`
 with permutation `[0, 3, 2, 1]`. Reshape the shared scale to
