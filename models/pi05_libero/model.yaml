@@ -1,0 +1,80 @@
+display_name: π0.5 LIBERO
+parameter_count_billion: 3.62
+description: Turns two camera images, the robot's state and a task instruction into the next 50 actions of a robot arm.
+model_type: vla
+tasks: [robot_manipulation]
+
+modalities:
+  inputs: [image, robot_state, text]
+  outputs: [robot_actions]
+
+architecture: pi05
+
+license:
+  spdx: LicenseRef-Gemma
+  redistribution: allowed
+  attribution: Derived from lerobot/pi05_libero_finetuned_v044 and google/paligemma-3b-pt-224. Gemma is provided under and subject to the Gemma Terms of Use found at ai.google.dev/gemma/terms.
+
+upstream:
+  paper_url: https://arxiv.org/abs/2504.16054
+  repository: https://huggingface.co/lerobot/pi05_libero_finetuned_v044
+  revision: 7152f13e34c6c115d808aea0e5d08aca74eac14b
+
+conversion:
+  # The graphs surgery.py exports, the LLM in five parts, then the files the package ships for the CPU.
+  outputs:
+  - vision.onnx
+  - llm_0.onnx
+  - llm_4.onnx
+  - llm_8.onnx
+  - llm_12.onnx
+  - llm_16.onnx
+  - action_expert.onnx
+  - tokenizer.json
+  - token_embeddings.npy
+  - normalization.npz
+  - time_modulation.npy
+  source:
+    repository: lerobot/pi05_libero_finetuned_v044
+    revision: 7152f13e34c6c115d808aea0e5d08aca74eac14b
+    main_file: model.safetensors
+    files:
+      model.safetensors: {sha256: 877b3ec1130548b69af7f8aeef3ec9d3fc7738040f0b9beb490857ec970997ae, size_bytes: 7473096344}
+      config.json: {sha256: 2f6d4b96b032593e1de65b391ee7252a70227bff398ef1b94658fea17818142f, size_bytes: 2170}
+      policy_preprocessor_step_2_normalizer_processor.safetensors: {sha256: a002c0df7f79c5b169c5a899ad151d4ea1bed246c7d82bd93ed1556558d517a9, size_bytes: 7668}
+      # The checkpoint names PaliGemma's tokenizer, and Google's repository asks each user to accept its terms before a
+      # download. SiMa's π0.5 repository holds the same bytes.
+      tokenizer.json: {uri: "hf://models/simaai/Pi0.5-SO101-PickPlace@99bebf09ff69165b8063c58dabbe030e8f7426a0/bundle/robot_client/pi05/tokenizer.json", sha256: ef6773c135b77b834de1d13c75a4c98ab7a3684ffd602d1831e1f1bf5467c563, size_bytes: 17549604}
+
+resources:
+  license:
+    # The checkpoint's repository omits the terms. This is the copy openpi publishes with its π0.5 code.
+    source:
+      uri: https://raw.githubusercontent.com/Physical-Intelligence/openpi/2a341547545855af53f395583a3a61d0166180a2/LICENSE_GEMMA.txt
+      sha256: 3e2c24001f9ef57bf7ec959a3658fbb49cdad113cdf394c264da9d16f9bdd132
+      size_bytes: 8431
+    install_path: licenses/LICENSE_GEMMA.txt
+
+compilation:
+  format: onnx
+  source: conversion
+  components: [vision, llm, action_expert]
+
+build_profiles:
+  w8a16:
+    components:
+      vision:
+        parameters: {precision: w8a16}
+      llm:
+        parameters: {precision: w8a16}
+      action_expert:
+        parameters: {precision: w8a16}
+
+pipeline:
+- cpu: Writes the state and the instruction as a prompt
+- component: vision
+- component: llm
+- component: action_expert
+- cpu: Updates the actions after each of ten action expert runs, then scales them to robot units
+
+performance: {}
