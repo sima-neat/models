@@ -157,20 +157,23 @@ class OpenflyV2:
         """Run the LLM on the flight's memory, its newest image and the instruction."""
         inputs = self.llm_inputs(flight, state, text)
         *_, prefix_mask, _ = inputs
-        # The keys and values of the six attention layers, then what the motion prior predicts.
-        keys, values, motion_logits, motion_coefficients = self.run("llm", inputs)
+        # One tensor of keys and values for each of the six attention layers, then what the motion prior predicts.
+        *keys_values, motion_logits, motion_coefficients = self.run("llm", inputs)
         return Prefix(
-            state, self.action_rotary(len(text)), keys, prefix_mask, values, motion_logits, motion_coefficients
+            state, self.action_rotary(len(text)), keys_values, prefix_mask, motion_logits, motion_coefficients
         )
 
     def denoise_actions(self, noise: np.ndarray, prefix: Prefix) -> np.ndarray:
         """Go from noise around the predicted motion to waypoints in one denoising step."""
         actions = self.noisy_actions(self.array(prefix.motion_logits), self.array(prefix.motion_coefficients), noise)
-        inputs = [prefix.state, self.tensor(actions[None, None]), prefix.action_rotary]
-        (velocity,) = self.run("action_expert", [*inputs, prefix.keys, prefix.mask, prefix.values])
+        (velocity,) = self.run("action_expert", self.action_expert_inputs(actions, prefix))
         # The MLA's rows end with padding.
         velocity = self.array(velocity).reshape(self.ACTION_HORIZON, -1)[:, : self.ACTION_VALUES]
         return self.robot_waypoints(actions - velocity)
+
+    def action_expert_inputs(self, actions: np.ndarray, prefix: Prefix) -> list[Any]:
+        first, *later = prefix.keys_values
+        return [prefix.state, self.tensor(actions[None, None]), prefix.action_rotary, first, prefix.mask, *later]
 
     def frame_tensor(self, frame: np.ndarray) -> Any:
         return pyneat.Tensor.from_numpy(self.resize_frame(frame), copy=True, image_format=pyneat.PixelFormat.RGB)
@@ -382,9 +385,8 @@ class Prefix(NamedTuple):
 
     state: Any
     action_rotary: Any
-    keys: Any
+    keys_values: list[Any]
     mask: Any
-    values: Any
     motion_logits: Any
     motion_coefficients: Any
 

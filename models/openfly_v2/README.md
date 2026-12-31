@@ -25,7 +25,7 @@ Keep this input order. Tensors are BF16.
 3. Fill the 512 prefix rows: memory (76), `<|im_start|>system\nYou are an assistant proficient in drone visual language navigation.<|im_end|>\n<|im_start|>user\n<|vision_start|>`, image (60), `<|vision_end|>Instruction:{}; <|history_token|><|im_end|>\n`. Memory ends with `Recent flight memory:` and 6 rows per event, which `llm` fills. Other rows are zero, with -16384 instead of 0 in `prefix_mask`.
 4. Run `llm` with prefix, each event's step weights (1 / steps) and waypoints, newest last, the 13 images nearest their starts and ends, mask, and state.
 5. Take the likeliest template in `motion_prior.npz` by the first 4 `motion_logits`. Scale it by `length_scale` and the softplus of its first `motion_coefficients` value, and turn it to π times the second, both clipped. Scale it with `action_range` and add `noise_scale` × `noise_cholesky` × normal noise.
-6. Run `action_expert` on state, waypoints, `action_rotary`, `llm`'s keys, mask, and `llm`'s values. `action_rotary` holds 32 cosines, then 32 sines, of the 13 positions after the instruction, base 10,000,000. An image takes 10.
+6. Run `action_expert` on state, waypoints, `action_rotary`, `keys_values_3`, mask, and `llm`'s later `keys_values`. `action_rotary` holds 32 cosines, then 32 sines, of the 13 positions after the instruction, base 10,000,000. An image takes 10.
 
 ## Outputs
 

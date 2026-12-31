@@ -34,12 +34,11 @@ class SyntheticFlight:
         state = policy.state_tensor(self.state)
         text = policy.text_embeddings(policy.PROMPT.format(self.instruction), policy.INSTRUCTION_TOKENS)
         prefix = policy.encode_prefix(self.flight, state, text)
-        keys, values = (policy.tensor(policy.bf16_bits(tensor)) for tensor in (prefix.keys, prefix.values))
-        noisy_actions = policy.tensor(self.noise[None, None])
+        prefix = prefix._replace(keys_values=[policy.tensor(policy.bf16_bits(tensor)) for tensor in prefix.keys_values])
         return {
             "vision": [policy.frame_tensor(self.frame)],
             "llm": policy.llm_inputs(self.flight, state, text),
-            "action_expert": [state, noisy_actions, prefix.action_rotary, keys, prefix.mask, values],
+            "action_expert": policy.action_expert_inputs(self.noise, prefix),
         }
 
 

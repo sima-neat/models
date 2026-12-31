@@ -23,6 +23,7 @@ from surgery import (
     IMAGE_HEIGHT,
     IMAGE_TOKENS,
     IMAGE_WIDTH,
+    KEYS_VALUES,
     LLM_WIDTH,
     MASK_VALUE,
     MEMORY_TOKENS,
@@ -230,19 +231,21 @@ def run_graphs(directory: Path, request: dict[str, np.ndarray], noisy_actions: n
     (velocity,) = expert.run(None, {item.name: tensors[item.name] for item in expert.get_inputs()})
 
     used = tensors["prefix_mask"][0, :, 0, 0] == 0
+    layers = [tensors[name][0].transpose(1, 2, 0)[:, used] for name in KEYS_VALUES]
+    keys, values = (np.concatenate(halves) for halves in zip(*(np.split(layer, 2) for layer in layers), strict=True))
     coefficients = tensors["motion_coefficients"].reshape(-1, 2)
     # inference.py applies the softplus that keeps each length positive.
     coefficients[:, 0] = np.logaddexp(0, coefficients[:, 0])
     outputs = {
         "image_tokens": images[0][0, :, 0].T,
-        "prefix_values": tensors["prefix_values"][0].transpose(1, 2, 0)[:, used],
+        "prefix_values": values,
         "motion_logits": tensors["motion_logits"].flatten(),
         "motion_coefficients": coefficients.flatten(),
         "actions": noisy_actions - velocity[0, :, 0].T,
     }
     if len(request["event_ends"]) > EVENTS:
         # The original code starts a shorter memory at position 0. That rotates all keys, and attention stays the same.
-        outputs["prefix_keys"] = tensors["prefix_keys"][0].transpose(1, 2, 0)[:, used]
+        outputs["prefix_keys"] = keys
     return outputs
 
 

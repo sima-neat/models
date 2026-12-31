@@ -67,10 +67,11 @@ class Runner:
         return [bf16(np.full((1, 1, 60, WIDTH), requests))]
 
     def llm(self):
-        keys, values = (bf16(np.full((1, 12, 512, 256), value)) for value in (1, 2))
+        # Each attention layer's keys and values hold the layer's place.
+        keys_values = [bf16(np.full((1, 4, 512, 256), layer)) for layer in range(6)]
         # The second motion template wins, with a length of softplus(0) and a turn of pi / 4. The MLA pads the four
         # logits to eight values.
-        return [keys, values, bf16([[[[0, 1, 0, 0, 9, 9, 9, 9]]]]), bf16([[[[9, 9, 0, 0.25, 9, 9, 9, 9]]]])]
+        return [*keys_values, bf16([[[[0, 1, 0, 0, 9, 9, 9, 9]]]]), bf16([[[[9, 9, 0, 0.25, 9, 9, 9, 9]]]])]
 
     def action_expert(self):
         # Four velocities a step, padded to eight values.
@@ -221,15 +222,15 @@ def test_the_action_expert_starts_from_the_predicted_motion(inference, package):
     noise[3] = 1, 0, 0, 0.5
 
     policy.infer(np.zeros((360, 640, 3), np.uint8), np.zeros(4), "fly to the tower", inference.Flight(), noise=noise)
-    state, actions, rotary, keys, mask, values = inference.calls[2][1]
+    state, actions, rotary, first, mask, *later = inference.calls[2][1]
 
     # Lengths and value ranges are twice those above, so the scaled path is the same.
     expected = np.tile([0.3458, 0.0227, 0.1733, 0], (12, 1))
     expected[3] += 0.25, 0.25, 0, 0.5
     np.testing.assert_allclose(floats(actions)[0, 0], expected, rtol=2**-8, atol=1e-4)
     assert (mask, state) == tuple(inference.calls[1][1][4:])
-    # The LLM's keys and values reach the action expert as they are.
-    assert (floats(keys).max(), floats(values).max()) == (1, 2)
+    # The LLM's keys and values reach the action expert as they are, in the order of its layers.
+    assert [floats(tensor).max() for tensor in (first, *later)] == list(range(6))
     # 76 memory and 20 system tokens, 10 positions of the image and the prompt come first.
     angles = np.outer(106 + len(PROMPT.split()) + np.arange(13), 10_000_000.0 ** (-np.arange(32) / 32))
     np.testing.assert_allclose(

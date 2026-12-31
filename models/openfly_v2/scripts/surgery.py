@@ -59,7 +59,9 @@ MASK_VALUE, CAUSAL_VALUE = -16_384.0, -32_768.0
 IMAGE_TOKENS_SHAPE = [1, LLM_WIDTH, 1, IMAGE_TOKENS]
 HIDDEN_SHAPE = [1, LLM_WIDTH, 1, PREFIX_TOKENS]
 MASK_SHAPE, STATE_SHAPE = [1, PREFIX_TOKENS, 1, 1], [1, PADDED_STATE_VALUES, 1, 1]
-PREFIX_SHAPE = [1, HEAD_DIM, len(ATTENTION_LAYERS) * KEY_VALUE_HEADS, PREFIX_TOKENS]
+# The keys, then the values, of each attention layer in the LLM. The action expert reads them faster as one tensor for
+# each layer than as slices of larger ones.
+KEYS_VALUES = {f"keys_values_{index}": [1, HEAD_DIM, 2 * KEY_VALUE_HEADS, PREFIX_TOKENS] for index in ATTENTION_LAYERS}
 STATE_FEATURES = 64
 # Each component's inputs and outputs, in order. The inputs follow the compiled program, because Neat hands BF16 tensors
 # to it by position.
@@ -77,16 +79,16 @@ INPUTS = {
         "state": STATE_SHAPE,
         "noisy_actions": [1, ACTION_VALUES, 1, ACTION_HORIZON],
         "action_rotary": [1, ROTARY_DIM, 1, 1 + ACTION_HORIZON],
-        "prefix_keys": PREFIX_SHAPE,
+        # The first layer to read them comes before the mask.
+        "keys_values_3": KEYS_VALUES["keys_values_3"],
         "prefix_mask": MASK_SHAPE,
-        "prefix_values": PREFIX_SHAPE,
+        **KEYS_VALUES,
     },
 }
 OUTPUTS = {
     "vision": {"image_tokens": IMAGE_TOKENS_SHAPE},
     "llm": {
-        "prefix_keys": PREFIX_SHAPE,
-        "prefix_values": PREFIX_SHAPE,
+        **KEYS_VALUES,
         "motion_logits": [1, MOTIONS, 1, 1],
         "motion_coefficients": [1, 2 * MOTIONS, 1, 1],
     },
@@ -164,7 +166,7 @@ def parts(component: str) -> dict[str, tuple[dict, dict]]:
         }
         outputs |= states
         if layers.stop == LAYERS:
-            # Neat returns only what the last part writes, so that part joins the keys and values of them all.
+            # Neat returns only what the last part writes, so that part joins each layer's keys and values.
             earlier.pop("conditions")
             inputs, outputs = {**inputs, **earlier}, OUTPUTS["llm"]
         interfaces[llm_part_name(layers)] = inputs, outputs
@@ -285,7 +287,9 @@ def llm_part(layers: range) -> Callable[..., tuple[Tensor, ...]]:
             shared = (conditions,) if layers.start == 0 else ()
             return hidden, *shared, *(tensor for pair in zip(keys, values, strict=True) for tensor in pair)
         motion = predict_motion(weights, Layer(weights, LLM).rms_norm("norm", hidden), state_features)
-        return torch.cat(keys, dim=2), torch.cat(values, dim=2), *motion
+        # One join of all layers. A join for each earlier layer alone would become an ELF of its own.
+        joined = torch.cat([tensor for pair in zip(keys, values, strict=True) for tensor in pair], dim=2)
+        return *joined.split(2 * KEY_VALUE_HEADS, dim=2), *motion
 
     return network
 
@@ -382,9 +386,9 @@ def action_expert(
     state: Tensor,
     noisy_actions: Tensor,
     action_rotary: Tensor,
-    prefix_keys: Tensor,
+    first_keys_values: Tensor,
     prefix_mask: Tensor,
-    prefix_values: Tensor,
+    *later_keys_values: Tensor,
 ) -> Tensor:
     """The one denoising step. The state and all 12 actions attend to the prefix and to each other."""
     import torch
@@ -404,14 +408,15 @@ def action_expert(
     hidden = torch.cat([expert.linear("state_proj", state[:, :STATE_VALUES]), actions], dim=3)
 
     mask = torch.cat([prefix_mask, torch.zeros(1, 1 + ACTION_HORIZON, 1, 1)], dim=1)
-    prefix = zip(prefix_keys.split(KEY_VALUE_HEADS, dim=2), prefix_values.split(KEY_VALUE_HEADS, dim=2), strict=True)
+    prefix = iter((first_keys_values, *later_keys_values))
     for index in range(LAYERS):
         layer = Layer(weights, f"{EXPERT}layers.{index}.")
         normalized = layer.rms_norm("input_layernorm", hidden)
         if index not in ATTENTION_LAYERS:
             hidden = hidden + delta_net(layer, normalized)
         else:
-            joined = zip(next(prefix), layer.key_value(normalized, action_rotary), strict=True)
+            prefix_key_value = next(prefix).split(KEY_VALUE_HEADS, dim=2)
+            joined = zip(prefix_key_value, layer.key_value(normalized, action_rotary), strict=True)
             key, value = (torch.cat(pair, dim=3) for pair in joined)
             hidden = hidden + layer.gated_attention(normalized, action_rotary, key, value, mask)
         hidden = hidden + layer.gated_mlp(layer.rms_norm("post_attention_layernorm", hidden))
